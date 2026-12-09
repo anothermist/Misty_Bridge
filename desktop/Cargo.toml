@@ -1,0 +1,14 @@
+[package]
+name = "desktop"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dirs = "7.0.0"
+reqwest = { version = "0.13.5", features = ["json"] }
+serde = { version = "1.0.230", features = ["derive"] }
+slint = "1.17"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time"] }
+
+[build-dependencies]
+slint-build = "1.17"

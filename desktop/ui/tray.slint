@@ -1,0 +1,72 @@
+export component BridgeTray inherits SystemTrayIcon {
+    icon: @image-url("icon.svg");
+    tooltip: "Home Assistant Bridge";
+
+    in property <string> light-one: "Connecting...";
+    in property <string> light-two: "Connecting...";
+
+    callback toggle-one();
+    callback toggle-two();
+    callback open-settings();
+    callback quit();
+
+    Menu {
+        MenuItem {
+            title: "Ceiling light 1 - " + root.light-one;
+            enabled: root.light-one == "ON" || root.light-one == "OFF";
+            activated => { root.toggle-one(); }
+        }
+
+        MenuItem {
+            title: "Ceiling light 2 - " + root.light-two;
+            enabled: root.light-two == "ON" || root.light-two == "OFF";
+            activated => { root.toggle-two(); }
+        }
+
+        MenuSeparator {}
+
+        MenuItem {
+            title: "Settings";
+            activated => { root.open-settings(); }
+        }
+
+        MenuItem {
+            title: "Quit";
+            activated => { root.quit(); }
+        }
+    }
+}
+
+export component SettingsWindow inherits Window {
+    title: "Home Assistant Bridge - Settings";
+    preferred-width: 440px;
+    preferred-height: 220px;
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+
+        Text {
+            text: "Home Assistant Bridge";
+            font-size: 22px;
+            font-weight: 600;
+        }
+
+        Text {
+            text: "Server: 192.168.0.10:8123";
+        }
+
+        Text {
+            text: "Devices";
+            font-weight: 600;
+        }
+
+        Text {
+            text: "switch.hiper_sm02_02_1";
+        }
+
+        Text {
+            text: "switch.hiper_sm02_02_2";
+        }
+    }
+}
