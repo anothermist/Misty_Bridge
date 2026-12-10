@@ -1,4 +1,4 @@
-import { Button, ComboBox, LineEdit, TextEdit }
+import { Button, ComboBox, LineEdit, TextEdit, TabWidget }
     from "std-widgets.slint";
 
 export component SettingsWindow inherits Window {
@@ -17,6 +17,23 @@ export component SettingsWindow inherits Window {
     in-out property <string> command-text;
     in property <string> command-error;
 
+    in property <string> action-uid;
+    in property <string> action-status;
+
+    in-out property <int> action-d0;
+    in-out property <int> action-d1;
+    in-out property <int> action-d2;
+    in-out property <int> action-d3;
+
+    in property <[string]> action-options: [
+        "Disabled",
+        "Toggle light 1",
+        "Toggle light 2",
+        "Turn all lights on",
+        "Turn all lights off",
+    ];
+
+    callback set-action(string, string, string);
     callback refresh-ports();
     callback connect-serial(string);
     callback disconnect-serial();
@@ -24,131 +41,315 @@ export component SettingsWindow inherits Window {
     callback auto-connect();
     callback select-device(string);
 
-    VerticalLayout {
-        padding: 20px;
-        spacing: 10px;
+    TabWidget {
+        Tab {
+            title: "Controllers";
+            VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
 
-        Text {
-            text: "Misty Bridge";
-            font-size: 24px;
-            font-weight: 600;
-        }
-
-        Text {
-            text: "Home Assistant: 192.168.0.10:8123";
-        }
-
-        Text {
-            text: "Serial connection";
-            font-size: 18px;
-            font-weight: 600;
-        }
-
-        HorizontalLayout {
-            spacing: 8px;
-
-            ComboBox {
-                model: root.serial-ports;
-                current-index: -1;
-                selected(value) => {
-                    root.serial-path = value;
+                Text {
+                    text: "Misty Bridge";
+                    font-size: 24px;
+                    font-weight: 600;
                 }
-            }
 
-            Button {
-                text: "Refresh";
-                clicked => { root.refresh-ports(); }
-            }
-        }
-
-        LineEdit {
-            text <=> root.serial-path;
-            placeholder-text: "Serial port";
-        }
-
-        HorizontalLayout {
-            spacing: 8px;
-
-            Button {
-                text: "Auto Connect";
-                clicked => { root.auto-connect(); }
-            }
-
-            Button {
-                text: "Manual Connect";
-                enabled: root.serial-path != "";
-                clicked => {
-                    root.connect-serial(root.serial-path);
+                Text {
+                    text: "Home Assistant: 192.168.0.10:8123";
                 }
-            }
 
-            Button {
-                text: "Disconnect";
-                clicked => {
-                    root.disconnect-serial();
+                Text {
+                    text: "Serial connection";
+                    font-size: 18px;
+                    font-weight: 600;
                 }
-            }
-        }
 
-        Text {
-            text: root.serial-status;
-        }
+                HorizontalLayout {
+                    spacing: 8px;
 
-        Text {
-            text: "Connected controller (USB UID)";
-            font-weight: 600;
-        }
+                    ComboBox {
+                        model: root.serial-ports;
+                        current-index: -1;
+                        selected(value) => {
+                            root.serial-path = value;
+                        }
+                    }
 
-        device-picker := ComboBox {
-            model: root.active-devices;
-            current-index <=> root.active-device-index;
-
-            selected(value) => {
-                root.select-device(value);
-            }
-        }
-
-        Text {
-            text: "Serial log";
-            font-weight: 600;
-        }
-
-        TextEdit {
-            text: root.serial-log;
-            read-only: true;
-            vertical-stretch: 1;
-        }
-
-        HorizontalLayout {
-            spacing: 8px;
-
-            LineEdit {
-                text <=> root.command-text;
-                placeholder-text: "Enter command";
-                enabled: true;
-
-                accepted(value) => {
-                    if value != "" && root.serial-connected {
-                        root.send-command(device-picker.current-value, value);
+                    Button {
+                        text: "Refresh";
+                        clicked => { root.refresh-ports(); }
                     }
                 }
+
+                LineEdit {
+                    text <=> root.serial-path;
+                    placeholder-text: "Serial port";
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Button {
+                        text: "Auto Connect";
+                        clicked => { root.auto-connect(); }
+                    }
+
+                    Button {
+                        text: "Manual Connect";
+                        enabled: root.serial-path != "";
+                        clicked => {
+                            root.connect-serial(root.serial-path);
+                        }
+                    }
+
+                    Button {
+                        text: "Disconnect";
+                        clicked => {
+                            root.disconnect-serial();
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.serial-status;
+                }
+
+                Text {
+                    text: "Connected controller (USB UID)";
+                    font-weight: 600;
+                }
+
+                device-picker := ComboBox {
+                    model: root.active-devices;
+                    current-index <=> root.active-device-index;
+
+                    selected(value) => {
+                        root.select-device(value);
+                    }
+                }
+
+                Text {
+                    text: "Serial log";
+                    font-weight: 600;
+                }
+
+                TextEdit {
+                    text: root.serial-log;
+                    read-only: true;
+                    vertical-stretch: 1;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    LineEdit {
+                        text <=> root.command-text;
+                        placeholder-text: "Enter command";
+                        enabled: true;
+
+                        accepted(value) => {
+                            if value != "" && root.serial-connected {
+                                root.send-command(device-picker.current-value, value);
+                            }
+                        }
+                    }
+
+                    Button {
+                        text: "Send";
+                        enabled: root.serial-connected
+                            && root.command-text != "";
+
+                        clicked => {
+                            root.send-command(device-picker.current-value, root.command-text);
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.command-error;
+                    visible: root.command-error != "";
+                }
+
             }
+        }
 
-            Button {
-                text: "Send";
-                enabled: root.serial-connected
-                    && root.command-text != "";
+        Tab {
+            title: "Actions";
 
-                clicked => {
-                    root.send-command(device-picker.current-value, root.command-text);
+            VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+
+                Text {
+                    text: "Action assignments";
+                    font-size: 24px;
+                    font-weight: 600;
+                }
+
+                Text {
+                    text: "Controller (USB UID)";
+                }
+
+                ComboBox {
+                    model: root.active-devices;
+                    current-index <=> root.active-device-index;
+
+                    selected(value) => {
+                        root.select-device(value);
+                    }
+                }
+
+                Text {
+                    text: root.action-uid != ""
+                        ? root.action-uid
+                        : "No controller selected";
+                }
+
+                Text {
+                    text: "RF1 - Remote control";
+                    font-size: 20px;
+                    font-weight: 600;
+                }
+
+
+                    HorizontalLayout {
+                        spacing: 16px;
+
+                        Text {
+                            text: "RF1 D0";
+                            width: 180px;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: "Press";
+                            width: 120px;
+                            vertical-alignment: center;
+                        }
+
+                        ComboBox {
+                            model: root.action-options;
+                            current-index <=> root.action-d0;
+                            enabled: root.action-uid != "";
+
+                            selected(value) => {
+                                root.set-action(
+                                    root.action-uid,
+                                    "RF1 D0",
+                                    value
+                                );
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 16px;
+
+                        Text {
+                            text: "RF1 D1";
+                            width: 180px;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: "Press";
+                            width: 120px;
+                            vertical-alignment: center;
+                        }
+
+                        ComboBox {
+                            model: root.action-options;
+                            current-index <=> root.action-d1;
+                            enabled: root.action-uid != "";
+
+                            selected(value) => {
+                                root.set-action(
+                                    root.action-uid,
+                                    "RF1 D1",
+                                    value
+                                );
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 16px;
+
+                        Text {
+                            text: "RF1 D2";
+                            width: 180px;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: "Press";
+                            width: 120px;
+                            vertical-alignment: center;
+                        }
+
+                        ComboBox {
+                            model: root.action-options;
+                            current-index <=> root.action-d2;
+                            enabled: root.action-uid != "";
+
+                            selected(value) => {
+                                root.set-action(
+                                    root.action-uid,
+                                    "RF1 D2",
+                                    value
+                                );
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 16px;
+
+                        Text {
+                            text: "RF1 D3";
+                            width: 180px;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: "Press";
+                            width: 120px;
+                            vertical-alignment: center;
+                        }
+
+                        ComboBox {
+                            model: root.action-options;
+                            current-index <=> root.action-d3;
+                            enabled: root.action-uid != "";
+
+                            selected(value) => {
+                                root.set-action(
+                                    root.action-uid,
+                                    "RF1 D3",
+                                    value
+                                );
+                            }
+                        }
+                    }
+
+                Text {
+                    text: root.action-status;
+                }
+
+                Text {
+                    text: "IR remote control";
+                    font-size: 20px;
+                    font-weight: 600;
+                }
+
+                Text {
+                    text: "IR support is not configured yet";
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
                 }
             }
         }
-
-        Text {
-            text: root.command-error;
-            visible: root.command-error != "";
-        }
-
     }
 }

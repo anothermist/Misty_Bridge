@@ -1,4 +1,7 @@
-use crate::SettingsWindow;
+use crate::{
+    SettingsWindow,
+    actions::{self, Action, Bindings},
+};
 use futures_util::StreamExt;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::{
@@ -34,6 +37,7 @@ enum Command {
     Refresh,
     Select(String),
     Send(String, String),
+    SetAction(String, String, String),
 }
 
 enum Event {
@@ -160,7 +164,12 @@ async fn run_port(
     }
 }
 
-pub fn setup(window: &SettingsWindow, runtime: Handle) {
+pub fn setup(
+    window: &SettingsWindow,
+    runtime: Handle,
+    action_tx: mpsc::Sender<Action>,
+    mut bindings: Bindings,
+) {
     let port_file = dirs::config_dir()
         .expect("Config directory not found")
         .join("misty-bridge/serial-port");
@@ -196,6 +205,15 @@ pub fn setup(window: &SettingsWindow, runtime: Handle) {
         let _ = sender.send(Command::Select(uid.to_string()));
     });
 
+    let sender = tx.clone();
+    window.on_set_action(move |uid, input, action| {
+        let _ = sender.send(Command::SetAction(
+            uid.to_string(),
+            input.to_string(),
+            action.to_string(),
+        ));
+    });
+
     window.on_send_command(move |uid, command| {
         let _ = tx.send(Command::Send(uid.to_string(), command.to_string()));
     });
@@ -204,6 +222,7 @@ pub fn setup(window: &SettingsWindow, runtime: Handle) {
 
     runtime.spawn(async move {
         let mut mode = Mode::Auto;
+        let mut action_status = "Changes are saved automatically".to_owned();
         let mut sessions = BTreeMap::<String, Session>::new();
         let mut errors = BTreeMap::<String, String>::new();
         let mut log = VecDeque::new();
@@ -320,6 +339,20 @@ pub fn setup(window: &SettingsWindow, runtime: Handle) {
                             None
                         }
 
+                        Command::SetAction(uid, input, label) => {
+                            action_status = match Action::from_label(&label) {
+                                Some(action) => match bindings.set(
+                                    &uid, &input, action
+                                ) {
+                                    Ok(()) => "Assignments saved".into(),
+                                    Err(e) => format!("Save failed: {e}"),
+                                },
+                                None => "Invalid action".into(),
+                            };
+
+                            None
+                        }
+
                         Command::Send(uid, command) => {
                             let result = match sessions.get(&uid) {
                                 Some(session) if session.connected => {
@@ -380,6 +413,30 @@ pub fn setup(window: &SettingsWindow, runtime: Handle) {
 
                         Event::Line(line) => {
                             append(&mut log, format!("[{key}] {line}"));
+
+                            if mode == Mode::Auto {
+                                if let Some(input) = line
+                                    .strip_prefix("RX > ")
+                                    .and_then(|s| s.strip_suffix(" PRESS"))
+                                {
+                                    if actions::INPUTS.contains(&input) {
+                                        let action = bindings.get(&key, input);
+
+                                        if action != Action::Disabled {
+                                            match action_tx.try_send(action) {
+                                                Ok(()) => append(
+                                                    &mut log,
+                                                    format!("[{key}] ACTION > {action:?}")
+                                                ),
+                                                Err(e) => append(
+                                                    &mut log,
+                                                    format!("[{key}] ACTION ERROR > {e}")
+                                                ),
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         Event::Closed(reason) => {
@@ -443,6 +500,14 @@ pub fn setup(window: &SettingsWindow, runtime: Handle) {
             previous_index = index;
 
             let names = ports.clone();
+            let uid = devices
+                .get(index as usize)
+                .filter(|uid| actions::valid_uid(uid))
+                .cloned()
+                .unwrap_or_default();
+
+            let values = bindings.indices(&uid);
+            let assignment_status = action_status.clone();
 
             if weak
                 .upgrade_in_event_loop(move |window| {
@@ -457,6 +522,13 @@ pub fn setup(window: &SettingsWindow, runtime: Handle) {
                     if devices_changed || index_changed {
                         window.set_active_device_index(index);
                     }
+
+                    window.set_action_uid(uid.into());
+                    window.set_action_d0(values[0]);
+                    window.set_action_d1(values[1]);
+                    window.set_action_d2(values[2]);
+                    window.set_action_d3(values[3]);
+                    window.set_action_status(assignment_status.into());
 
                     window.set_serial_connected(index >= 0);
                     window.set_serial_status(status.into());

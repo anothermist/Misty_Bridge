@@ -1,10 +1,12 @@
+mod actions;
 mod home_assistant;
 mod serial;
 
+use actions::Action;
 use home_assistant::HomeAssistant;
 use slint::ComponentHandle;
-use std::{fs, time::Duration};
-use tokio::{sync::mpsc, time::timeout};
+use std::{fs, sync::Arc, time::Duration};
+use tokio::{sync::mpsc, time::sleep};
 
 slint::include_modules!();
 
@@ -15,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let token = fs::read_to_string(config.join("token"))?.trim().to_owned();
 
-    let ha = HomeAssistant::new(token)?;
+    let ha = Arc::new(HomeAssistant::new(token)?);
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -24,17 +26,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let tray = BridgeTray::new()?;
     let settings = SettingsWindow::new()?;
-    serial::setup(&settings, runtime.handle().clone());
+    let (tx, mut rx) = mpsc::channel::<Action>(64);
 
-    let (tx, mut rx) = mpsc::channel::<u8>(1);
+    serial::setup(
+        &settings,
+        runtime.handle().clone(),
+        tx.clone(),
+        actions::Bindings::load()?,
+    );
 
     let sender = tx.clone();
     tray.on_toggle_one(move || {
-        let _ = sender.try_send(1);
+        let _ = sender.try_send(Action::ToggleLight1);
     });
 
     tray.on_toggle_two(move || {
-        let _ = tx.try_send(2);
+        let _ = tx.try_send(Action::ToggleLight2);
     });
 
     let weak = settings.as_weak();
@@ -47,6 +54,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     tray.on_quit(|| {
         let _ = slint::quit_event_loop();
+    });
+
+    let action_ha = ha.clone();
+
+    runtime.spawn(async move {
+        while let Some(action) = rx.recv().await {
+            let result = match action {
+                Action::Disabled => continue,
+                Action::ToggleLight1 => action_ha.toggle(1).await,
+                Action::ToggleLight2 => action_ha.toggle(2).await,
+                Action::AllOn => action_ha.set_power(3, true).await,
+                Action::AllOff => action_ha.set_power(3, false).await,
+            };
+
+            match result {
+                Ok(()) => eprintln!("Action completed: {action:?}"),
+                Err(e) => eprintln!("Action failed: {action:?}: {e}"),
+            }
+        }
     });
 
     let weak = tray.as_weak();
@@ -66,15 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 break;
             }
 
-            match timeout(Duration::from_secs(3), rx.recv()).await {
-                Ok(Some(mask)) => {
-                    if let Err(e) = ha.toggle(mask).await {
-                        eprintln!("Toggle failed: {e}");
-                    }
-                }
-                Ok(None) => break,
-                Err(_) => {}
-            }
+            sleep(Duration::from_secs(3)).await;
         }
     });
 

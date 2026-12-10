@@ -75,11 +75,17 @@ impl HomeAssistant {
     }
 
     pub async fn toggle(&self, mask: u8) -> Result<(), reqwest::Error> {
-        let service = match self.state(mask).await? {
-            "ON" | "Mixed" => "turn_off",
-            "OFF" => "turn_on",
+        let on = match self.state(mask).await? {
+            "ON" | "Mixed" => false,
+            "OFF" => true,
             _ => return Ok(()),
         };
+
+        self.set_power(mask, on).await
+    }
+
+    pub async fn set_power(&self, mask: u8, on: bool) -> Result<(), reqwest::Error> {
+        let service = if on { "turn_on" } else { "turn_off" };
 
         self.client
             .post(format!("{URL}/api/services/switch/{service}"))
