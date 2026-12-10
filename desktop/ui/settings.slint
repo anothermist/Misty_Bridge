@@ -2,11 +2,14 @@ import { Button, ComboBox, LineEdit, TextEdit }
     from "std-widgets.slint";
 
 export component SettingsWindow inherits Window {
+    width: 1880px;
+    height: 980px;
+    maximized: false;
     title: "Misty Bridge - Settings";
-    preferred-width: 640px;
-    preferred-height: 480px;
 
     in property <[string]> serial-ports;
+    in property <[string]> active-devices;
+    in-out property <int> active-device-index: -1;
     in-out property <string> serial-path;
     in property <string> serial-status: "Disconnected";
     in property <string> serial-log;
@@ -17,7 +20,9 @@ export component SettingsWindow inherits Window {
     callback refresh-ports();
     callback connect-serial(string);
     callback disconnect-serial();
-    callback send-command(string);
+    callback send-command(string, string);
+    callback auto-connect();
+    callback select-device(string);
 
     VerticalLayout {
         padding: 20px;
@@ -65,7 +70,12 @@ export component SettingsWindow inherits Window {
             spacing: 8px;
 
             Button {
-                text: "Connect";
+                text: "Auto Connect";
+                clicked => { root.auto-connect(); }
+            }
+
+            Button {
+                text: "Manual Connect";
                 enabled: root.serial-path != "";
                 clicked => {
                     root.connect-serial(root.serial-path);
@@ -82,6 +92,20 @@ export component SettingsWindow inherits Window {
 
         Text {
             text: root.serial-status;
+        }
+
+        Text {
+            text: "Connected controller (USB UID)";
+            font-weight: 600;
+        }
+
+        device-picker := ComboBox {
+            model: root.active-devices;
+            current-index <=> root.active-device-index;
+
+            selected(value) => {
+                root.select-device(value);
+            }
         }
 
         Text {
@@ -105,7 +129,7 @@ export component SettingsWindow inherits Window {
 
                 accepted(value) => {
                     if value != "" && root.serial-connected {
-                        root.send-command(value);
+                        root.send-command(device-picker.current-value, value);
                     }
                 }
             }
@@ -116,7 +140,7 @@ export component SettingsWindow inherits Window {
                     && root.command-text != "";
 
                 clicked => {
-                    root.send-command(root.command-text);
+                    root.send-command(device-picker.current-value, root.command-text);
                 }
             }
         }
