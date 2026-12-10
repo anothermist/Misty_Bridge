@@ -1,0 +1,130 @@
+import { Button, ComboBox, LineEdit, TextEdit }
+    from "std-widgets.slint";
+
+export component SettingsWindow inherits Window {
+    title: "Home Assistant Bridge - Settings";
+    preferred-width: 640px;
+    preferred-height: 480px;
+
+    in property <[string]> serial-ports;
+    in-out property <string> serial-path;
+    in property <string> serial-status: "Disconnected";
+    in property <string> serial-log;
+    in property <bool> serial-connected;
+    in-out property <string> command-text;
+    in property <string> command-error;
+
+    callback refresh-ports();
+    callback connect-serial(string);
+    callback disconnect-serial();
+    callback send-command(string);
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 10px;
+
+        Text {
+            text: "Home Assistant Bridge";
+            font-size: 24px;
+            font-weight: 600;
+        }
+
+        Text {
+            text: "Home Assistant: 192.168.0.10:8123";
+        }
+
+        Text {
+            text: "Serial connection";
+            font-size: 18px;
+            font-weight: 600;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            ComboBox {
+                model: root.serial-ports;
+                current-index: -1;
+                selected(value) => {
+                    root.serial-path = value;
+                }
+            }
+
+            Button {
+                text: "Refresh";
+                clicked => { root.refresh-ports(); }
+            }
+        }
+
+        LineEdit {
+            text <=> root.serial-path;
+            placeholder-text: "Serial port";
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            Button {
+                text: "Connect";
+                enabled: root.serial-path != "";
+                clicked => {
+                    root.connect-serial(root.serial-path);
+                }
+            }
+
+            Button {
+                text: "Disconnect";
+                clicked => {
+                    root.disconnect-serial();
+                }
+            }
+        }
+
+        Text {
+            text: root.serial-status;
+        }
+
+        Text {
+            text: "Serial log";
+            font-weight: 600;
+        }
+
+        TextEdit {
+            text: root.serial-log;
+            read-only: true;
+            vertical-stretch: 1;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            LineEdit {
+                text <=> root.command-text;
+                placeholder-text: "Enter command";
+                enabled: true;
+
+                accepted(value) => {
+                    if value != "" && root.serial-connected {
+                        root.send-command(value);
+                    }
+                }
+            }
+
+            Button {
+                text: "Send";
+                enabled: root.serial-connected
+                    && root.command-text != "";
+
+                clicked => {
+                    root.send-command(root.command-text);
+                }
+            }
+        }
+
+        Text {
+            text: root.command-error;
+            visible: root.command-error != "";
+        }
+
+    }
+}

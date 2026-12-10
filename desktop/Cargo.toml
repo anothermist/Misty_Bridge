@@ -5,10 +5,13 @@ edition = "2024"
 
 [dependencies]
 dirs = "7.0.0"
+futures-util = "0.3.34"
 reqwest = { version = "0.13.5", features = ["json"] }
 serde = { version = "1.0.230", features = ["derive"] }
 slint = "1.17"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["io-util", "macros", "rt-multi-thread", "sync", "time"] }
+tokio-serial = { version = "5.5.0", features = ["libudev"] }
+tokio-util = { version = "0.7.20", features = ["codec"] }
 
 [build-dependencies]
 slint-build = "1.17"

@@ -1,4 +1,5 @@
 mod home_assistant;
+mod serial;
 
 use home_assistant::HomeAssistant;
 use slint::ComponentHandle;
@@ -23,6 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let tray = BridgeTray::new()?;
     let settings = SettingsWindow::new()?;
+    serial::setup(&settings, runtime.handle().clone());
 
     let (tx, mut rx) = mpsc::channel::<u8>(1);
 
