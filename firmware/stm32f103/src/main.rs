@@ -66,8 +66,8 @@ async fn main(_spawner: Spawner) {
 
     let mut config = embassy_usb::Config::new(0xc0de, 0xcafe);
 
-    config.manufacturer = Some("HOMEBRIDGE");
-    config.product = Some("HOMEBRIDGE STM32F103");
+    config.manufacturer = Some("Misty Bridge");
+    config.product = Some("Misty Bridge STM32F103");
     config.serial_number = Some(uid_hex());
     config.max_power = 100;
     config.max_packet_size_0 = 64;
@@ -214,7 +214,7 @@ async fn main(_spawner: Spawner) {
                         } else {
                             match &line[..length] {
                                 b"PING" => b"PONG\n",
-                                b"INFO" => b"HOMEBRIDGE STM32F103 v0.2.0\n",
+                                b"INFO" => b"Misty Bridge STM32F103 v0.2.0\n",
                                 _ => b"ERR UNKNOWN COMMAND\n",
                             }
                         };

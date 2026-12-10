@@ -68,7 +68,7 @@ pub fn setup(window: &SettingsWindow, runtime: Handle) {
 
     let port_file = dirs::config_dir()
         .expect("Config directory not found")
-        .join("home-assistant-bridge/serial-port");
+        .join("misty-bridge/serial-port");
 
     if let Ok(saved) = std::fs::read_to_string(&port_file) {
         window.set_serial_path(saved.trim().into());

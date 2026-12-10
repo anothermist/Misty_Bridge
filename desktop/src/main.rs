@@ -11,7 +11,7 @@ slint::include_modules!();
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = dirs::config_dir()
         .ok_or("Config directory not found")?
-        .join("home-assistant-bridge");
+        .join("misty-bridge");
 
     let token = fs::read_to_string(config.join("token"))?.trim().to_owned();
 
