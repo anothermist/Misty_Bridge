@@ -2,7 +2,11 @@
 #![no_main]
 
 use embassy_executor::Spawner;
-use embassy_futures::join::join;
+mod radio;
+
+use core::cell::Cell;
+use embassy_futures::join::{join, join4, join5};
+use embassy_stm32::gpio::Pull;
 use embassy_stm32::{
     Config, bind_interrupts,
     gpio::{Level, Output, Speed},
@@ -12,6 +16,8 @@ use embassy_stm32::{
     uid::uid_hex,
     usb,
 };
+use embassy_stm32::{exti, exti::ExtiInput, interrupt::typelevel};
+use embassy_time::Instant;
 use embassy_time::Timer;
 use embassy_usb::{
     Builder,
@@ -21,6 +27,8 @@ use panic_halt as _;
 
 bind_interrupts!(struct Irqs {
     USB_LP_CAN1_RX0 => usb::InterruptHandler<peripherals::USB>;
+    EXTI15_10 => exti::InterruptHandler<typelevel::EXTI15_10>;
+    EXTI0 => exti::InterruptHandler<typelevel::EXTI0>;
 });
 
 #[embassy_executor::main]
@@ -78,22 +86,119 @@ async fn main(_spawner: Spawner) {
         &mut control,
     );
 
-    let mut serial = CdcAcmClass::new(&mut builder, &mut state, 64);
+    let serial = CdcAcmClass::new(&mut builder, &mut state, 64);
 
     let mut device = builder.build();
+
+    let d0 = ExtiInput::new(p.PB12, p.EXTI12, Pull::Down, Irqs);
+    let d1 = ExtiInput::new(p.PB13, p.EXTI13, Pull::Down, Irqs);
+    let d2 = ExtiInput::new(p.PB14, p.EXTI14, Pull::Down, Irqs);
+    let d3 = ExtiInput::new(p.PB15, p.EXTI15, Pull::Down, Irqs);
+    let vt = ExtiInput::new(p.PA0, p.EXTI0, Pull::Down, Irqs);
+
+    let (mut tx, mut rx, control) = serial.split_with_control();
+
+    let events = radio::Events::new();
+    let active = Cell::new(0u8);
+    let activity = Cell::new(Instant::now());
+
+    let receiver = join5(
+        radio::monitor(
+            d0,
+            1,
+            b"RF1 D0 PRESS\n",
+            b"RF1 D0 RELEASE\n",
+            &active,
+            &activity,
+            &events,
+            &control,
+        ),
+        radio::monitor(
+            d1,
+            2,
+            b"RF1 D1 PRESS\n",
+            b"RF1 D1 RELEASE\n",
+            &active,
+            &activity,
+            &events,
+            &control,
+        ),
+        radio::monitor(
+            d2,
+            4,
+            b"RF1 D2 PRESS\n",
+            b"RF1 D2 RELEASE\n",
+            &active,
+            &activity,
+            &events,
+            &control,
+        ),
+        radio::monitor(
+            d3,
+            8,
+            b"RF1 D3 PRESS\n",
+            b"RF1 D3 RELEASE\n",
+            &active,
+            &activity,
+            &events,
+            &control,
+        ),
+        radio::monitor(
+            vt,
+            16,
+            b"RF1 VT ON\n",
+            b"RF1 VT OFF\n",
+            &active,
+            &activity,
+            &events,
+            &control,
+        ),
+    );
+
+    let status = async {
+        loop {
+            let now = Instant::now();
+
+            let on = if active.get() != 0 || now < activity.get() {
+                (now.as_millis() / 50) % 2 == 0
+            } else if control.dtr() {
+                true
+            } else {
+                (now.as_millis() / 500) % 2 == 0
+            };
+
+            if on {
+                led.set_low();
+            } else {
+                led.set_high();
+            }
+
+            Timer::after_millis(10).await;
+        }
+    };
+
+    let writer = async {
+        loop {
+            let message = events.receive().await;
+
+            if control.dtr() {
+                let _ = tx.write_packet(message).await;
+            }
+        }
+    };
 
     let commands = async {
         let mut packet = [0u8; 64];
         let mut line = [0u8; 128];
 
         loop {
-            serial.wait_connection().await;
+            rx.wait_connection().await;
 
             let mut length = 0;
             let mut overflow = false;
 
-            'connected: loop {
-                let count = match serial.read_packet(&mut packet).await {
+            loop {
+                let count = match rx.read_packet(&mut packet).await {
                     Ok(count) => count,
                     Err(_) => break,
                 };
@@ -109,25 +214,14 @@ async fn main(_spawner: Spawner) {
                         } else {
                             match &line[..length] {
                                 b"PING" => b"PONG\n",
-                                b"INFO" => b"HOMEBRIDGE STM32F103 v0.1.0\n",
-                                b"LED ON" => {
-                                    led.set_low();
-                                    b"OK LED ON\n"
-                                }
-                                b"LED OFF" => {
-                                    led.set_high();
-                                    b"OK LED OFF\n"
-                                }
+                                b"INFO" => b"HOMEBRIDGE STM32F103 v0.2.0\n",
                                 _ => b"ERR UNKNOWN COMMAND\n",
                             }
                         };
 
                         length = 0;
                         overflow = false;
-
-                        if serial.write_packet(response).await.is_err() {
-                            break 'connected;
-                        }
+                        events.send(response).await;
                     } else if length < line.len() {
                         line[length] = byte;
                         length += 1;
@@ -139,5 +233,5 @@ async fn main(_spawner: Spawner) {
         }
     };
 
-    join(device.run(), commands).await;
+    join4(device.run(), commands, writer, join(receiver, status)).await;
 }
