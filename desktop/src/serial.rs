@@ -38,7 +38,7 @@ enum Command {
     Select(String),
     Send(String, String),
     SetAction(String, String, String),
-    SetIrAction(String, String, String, String),
+    SetIrAction(String, String, String, String, bool),
 }
 
 enum Event {
@@ -75,6 +75,41 @@ fn append(log: &mut VecDeque<String>, line: String) {
 
     while log.len() > LOG_LIMIT {
         log.pop_front();
+    }
+}
+
+fn dispatch(
+    action: Action,
+    uid: &str,
+    session: Option<&Session>,
+    action_tx: &mpsc::Sender<Action>,
+    modes: &mut crate::pc::Modes,
+    log: &mut VecDeque<String>,
+) {
+    let result: Result<String, String> = match action {
+        Action::Pc(crate::pc::PcAction::ToggleMode) => modes
+            .toggle(uid)
+            .map(|enabled| format!("Key mode: {}", if enabled { "F1-F12" } else { "Numbers" })),
+
+        Action::Pc(pc) => match (session, pc.command(modes.get(uid))) {
+            (Some(session), Some(command)) if session.connected => session
+                .sender
+                .try_send(command.to_owned())
+                .map(|_| format!("HID queued: {command}"))
+                .map_err(|e| e.to_string()),
+
+            _ => Err("HID controller not available".into()),
+        },
+
+        _ => action_tx
+            .try_send(action)
+            .map(|_| format!("{action:?}"))
+            .map_err(|e| e.to_string()),
+    };
+
+    match result {
+        Ok(message) => append(log, format!("[{uid}] ACTION > {message}")),
+        Err(e) => append(log, format!("[{uid}] ACTION ERROR > {e}")),
     }
 }
 
@@ -171,6 +206,27 @@ pub fn setup(
     action_tx: mpsc::Sender<Action>,
     mut bindings: Bindings,
 ) {
+    let groups: Vec<(String, Vec<String>)> = crate::pc::GROUPS
+        .iter()
+        .map(|(name, items)| {
+            (
+                name.trim_start_matches("PC - ").to_owned(),
+                items.iter().map(|(_, label)| (*label).to_owned()).collect(),
+            )
+        })
+        .collect();
+
+    window.set_category_options(model(groups.iter().map(|(name, _)| name.clone()).collect()));
+
+    window.set_action_groups(ModelRc::new(VecModel::from(
+        groups
+            .into_iter()
+            .map(|(_, labels)| crate::ActionGroup {
+                labels: model(labels),
+            })
+            .collect::<Vec<_>>(),
+    )));
+
     let port_file = dirs::config_dir()
         .expect("Config directory not found")
         .join("misty-bridge/serial-port");
@@ -216,12 +272,13 @@ pub fn setup(
     });
 
     let sender = tx.clone();
-    window.on_set_ir_action(move |uid, code, action, note| {
+    window.on_set_ir_action(move |uid, code, action, note, computer| {
         let _ = sender.send(Command::SetIrAction(
             uid.to_string(),
             code.to_string(),
             action.to_string(),
             note.to_string(),
+            computer,
         ));
     });
 
@@ -233,6 +290,9 @@ pub fn setup(
 
     runtime.spawn(async move {
         let mut mode = Mode::Auto;
+        let mut key_modes = crate::pc::Modes::load(
+            port_file.with_file_name("key-modes.json")
+        );
         let mut previous_ir_rows =
             None::<(String, Vec<(String, String, Action)>)>;
         let mut last_ir = BTreeMap::<String, String>::new();
@@ -355,15 +415,27 @@ pub fn setup(
                             None
                         }
 
-                        Command::SetIrAction(uid, code, label, note) => {
+                        Command::SetIrAction(uid, code, label, note, computer) => {
                             action_status = match (
                                 actions::ir_key(&code),
                                 Action::from_label(&label),
                             ) {
                                 (Some(input), Some(action)) => {
-                                    match bindings.set_ir(&uid, &input, action, &note) {
-                                        Ok(()) => "IR assignments saved".into(),
-                                        Err(e) => format!("Save failed: {e}"),
+                                    let existing = bindings.get(&uid, &input);
+                                    let other_tab = existing != Action::Disabled
+                                        && matches!(existing, Action::Pc(_)) != computer;
+                                    let wrong_type = action != Action::Disabled
+                                        && matches!(action, Action::Pc(_)) != computer;
+
+                                    if other_tab {
+                                        "Code belongs to the other tab; remove it there first".into()
+                                    } else if wrong_type {
+                                        "Invalid action for this tab".into()
+                                    } else {
+                                        match bindings.set_ir(&uid, &input, action, &note) {
+                                            Ok(()) => "IR assignments saved".into(),
+                                            Err(e) => format!("Save failed: {e}"),
+                                        }
                                     }
                                 }
                                 _ => "Invalid IR code or action".into(),
@@ -497,16 +569,14 @@ pub fn setup(
                                                 }
 
                                                 if !repeated {
-                                                    match action_tx.try_send(action) {
-                                                        Ok(()) => append(
-                                                            &mut log,
-                                                            format!("[{key}] IR ACTION > {action:?}")
-                                                        ),
-                                                        Err(e) => append(
-                                                            &mut log,
-                                                            format!("[{key}] ACTION ERROR > {e}")
-                                                        ),
-                                                    }
+                                                    dispatch(
+        action,
+        &key,
+        sessions.get(&key),
+        &action_tx,
+        &mut key_modes,
+        &mut log,
+    );
                                                 }
                                             }
                                         }
@@ -516,16 +586,14 @@ pub fn setup(
                                         let action = bindings.get(&key, input);
 
                                         if action != Action::Disabled {
-                                            match action_tx.try_send(action) {
-                                                Ok(()) => append(
-                                                    &mut log,
-                                                    format!("[{key}] ACTION > {action:?}")
-                                                ),
-                                                Err(e) => append(
-                                                    &mut log,
-                                                    format!("[{key}] ACTION ERROR > {e}")
-                                                ),
-                                            }
+                                            dispatch(
+        action,
+        &key,
+        sessions.get(&key),
+        &action_tx,
+        &mut key_modes,
+        &mut log,
+    );
                                         }
                                     }
                                 }
@@ -614,6 +682,12 @@ pub fn setup(
             if ir_changed {
                 previous_ir_rows = Some((uid.clone(), ir_rows.clone()));
             }
+            let key_mode = if key_modes.get(&uid) {
+                "F1-F12"
+            } else {
+                "Numbers"
+            };
+
             let values = bindings.indices(&uid);
             let assignment_status = action_status.clone();
 
@@ -634,21 +708,26 @@ pub fn setup(
                     window.set_ir_last_code(ir_code.into());
                     window.set_ir_progress(ir_progress.into());
                     if ir_changed {
-                        window.set_ir_assignments(
-                            ModelRc::new(VecModel::from(
-                                ir_rows.into_iter()
-                                    .map(|(code, note, action)| {
-                                        crate::IrAssignment {
-                                            code: code.into(),
-                                            note: note.into(),
-                                            action_index: action.index(),
-                                        }
-                                    })
-                                    .collect::<Vec<_>>(),
-                            ))
-                        );
+                        let (computer_rows, home_rows): (Vec<_>, Vec<_>) =
+                            ir_rows.into_iter().partition(|(_, _, action)| {
+                                matches!(action, Action::Pc(_))
+                            });
+
+                        let make_model = |rows: Vec<(String, String, Action)>| {
+                            ModelRc::new(VecModel::from(rows.into_iter()
+                                .map(|(code, note, action)| crate::IrAssignment {
+                                    code: code.into(),
+                                    note: note.into(),
+                                    action_index: action.index(),
+                                })
+                                .collect::<Vec<_>>()))
+                        };
+
+                        window.set_home_ir_assignments(make_model(home_rows));
+                        window.set_computer_ir_assignments(make_model(computer_rows));
                     }
 
+                    window.set_key_mode(key_mode.into());
                     window.set_action_uid(uid.into());
                     window.set_action_d0(values[0]);
                     window.set_action_d1(values[1]);

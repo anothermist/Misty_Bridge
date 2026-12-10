@@ -2,6 +2,7 @@
 #![no_main]
 
 use embassy_executor::Spawner;
+mod hid;
 mod ir;
 mod radio;
 
@@ -19,8 +20,10 @@ use embassy_stm32::{
     usb,
 };
 use embassy_stm32::{exti, exti::ExtiInput, interrupt::typelevel};
+use embassy_sync::{blocking_mutex::raw::NoopRawMutex, channel::Channel};
 use embassy_time::Timer;
 use embassy_time::{Duration, Instant};
+use embassy_usb::class::hid as usb_hid;
 use embassy_usb::{
     Builder,
     class::cdc_acm::{CdcAcmClass, State},
@@ -80,6 +83,8 @@ async fn main(_spawner: Spawner) {
     let mut control = [0; 64];
     let mut state = State::new();
 
+    let mut hid_state = usb_hid::State::new();
+
     let mut builder = Builder::new(
         driver,
         config,
@@ -91,7 +96,22 @@ async fn main(_spawner: Spawner) {
 
     let serial = CdcAcmClass::new(&mut builder, &mut state, 64);
 
+    let mut hid_writer = usb_hid::HidWriter::<_, 9>::new(
+        &mut builder,
+        &mut hid_state,
+        usb_hid::Config {
+            report_descriptor: hid::DESCRIPTOR,
+            request_handler: None,
+            poll_ms: 10,
+            max_packet_size: 16,
+            hid_subclass: usb_hid::HidSubclass::No,
+            hid_boot_protocol: usb_hid::HidBootProtocol::None,
+        },
+    );
+
     let mut device = builder.build();
+
+    let hid_events = Channel::<NoopRawMutex, hid::Report, 8>::new();
 
     let d0 = ExtiInput::new(p.PB12, p.EXTI12, Pull::Down, Irqs);
     let d1 = ExtiInput::new(p.PB13, p.EXTI13, Pull::Down, Irqs);
@@ -223,6 +243,35 @@ async fn main(_spawner: Spawner) {
         }
     };
 
+    let hid_task = async {
+        loop {
+            let report = hid_events.receive().await;
+            let (press, release, len) = report.packets();
+
+            let pressed = embassy_time::with_timeout(
+                Duration::from_millis(250),
+                hid_writer.write(&press[..len]),
+            )
+            .await;
+
+            Timer::after_millis(30).await;
+
+            let released = embassy_time::with_timeout(
+                Duration::from_millis(250),
+                hid_writer.write(&release[..len]),
+            )
+            .await;
+
+            let result: &[u8] = if matches!(pressed, Ok(Ok(()))) && matches!(released, Ok(Ok(()))) {
+                b"OK HID\n"
+            } else {
+                b"ERR HID WRITE\n"
+            };
+
+            let _ = events.try_send(result);
+        }
+    };
+
     let commands = async {
         let mut packet = [0u8; 64];
         let mut line = [0u8; 128];
@@ -250,6 +299,18 @@ async fn main(_spawner: Spawner) {
                         } else {
                             match &line[..length] {
                                 b"PING" => b"PONG\n",
+                                command if command.starts_with(b"HID ") => {
+                                    match hid::Report::parse(command) {
+                                        Some(report) => {
+                                            if hid_events.try_send(report).is_ok() {
+                                                b"OK HID QUEUED\n"
+                                            } else {
+                                                b"ERR HID BUSY\n"
+                                            }
+                                        }
+                                        None => b"ERR HID COMMAND\n",
+                                    }
+                                }
                                 command if command.starts_with(b"IR KNOWN ") => {
                                     let code = core::str::from_utf8(&command[9..])
                                         .ok()
@@ -268,7 +329,7 @@ async fn main(_spawner: Spawner) {
                                         b"ERR IR CODE\n"
                                     }
                                 }
-                                b"INFO" => b"Misty Bridge STM32F103 v0.3.0\n",
+                                b"INFO" => b"Misty Bridge STM32F103 v0.4.0\n",
                                 _ => b"ERR UNKNOWN COMMAND\n",
                             }
                         };
@@ -291,7 +352,7 @@ async fn main(_spawner: Spawner) {
         device.run(),
         commands,
         writer,
-        join(receiver, join(status, infrared)),
+        join(receiver, join(status, join(infrared, hid_task))),
     )
     .await;
 }

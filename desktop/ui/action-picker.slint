@@ -1,0 +1,47 @@
+import { ComboBox } from "std-widgets.slint";
+
+export struct ActionGroup {
+    labels: [string],
+}
+
+export component ActionPicker inherits Rectangle {
+    in property <[string]> category-options;
+    in property <[ActionGroup]> action-groups;
+    in property <int> saved-index: 1000;
+    in property <bool> selectable: true;
+
+    property <int> saved-category: root.saved-index >= 11000 ? 10 : root.saved-index >= 10000 ? 9 : root.saved-index >= 9000 ? 8 : root.saved-index >= 8000 ? 7 : root.saved-index >= 7000 ? 6 : root.saved-index >= 6000 ? 5 : root.saved-index >= 5000 ? 4 : root.saved-index >= 4000 ? 3 : root.saved-index >= 3000 ? 2 : root.saved-index >= 2000 ? 1 : 0;
+    property <int> category-index: root.saved-category;
+    property <int> choice-index:
+        root.saved-index - (root.saved-category + 1) * 1000;
+
+    out property <string> current-value:
+        root.choice-index >= 0 ? choice.current-value : "";
+
+    changed saved-index => {
+        root.category-index = root.saved-category;
+        root.choice-index =
+            root.saved-index - (root.saved-category + 1) * 1000;
+    }
+
+    min-height: 36px;
+
+    HorizontalLayout {
+        spacing: 8px;
+
+        ComboBox {
+            model: root.category-options;
+            current-index <=> root.category-index;
+            enabled: root.selectable;
+            horizontal-stretch: 1;
+            selected(value) => { root.choice-index = -1; }
+        }
+
+        choice := ComboBox {
+            model: root.action-groups[root.category-index].labels;
+            current-index <=> root.choice-index;
+            enabled: root.selectable;
+            horizontal-stretch: 2;
+        }
+    }
+}

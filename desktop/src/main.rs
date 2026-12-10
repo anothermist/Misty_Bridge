@@ -1,5 +1,6 @@
 mod actions;
 mod home_assistant;
+mod pc;
 mod serial;
 
 use actions::Action;
@@ -26,6 +27,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let tray = BridgeTray::new()?;
     let settings = SettingsWindow::new()?;
+    settings.set_app_version(
+        env!("CARGO_PKG_VERSION")
+            .replace("-pre-alpha", " Pre-Alpha")
+            .into(),
+    );
+    settings.set_app_license(
+        if env!("CARGO_PKG_LICENSE").is_empty() {
+            "Not specified"
+        } else {
+            env!("CARGO_PKG_LICENSE")
+        }
+        .into(),
+    );
+
     let (tx, mut rx) = mpsc::channel::<Action>(64);
 
     serial::setup(
@@ -68,6 +83,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Action::AllOff => action_ha.set_power(3, false).await,
                 Action::Brighter => action_ha.step_light(true).await,
                 Action::Darker => action_ha.step_light(false).await,
+                Action::ToggleAll => action_ha.toggle(3).await,
+                Action::Pc(_) => continue,
             };
 
             match result {

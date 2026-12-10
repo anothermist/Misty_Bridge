@@ -11,6 +11,8 @@ pub enum Action {
     AllOff,
     Brighter,
     Darker,
+    ToggleAll,
+    Pc(crate::pc::PcAction),
 }
 
 impl Action {
@@ -23,7 +25,8 @@ impl Action {
             "Turn all lights off" => Some(Self::AllOff),
             "Increase light level" => Some(Self::Brighter),
             "Decrease light level" => Some(Self::Darker),
-            _ => None,
+            "Toggle all lights" => Some(Self::ToggleAll),
+            _ => crate::pc::PcAction::from_label(label).map(Self::Pc),
         }
     }
 
@@ -36,6 +39,8 @@ impl Action {
             Self::AllOff => 4,
             Self::Brighter => 5,
             Self::Darker => 6,
+            Self::ToggleAll => 7,
+            Self::Pc(action) => action.index(),
         }
     }
 }

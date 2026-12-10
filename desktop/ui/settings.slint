@@ -1,4 +1,7 @@
-import { Button, ComboBox, LineEdit, TextEdit, TabWidget, ListView }
+import { ActionPicker, ActionGroup } from "action-picker.slint";
+export { ActionGroup } from "action-picker.slint";
+
+import { Button, ComboBox, LineEdit, TextEdit, ListView }
     from "std-widgets.slint";
 
 export struct IrAssignment {
@@ -8,9 +11,8 @@ export struct IrAssignment {
 }
 
 export component SettingsWindow inherits Window {
-    width: 1880px;
-    height: 980px;
-    maximized: false;
+    preferred-width: 1880px;
+    preferred-height: 980px;
     title: "Misty Bridge - Settings";
 
     in property <[string]> serial-ports;
@@ -39,15 +41,22 @@ export component SettingsWindow inherits Window {
         "Turn all lights off",
         "Increase light level",
         "Decrease light level",
+        "Toggle all lights",
     ];
 
     in property <string> ir-last-code;
     in property <string> ir-progress: "0/3";
-    in property <[IrAssignment]> ir-assignments;
+    in property <[IrAssignment]> home-ir-assignments;
+    in property <[IrAssignment]> computer-ir-assignments;
+    in property <[string]> category-options;
+    in property <[ActionGroup]> action-groups;
+    in property <string> key-mode: "Numbers";
+    in-out property <string> computer-edit-code;
+    in-out property <string> computer-edit-note;
     in-out property <string> ir-edit-code;
     in-out property <string> ir-edit-note;
 
-    callback set-ir-action(string, string, string, string);
+    callback set-ir-action(string, string, string, string, bool);
     callback set-action(string, string, string);
     callback refresh-ports();
     callback connect-serial(string);
@@ -56,10 +65,36 @@ export component SettingsWindow inherits Window {
     callback auto-connect();
     callback select-device(string);
 
-    TabWidget {
-        Tab {
-            title: "Controllers";
+    in property <string> app-version;
+    in property <string> app-license;
+
+    in-out property <int> active-page: 0;
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 8px;
+        tabs := HorizontalLayout {
+            spacing: 8px;
+            height: 40px;
+            for label[index] in ["Controllers", "Computer", "Home", "Network", "Neuro", "About"]: Button {
+                text: label;
+                preferred-width: 120px;
+                min-width: 90px;
+                horizontal-stretch: 1;
+                primary: root.active-page == index;
+                clicked => { root.active-page = index; }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+        Rectangle {
+            visible: root.active-page == 0;
+            width: parent.width;
+            height: parent.height;
             VerticalLayout {
+                width: parent.width;
+                height: parent.height;
                 padding: 20px;
                 spacing: 10px;
 
@@ -188,184 +223,18 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        Tab {
-            title: "RF";
-
+        Rectangle {
+            visible: root.active-page == 1;
+            width: parent.width;
+            height: parent.height;
             VerticalLayout {
+                width: parent.width;
+                height: parent.height;
                 padding: 24px;
                 spacing: 16px;
 
                 Text {
-                    text: "RF action assignments";
-                    font-size: 24px;
-                    font-weight: 600;
-                }
-
-                Text {
-                    text: "Controller (USB UID)";
-                }
-
-                ComboBox {
-                    model: root.active-devices;
-                    current-index <=> root.active-device-index;
-
-                    selected(value) => {
-                        root.select-device(value);
-                    }
-                }
-
-                Text {
-                    text: root.action-uid != ""
-                        ? root.action-uid
-                        : "No controller selected";
-                }
-
-                Text {
-                    text: "RF1 - Remote control";
-                    font-size: 20px;
-                    font-weight: 600;
-                }
-
-
-                    HorizontalLayout {
-                        spacing: 16px;
-
-                        Text {
-                            text: "RF1 D0";
-                            width: 180px;
-                            vertical-alignment: center;
-                        }
-
-                        Text {
-                            text: "Press";
-                            width: 120px;
-                            vertical-alignment: center;
-                        }
-
-                        ComboBox {
-                            model: root.action-options;
-                            current-index <=> root.action-d0;
-                            enabled: root.action-uid != "";
-
-                            selected(value) => {
-                                root.set-action(
-                                    root.action-uid,
-                                    "RF1 D0",
-                                    value
-                                );
-                            }
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 16px;
-
-                        Text {
-                            text: "RF1 D1";
-                            width: 180px;
-                            vertical-alignment: center;
-                        }
-
-                        Text {
-                            text: "Press";
-                            width: 120px;
-                            vertical-alignment: center;
-                        }
-
-                        ComboBox {
-                            model: root.action-options;
-                            current-index <=> root.action-d1;
-                            enabled: root.action-uid != "";
-
-                            selected(value) => {
-                                root.set-action(
-                                    root.action-uid,
-                                    "RF1 D1",
-                                    value
-                                );
-                            }
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 16px;
-
-                        Text {
-                            text: "RF1 D2";
-                            width: 180px;
-                            vertical-alignment: center;
-                        }
-
-                        Text {
-                            text: "Press";
-                            width: 120px;
-                            vertical-alignment: center;
-                        }
-
-                        ComboBox {
-                            model: root.action-options;
-                            current-index <=> root.action-d2;
-                            enabled: root.action-uid != "";
-
-                            selected(value) => {
-                                root.set-action(
-                                    root.action-uid,
-                                    "RF1 D2",
-                                    value
-                                );
-                            }
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 16px;
-
-                        Text {
-                            text: "RF1 D3";
-                            width: 180px;
-                            vertical-alignment: center;
-                        }
-
-                        Text {
-                            text: "Press";
-                            width: 120px;
-                            vertical-alignment: center;
-                        }
-
-                        ComboBox {
-                            model: root.action-options;
-                            current-index <=> root.action-d3;
-                            enabled: root.action-uid != "";
-
-                            selected(value) => {
-                                root.set-action(
-                                    root.action-uid,
-                                    "RF1 D3",
-                                    value
-                                );
-                            }
-                        }
-                    }
-
-                Text {
-                    text: root.action-status;
-                }
-
-                Rectangle {
-                    vertical-stretch: 1;
-                }
-            }
-        }
-
-        Tab {
-            title: "IR";
-
-            VerticalLayout {
-                padding: 24px;
-                spacing: 16px;
-
-                Text {
-                    text: "IR action assignments";
+                    text: "Computer | Key mode: " + root.key-mode;
                     font-size: 24px;
                     font-weight: 600;
                 }
@@ -399,8 +268,8 @@ export component SettingsWindow inherits Window {
                         enabled: root.ir-last-code != "";
 
                         clicked => {
-                            root.ir-edit-code = root.ir-last-code;
-                            root.ir-edit-note = "";
+                            root.computer-edit-code = root.ir-last-code;
+                            root.computer-edit-note = "";
                         }
                     }
                 }
@@ -420,37 +289,40 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                Text { text: "Action assignment"; }
+                Text { text: "Add IR assignment"; }
 
                 HorizontalLayout {
                     spacing: 12px;
 
                     LineEdit {
-                        text <=> root.ir-edit-code;
+                        text <=> root.computer-edit-code;
                         placeholder-text: "IR code";
                     }
 
                     LineEdit {
-                        text <=> root.ir-edit-note;
+                        text <=> root.computer-edit-note;
                         placeholder-text: "Button name / Note";
                     }
 
-                    ir-action := ComboBox {
-                        model: root.action-options;
-                        current-index: 0;
+                    ir-action := ActionPicker {
+                        category-options: root.category-options;
+                        action-groups: root.action-groups;
+                        selectable: root.action-uid != "";
+                        horizontal-stretch: 3;
                     }
 
                     Button {
                         text: "Save";
                         enabled: root.action-uid != ""
-                            && root.ir-edit-code != "";
+                            && root.computer-edit-code != ""
+                            && ir-action.current-value != "";
 
                         clicked => {
                             root.set-ir-action(
                                 root.action-uid,
-                                root.ir-edit-code,
+                                root.computer-edit-code,
                                 ir-action.current-value,
-                                root.ir-edit-note
+                                root.computer-edit-note, true
                             );
                         }
                     }
@@ -458,14 +330,14 @@ export component SettingsWindow inherits Window {
                     Button {
                         text: "Remove";
                         enabled: root.action-uid != ""
-                            && root.ir-edit-code != "";
+                            && root.computer-edit-code != "";
 
                         clicked => {
                             root.set-ir-action(
                                 root.action-uid,
-                                root.ir-edit-code,
+                                root.computer-edit-code,
                                 "Disabled",
-                                ""
+                                "", true
                             );
                         }
                     }
@@ -474,7 +346,7 @@ export component SettingsWindow inherits Window {
                 Text { text: root.action-status; }
 
                 Text {
-                    text: "Saved IR assignments";
+                    text: "Computer IR assignments";
                     font-weight: 600;
                 }
 
@@ -502,7 +374,7 @@ export component SettingsWindow inherits Window {
                 ListView {
                     vertical-stretch: 1;
 
-                    for item in root.ir-assignments: HorizontalLayout {
+                    for item in root.computer-ir-assignments: HorizontalLayout {
                         height: 44px;
                         spacing: 12px;
 
@@ -518,22 +390,26 @@ export component SettingsWindow inherits Window {
                             horizontal-stretch: 1;
                         }
 
-                        row-action := ComboBox {
-                            model: root.action-options;
-                            current-index: item.action-index;
-                            horizontal-stretch: 2;
+                        row-action := ActionPicker {
+                            category-options: root.category-options;
+                            action-groups: root.action-groups;
+                            saved-index: item.action-index;
+                            selectable: root.action-uid != "";
+                            horizontal-stretch: 3;
                         }
 
                         Button {
                             text: "Save";
                             width: 70px;
+                            enabled: root.action-uid != ""
+                                && row-action.current-value != "";
 
                             clicked => {
                                 root.set-ir-action(
                                     root.action-uid,
                                     item.code,
                                     row-action.current-value,
-                                    row-note.text
+                                    row-note.text, true
                                 );
                             }
                         }
@@ -547,13 +423,467 @@ export component SettingsWindow inherits Window {
                                     root.action-uid,
                                     item.code,
                                     "Disabled",
-                                    ""
+                                    "", true
                                 );
                             }
                         }
                     }
                 }
             }
+        }
+
+        Rectangle {
+            visible: root.active-page == 2;
+            width: parent.width;
+            height: parent.height;
+            VerticalLayout {
+                width: parent.width;
+                height: parent.height;
+                padding: 24px;
+                spacing: 8px;
+
+                Text {
+                    text: "Home Assistant";
+                    font-size: 24px;
+                    font-weight: 600;
+                }
+
+                Text { text: "Controller (USB UID)"; }
+
+                ComboBox {
+                    model: root.active-devices;
+                    current-index <=> root.active-device-index;
+
+                    selected(value) => {
+                        root.select-device(value);
+                    }
+                }
+
+                Text {
+                    text: "RF remote control";
+                    font-size: 18px;
+                    font-weight: 600;
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: "RF1 D0";
+                        width: 90px;
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        model: root.action-options;
+                        current-index <=> root.action-d0;
+                        enabled: root.action-uid != "";
+                        selected(value) => {
+                            root.set-action(root.action-uid, "RF1 D0", value);
+                        }
+                    }
+                    Text {
+                        text: "RF1 D1";
+                        width: 90px;
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        model: root.action-options;
+                        current-index <=> root.action-d1;
+                        enabled: root.action-uid != "";
+                        selected(value) => {
+                            root.set-action(root.action-uid, "RF1 D1", value);
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: "RF1 D2";
+                        width: 90px;
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        model: root.action-options;
+                        current-index <=> root.action-d2;
+                        enabled: root.action-uid != "";
+                        selected(value) => {
+                            root.set-action(root.action-uid, "RF1 D2", value);
+                        }
+                    }
+                    Text {
+                        text: "RF1 D3";
+                        width: 90px;
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        model: root.action-options;
+                        current-index <=> root.action-d3;
+                        enabled: root.action-uid != "";
+                        selected(value) => {
+                            root.set-action(root.action-uid, "RF1 D3", value);
+                        }
+                    }
+                }
+                Text {
+                    text: "IR remote control";
+                    font-size: 18px;
+                    font-weight: 600;
+                }
+
+                Text {
+                    text: "Last confirmed code";
+                    font-weight: 600;
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    home-confirmed-code := LineEdit {
+                        text: root.ir-last-code;
+                        read-only: true;
+                        placeholder-text: "Waiting for IR signal...";
+                    }
+
+                    Button {
+                        text: "Copy";
+                        enabled: root.ir-last-code != "";
+
+                        clicked => {
+                            home-confirmed-code.select-all();
+                            home-confirmed-code.copy();
+                        }
+                    }
+
+                    Button {
+                        text: "Use code";
+                        enabled: root.ir-last-code != "";
+
+                        clicked => {
+                            root.ir-edit-code = root.ir-last-code;
+                            root.ir-edit-note = "";
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Verification: " + root.ir-progress;
+                }
+
+                Text { text: "Add IR assignment"; }
+
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    LineEdit {
+                        text <=> root.ir-edit-code;
+                        placeholder-text: "IR code";
+                    }
+
+                    LineEdit {
+                        text <=> root.ir-edit-note;
+                        placeholder-text: "Button name / Note";
+                    }
+
+                    home-ir-action := ComboBox {
+                        model: root.action-options;
+                        current-index: 0;
+                    }
+
+                    Button {
+                        text: "Save";
+                        enabled: root.action-uid != ""
+                            && root.ir-edit-code != "";
+
+                        clicked => {
+                            root.set-ir-action(
+                                root.action-uid,
+                                root.ir-edit-code,
+                                home-ir-action.current-value,
+                                root.ir-edit-note, false
+                            );
+                        }
+                    }
+
+                    Button {
+                        text: "Remove";
+                        enabled: root.action-uid != ""
+                            && root.ir-edit-code != "";
+
+                        clicked => {
+                            root.set-ir-action(
+                                root.action-uid,
+                                root.ir-edit-code,
+                                "Disabled",
+                                "", false
+                            );
+                        }
+                    }
+                }
+
+                Text { text: root.action-status; }
+
+                Text {
+                    text: "Home IR assignments";
+                    font-weight: 600;
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    Text {
+                        text: "IR code";
+                        width: 180px;
+                    }
+
+                    Text {
+                        text: "Button name / Note";
+                        horizontal-stretch: 1;
+                    }
+
+                    Text {
+                        text: "Action";
+                        horizontal-stretch: 2;
+                    }
+
+                    Rectangle { width: 160px; }
+                }
+
+                ListView {
+                    vertical-stretch: 1;
+
+                    for item in root.home-ir-assignments: HorizontalLayout {
+                        height: 44px;
+                        spacing: 12px;
+
+                        LineEdit {
+                            text: item.code;
+                            read-only: true;
+                            width: 180px;
+                        }
+
+                        home-row-note := LineEdit {
+                            text: item.note;
+                            placeholder-text: "Button name";
+                            horizontal-stretch: 1;
+                        }
+
+                        home-row-action := ComboBox {
+                            model: root.action-options;
+                            current-index: item.action-index;
+                            horizontal-stretch: 2;
+                        }
+
+                        Button {
+                            text: "Save";
+                            width: 70px;
+
+                            clicked => {
+                                root.set-ir-action(
+                                    root.action-uid,
+                                    item.code,
+                                    home-row-action.current-value,
+                                    home-row-note.text, false
+                                );
+                            }
+                        }
+
+                        Button {
+                            text: "Remove";
+                            width: 80px;
+
+                            clicked => {
+                                root.set-ir-action(
+                                    root.action-uid,
+                                    item.code,
+                                    "Disabled",
+                                    "", false
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+
+        Rectangle {
+            visible: root.active-page == 3;
+            width: parent.width;
+            height: parent.height;
+
+            VerticalLayout {
+                width: parent.width;
+                height: parent.height;
+                padding: 24px;
+                spacing: 16px;
+
+                Text {
+                    text: "Network";
+                    font-size: 24px;
+                    font-weight: 600;
+                }
+
+                Text { text: "Network-based remote control"; }
+                Text { text: "Status: Not configured"; }
+                Text { text: "Planned transports: HTTP, MQTT, TCP, UDP and SSH."; }
+                Text {
+                    text: "Remote control buttons will be assignable to network commands.";
+                    wrap: word-wrap;
+                }
+
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        Rectangle {
+            visible: root.active-page == 4;
+            width: parent.width;
+            height: parent.height;
+            VerticalLayout {
+                width: parent.width;
+                height: parent.height;
+                padding: 24px;
+                spacing: 16px;
+                Text {
+                    text: "Neuro - AI integration";
+                    font-size: 24px;
+                    font-weight: 600;
+                }
+                Text { text: "Status: Not configured"; }
+                Text { text: "Network-based AI integration"; }
+                Text { text: "Authenticated connections and authorized console commands."; }
+                Text { text: "AI integration is not implemented yet."; }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        Rectangle {
+            visible: root.active-page == 5;
+            width: parent.width;
+            height: parent.height;
+
+            VerticalLayout {
+                width: parent.width;
+                height: parent.height;
+                padding: 32px;
+                spacing: 16px;
+
+                Text {
+                    text: "Misty Bridge";
+                    font-size: 32px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "Version " + root.app-version;
+                    horizontal-alignment: center;
+                    font-size: 18px;
+                }
+
+                Text {
+                    text: "Project";
+                    font-size: 22px;
+                    font-weight: 600;
+                 horizontal-alignment: center; }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Button {
+                        text: "Homepage";
+                        enabled: false;
+                    }
+
+                    Button {
+                        text: "GitHub";
+                        clicked => {
+                            Platform.open-url("https://github.com/anothermist/Misty_Bridge");
+                        }
+                    }
+
+                    Button {
+                        text: "Forgejo";
+                        clicked => {
+                            Platform.open-url("https://git.mistyhome.net/administrator/Misty_Bridge");
+                        }
+                    }
+
+                    Button {
+                        text: "Report an issue";
+                        clicked => {
+                            Platform.open-url("https://github.com/anothermist/Misty_Bridge/issues");
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Technologies";
+                    font-size: 22px;
+                    font-weight: 600;
+                 horizontal-alignment: center; }
+
+                Text { text: "Rust / Slint / Tokio / Embassy";  horizontal-alignment: center; }
+                Text { text: "STM32 / USB CDC / USB HID / RF / IR";  horizontal-alignment: center; }
+                Text { text: "Home Assistant integration";  horizontal-alignment: center; }
+
+                Rectangle { height: 32px; }
+
+                Text {
+                    text: "Support development";
+                    font-size: 22px;
+                    font-weight: 600;
+                 horizontal-alignment: center; }
+
+                Text {
+                    text: "If Misty Bridge makes your life better and you'd like to see it grow, consider supporting its development.";
+                    wrap: word-wrap;
+                 horizontal-alignment: center; }
+
+                Text {
+                    text: "Bitcoin (BTC)";
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+
+                    Image {
+                        source: @image-url("assets/bitcoin-donations.png");
+                        width: 160px;
+                        height: 160px;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { horizontal-stretch: 1; }
+
+                    btc-address := LineEdit {
+                        text: "bc1qaehy6fm3aap47r084g5ctd35cjxu3jr8fgced5";
+                        read-only: true;
+                        width: 460px;
+                    }
+
+                    Button {
+                        text: "Copy address";
+                        clicked => {
+                            btc-address.select-all();
+                            btc-address.copy();
+                        }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                Text {
+                    text: "Built with love and Rust. Designed by Misty.";
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
         }
     }
 }
