@@ -20,7 +20,7 @@ pub async fn monitor(
         input.wait_for_high().await;
 
         active.set(active.get() | bit);
-        activity.set(Instant::now() + Duration::from_millis(300));
+        activity.set(Instant::now() + Duration::from_millis(750));
 
         if control.dtr() {
             let _ = events.try_send(pressed);
@@ -29,7 +29,7 @@ pub async fn monitor(
         input.wait_for_low().await;
 
         active.set(active.get() & !bit);
-        activity.set(Instant::now() + Duration::from_millis(300));
+        activity.set(Instant::now() + Duration::from_millis(750));
 
         if control.dtr() {
             let _ = events.try_send(released);

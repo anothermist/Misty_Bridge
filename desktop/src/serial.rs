@@ -6,7 +6,7 @@ use futures_util::StreamExt;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::{
     collections::{BTreeMap, VecDeque},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{self, AsyncWriteExt},
@@ -38,6 +38,7 @@ enum Command {
     Select(String),
     Send(String, String),
     SetAction(String, String, String),
+    SetIrAction(String, String, String, String),
 }
 
 enum Event {
@@ -214,6 +215,16 @@ pub fn setup(
         ));
     });
 
+    let sender = tx.clone();
+    window.on_set_ir_action(move |uid, code, action, note| {
+        let _ = sender.send(Command::SetIrAction(
+            uid.to_string(),
+            code.to_string(),
+            action.to_string(),
+            note.to_string(),
+        ));
+    });
+
     window.on_send_command(move |uid, command| {
         let _ = tx.send(Command::Send(uid.to_string(), command.to_string()));
     });
@@ -222,6 +233,11 @@ pub fn setup(
 
     runtime.spawn(async move {
         let mut mode = Mode::Auto;
+        let mut previous_ir_rows =
+            None::<(String, Vec<(String, String, Action)>)>;
+        let mut last_ir = BTreeMap::<String, String>::new();
+        let mut ir_seen = BTreeMap::<String, (String, Instant)>::new();
+        let mut ir_verify = BTreeMap::<String, (String, u8)>::new();
         let mut action_status = "Changes are saved automatically".to_owned();
         let mut sessions = BTreeMap::<String, Session>::new();
         let mut errors = BTreeMap::<String, String>::new();
@@ -339,6 +355,23 @@ pub fn setup(
                             None
                         }
 
+                        Command::SetIrAction(uid, code, label, note) => {
+                            action_status = match (
+                                actions::ir_key(&code),
+                                Action::from_label(&label),
+                            ) {
+                                (Some(input), Some(action)) => {
+                                    match bindings.set_ir(&uid, &input, action, &note) {
+                                        Ok(()) => "IR assignments saved".into(),
+                                        Err(e) => format!("Save failed: {e}"),
+                                    }
+                                }
+                                _ => "Invalid IR code or action".into(),
+                            };
+
+                            None
+                        }
+
                         Command::SetAction(uid, input, label) => {
                             action_status = match Action::from_label(&label) {
                                 Some(action) => match bindings.set(
@@ -407,6 +440,8 @@ pub fn setup(
                                 session.connected = true;
                             }
 
+                            ir_seen.remove(&key);
+                            ir_verify.remove(&key);
                             errors.remove(&key);
                             append(&mut log, format!("[{key}] Connected"));
                         }
@@ -419,6 +454,64 @@ pub fn setup(
                                     .strip_prefix("RX > ")
                                     .and_then(|s| s.strip_suffix(" PRESS"))
                                 {
+                                    if let Some(code) = input.strip_prefix("IR1 HASH ") {
+                                        if let Some(input) = actions::ir_key(code) {
+                                            let code = input[9..].to_owned();
+                                            let now = Instant::now();
+
+                                            let repeated = ir_seen.get(&key)
+                                                .is_some_and(|(previous, time)| {
+                                                    previous == &code
+                                                        && time.elapsed() < Duration::from_millis(250)
+                                                });
+
+                                            ir_seen.insert(
+                                                key.clone(), (code.clone(), now)
+                                            );
+
+                                            if !repeated {
+                                                let entry = ir_verify
+                                                    .entry(key.clone())
+                                                    .or_insert((code.clone(), 0));
+
+                                                if entry.0 != code {
+                                                    *entry = (code.clone(), 0);
+                                                }
+
+                                                entry.1 = (entry.1 + 1).min(3);
+
+                                                if entry.1 == 3 {
+                                                    last_ir.insert(
+                                                        key.clone(), code.clone()
+                                                    );
+                                                }
+                                            }
+
+                                            let action = bindings.get(&key, &input);
+
+                                            if action != Action::Disabled {
+                                                if let Some(session) = sessions.get(&key) {
+                                                    let _ = session.sender.try_send(
+                                                        format!("IR KNOWN {code}")
+                                                    );
+                                                }
+
+                                                if !repeated {
+                                                    match action_tx.try_send(action) {
+                                                        Ok(()) => append(
+                                                            &mut log,
+                                                            format!("[{key}] IR ACTION > {action:?}")
+                                                        ),
+                                                        Err(e) => append(
+                                                            &mut log,
+                                                            format!("[{key}] ACTION ERROR > {e}")
+                                                        ),
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     if actions::INPUTS.contains(&input) {
                                         let action = bindings.get(&key, input);
 
@@ -506,6 +599,21 @@ pub fn setup(
                 .cloned()
                 .unwrap_or_default();
 
+            let ir_code = last_ir.get(&uid)
+                .cloned().unwrap_or_default();
+
+            let ir_progress = ir_verify.get(&uid)
+                .map(|(code, count)| format!("{code} | {count}/3"))
+                .unwrap_or_else(|| "0/3".into());
+
+            let ir_rows = bindings.ir_rows(&uid);
+
+            let ir_changed = previous_ir_rows.as_ref()
+                != Some(&(uid.clone(), ir_rows.clone()));
+
+            if ir_changed {
+                previous_ir_rows = Some((uid.clone(), ir_rows.clone()));
+            }
             let values = bindings.indices(&uid);
             let assignment_status = action_status.clone();
 
@@ -521,6 +629,24 @@ pub fn setup(
 
                     if devices_changed || index_changed {
                         window.set_active_device_index(index);
+                    }
+
+                    window.set_ir_last_code(ir_code.into());
+                    window.set_ir_progress(ir_progress.into());
+                    if ir_changed {
+                        window.set_ir_assignments(
+                            ModelRc::new(VecModel::from(
+                                ir_rows.into_iter()
+                                    .map(|(code, note, action)| {
+                                        crate::IrAssignment {
+                                            code: code.into(),
+                                            note: note.into(),
+                                            action_index: action.index(),
+                                        }
+                                    })
+                                    .collect::<Vec<_>>(),
+                            ))
+                        );
                     }
 
                     window.set_action_uid(uid.into());

@@ -2,10 +2,12 @@
 #![no_main]
 
 use embassy_executor::Spawner;
+mod ir;
 mod radio;
 
 use core::cell::Cell;
 use embassy_futures::join::{join, join4, join5};
+use embassy_futures::select::{Either, select};
 use embassy_stm32::gpio::Pull;
 use embassy_stm32::{
     Config, bind_interrupts,
@@ -17,8 +19,8 @@ use embassy_stm32::{
     usb,
 };
 use embassy_stm32::{exti, exti::ExtiInput, interrupt::typelevel};
-use embassy_time::Instant;
 use embassy_time::Timer;
+use embassy_time::{Duration, Instant};
 use embassy_usb::{
     Builder,
     class::cdc_acm::{CdcAcmClass, State},
@@ -29,6 +31,7 @@ bind_interrupts!(struct Irqs {
     USB_LP_CAN1_RX0 => usb::InterruptHandler<peripherals::USB>;
     EXTI15_10 => exti::InterruptHandler<typelevel::EXTI15_10>;
     EXTI0 => exti::InterruptHandler<typelevel::EXTI0>;
+    EXTI9_5 => exti::InterruptHandler<typelevel::EXTI9_5>;
 });
 
 #[embassy_executor::main]
@@ -96,11 +99,27 @@ async fn main(_spawner: Spawner) {
     let d3 = ExtiInput::new(p.PB15, p.EXTI15, Pull::Down, Irqs);
     let vt = ExtiInput::new(p.PA0, p.EXTI0, Pull::Down, Irqs);
 
+    let ir_input = ExtiInput::new(p.PB5, p.EXTI5, Pull::Up, Irqs);
+
     let (mut tx, mut rx, control) = serial.split_with_control();
 
     let events = radio::Events::new();
     let active = Cell::new(0u8);
     let activity = Cell::new(Instant::now());
+
+    let ir_events = ir::Events::new();
+    let ir_code = Cell::new(None::<u32>);
+    let ir_activity = Cell::new(Instant::now());
+    let ir_known = Cell::new(false);
+
+    let infrared = ir::monitor(
+        ir_input,
+        &ir_events,
+        &ir_code,
+        &ir_activity,
+        &ir_known,
+        &control,
+    );
 
     let receiver = join5(
         radio::monitor(
@@ -159,8 +178,11 @@ async fn main(_spawner: Spawner) {
         loop {
             let now = Instant::now();
 
-            let on = if active.get() != 0 || now < activity.get() {
-                (now.as_millis() / 50) % 2 == 0
+            let on = if now < ir_activity.get() {
+                let period = if ir_known.get() { 250 } else { 50 };
+                (now.as_millis() / period) % 2 == 0
+            } else if active.get() != 0 || now < activity.get() {
+                (now.as_millis() / 250) % 2 == 0
             } else if control.dtr() {
                 true
             } else {
@@ -179,10 +201,24 @@ async fn main(_spawner: Spawner) {
 
     let writer = async {
         loop {
-            let message = events.receive().await;
+            match select(events.receive(), ir_events.receive()).await {
+                Either::First(message) => {
+                    if control.dtr() {
+                        let _ = tx.write_packet(message).await;
+                    }
+                }
+                Either::Second(code) => {
+                    let mut packet = *b"IR1 HASH 00000000 PRESS\n";
+                    let hex = b"0123456789ABCDEF";
 
-            if control.dtr() {
-                let _ = tx.write_packet(message).await;
+                    for i in 0..8 {
+                        packet[9 + i] = hex[((code >> ((7 - i) * 4)) & 15) as usize];
+                    }
+
+                    if control.dtr() {
+                        let _ = tx.write_packet(&packet).await;
+                    }
+                }
             }
         }
     };
@@ -214,7 +250,25 @@ async fn main(_spawner: Spawner) {
                         } else {
                             match &line[..length] {
                                 b"PING" => b"PONG\n",
-                                b"INFO" => b"Misty Bridge STM32F103 v0.2.0\n",
+                                command if command.starts_with(b"IR KNOWN ") => {
+                                    let code = core::str::from_utf8(&command[9..])
+                                        .ok()
+                                        .and_then(|s| u32::from_str_radix(s, 16).ok());
+
+                                    if code.is_some()
+                                        && code == ir_code.get()
+                                        && Instant::now() < ir_activity.get()
+                                    {
+                                        ir_known.set(true);
+                                        ir_activity
+                                            .set(Instant::now() + Duration::from_millis(750));
+
+                                        b"OK IR KNOWN\n"
+                                    } else {
+                                        b"ERR IR CODE\n"
+                                    }
+                                }
+                                b"INFO" => b"Misty Bridge STM32F103 v0.3.0\n",
                                 _ => b"ERR UNKNOWN COMMAND\n",
                             }
                         };
@@ -233,5 +287,11 @@ async fn main(_spawner: Spawner) {
         }
     };
 
-    join4(device.run(), commands, writer, join(receiver, status)).await;
+    join4(
+        device.run(),
+        commands,
+        writer,
+        join(receiver, join(status, infrared)),
+    )
+    .await;
 }

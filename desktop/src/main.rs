@@ -66,6 +66,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Action::ToggleLight2 => action_ha.toggle(2).await,
                 Action::AllOn => action_ha.set_power(3, true).await,
                 Action::AllOff => action_ha.set_power(3, false).await,
+                Action::Brighter => action_ha.step_light(true).await,
+                Action::Darker => action_ha.step_light(false).await,
             };
 
             match result {

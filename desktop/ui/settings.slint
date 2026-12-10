@@ -1,5 +1,11 @@
-import { Button, ComboBox, LineEdit, TextEdit, TabWidget }
+import { Button, ComboBox, LineEdit, TextEdit, TabWidget, ListView }
     from "std-widgets.slint";
+
+export struct IrAssignment {
+    code: string,
+    note: string,
+    action-index: int,
+}
 
 export component SettingsWindow inherits Window {
     width: 1880px;
@@ -31,8 +37,17 @@ export component SettingsWindow inherits Window {
         "Toggle light 2",
         "Turn all lights on",
         "Turn all lights off",
+        "Increase light level",
+        "Decrease light level",
     ];
 
+    in property <string> ir-last-code;
+    in property <string> ir-progress: "0/3";
+    in property <[IrAssignment]> ir-assignments;
+    in-out property <string> ir-edit-code;
+    in-out property <string> ir-edit-note;
+
+    callback set-ir-action(string, string, string, string);
     callback set-action(string, string, string);
     callback refresh-ports();
     callback connect-serial(string);
@@ -174,14 +189,14 @@ export component SettingsWindow inherits Window {
         }
 
         Tab {
-            title: "Actions";
+            title: "RF";
 
             VerticalLayout {
                 padding: 24px;
                 spacing: 16px;
 
                 Text {
-                    text: "Action assignments";
+                    text: "RF action assignments";
                     font-size: 24px;
                     font-weight: 600;
                 }
@@ -336,18 +351,207 @@ export component SettingsWindow inherits Window {
                     text: root.action-status;
                 }
 
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+            }
+        }
+
+        Tab {
+            title: "IR";
+
+            VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+
                 Text {
-                    text: "IR remote control";
-                    font-size: 20px;
+                    text: "IR action assignments";
+                    font-size: 24px;
                     font-weight: 600;
                 }
 
                 Text {
-                    text: "IR support is not configured yet";
+                    text: "Last confirmed code";
+                    font-weight: 600;
                 }
 
-                Rectangle {
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    confirmed-code := LineEdit {
+                        text: root.ir-last-code;
+                        read-only: true;
+                        placeholder-text: "Waiting for IR signal...";
+                    }
+
+                    Button {
+                        text: "Copy";
+                        enabled: root.ir-last-code != "";
+
+                        clicked => {
+                            confirmed-code.select-all();
+                            confirmed-code.copy();
+                        }
+                    }
+
+                    Button {
+                        text: "Use code";
+                        enabled: root.ir-last-code != "";
+
+                        clicked => {
+                            root.ir-edit-code = root.ir-last-code;
+                            root.ir-edit-note = "";
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Verification: " + root.ir-progress;
+                }
+
+                Text { text: "Controller (USB UID)"; }
+
+                ComboBox {
+                    model: root.active-devices;
+                    current-index <=> root.active-device-index;
+
+                    selected(value) => {
+                        root.select-device(value);
+                    }
+                }
+
+                Text { text: "Action assignment"; }
+
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    LineEdit {
+                        text <=> root.ir-edit-code;
+                        placeholder-text: "IR code";
+                    }
+
+                    LineEdit {
+                        text <=> root.ir-edit-note;
+                        placeholder-text: "Button name / Note";
+                    }
+
+                    ir-action := ComboBox {
+                        model: root.action-options;
+                        current-index: 0;
+                    }
+
+                    Button {
+                        text: "Save";
+                        enabled: root.action-uid != ""
+                            && root.ir-edit-code != "";
+
+                        clicked => {
+                            root.set-ir-action(
+                                root.action-uid,
+                                root.ir-edit-code,
+                                ir-action.current-value,
+                                root.ir-edit-note
+                            );
+                        }
+                    }
+
+                    Button {
+                        text: "Remove";
+                        enabled: root.action-uid != ""
+                            && root.ir-edit-code != "";
+
+                        clicked => {
+                            root.set-ir-action(
+                                root.action-uid,
+                                root.ir-edit-code,
+                                "Disabled",
+                                ""
+                            );
+                        }
+                    }
+                }
+
+                Text { text: root.action-status; }
+
+                Text {
+                    text: "Saved IR assignments";
+                    font-weight: 600;
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    Text {
+                        text: "IR code";
+                        width: 180px;
+                    }
+
+                    Text {
+                        text: "Button name / Note";
+                        horizontal-stretch: 1;
+                    }
+
+                    Text {
+                        text: "Action";
+                        horizontal-stretch: 2;
+                    }
+
+                    Rectangle { width: 160px; }
+                }
+
+                ListView {
                     vertical-stretch: 1;
+
+                    for item in root.ir-assignments: HorizontalLayout {
+                        height: 44px;
+                        spacing: 12px;
+
+                        LineEdit {
+                            text: item.code;
+                            read-only: true;
+                            width: 180px;
+                        }
+
+                        row-note := LineEdit {
+                            text: item.note;
+                            placeholder-text: "Button name";
+                            horizontal-stretch: 1;
+                        }
+
+                        row-action := ComboBox {
+                            model: root.action-options;
+                            current-index: item.action-index;
+                            horizontal-stretch: 2;
+                        }
+
+                        Button {
+                            text: "Save";
+                            width: 70px;
+
+                            clicked => {
+                                root.set-ir-action(
+                                    root.action-uid,
+                                    item.code,
+                                    row-action.current-value,
+                                    row-note.text
+                                );
+                            }
+                        }
+
+                        Button {
+                            text: "Remove";
+                            width: 80px;
+
+                            clicked => {
+                                root.set-ir-action(
+                                    root.action-uid,
+                                    item.code,
+                                    "Disabled",
+                                    ""
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }

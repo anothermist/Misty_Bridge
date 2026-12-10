@@ -84,6 +84,39 @@ impl HomeAssistant {
         self.set_power(mask, on).await
     }
 
+    pub async fn step_light(&self, brighter: bool) -> Result<(), reqwest::Error> {
+        let one = self.state(1).await?;
+        let two = self.state(2).await?;
+
+        let level = match (one, two) {
+            ("OFF", "OFF") => 0u8,
+            ("ON", "OFF") => 1,
+            ("ON", "ON") | ("OFF", "ON") => 2,
+            _ => return Ok(()),
+        };
+
+        let target = if brighter {
+            (level + 1).min(2)
+        } else {
+            level.saturating_sub(1)
+        };
+
+        if target == level {
+            return Ok(());
+        }
+
+        match target {
+            0 => self.set_power(3, false).await?,
+            1 => {
+                self.set_power(1, true).await?;
+                self.set_power(2, false).await?;
+            }
+            _ => self.set_power(3, true).await?,
+        }
+
+        Ok(())
+    }
+
     pub async fn set_power(&self, mask: u8, on: bool) -> Result<(), reqwest::Error> {
         let service = if on { "turn_on" } else { "turn_off" };
 
