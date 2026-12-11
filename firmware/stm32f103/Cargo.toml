@@ -1,6 +1,6 @@
 [package]
 name = "misty-bridge-stm32f103"
-version = "0.0.1-pre-alpha"
+version = "0.0.1-alpha"
 edition = "2024"
 
 [dependencies]

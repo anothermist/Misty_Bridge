@@ -397,7 +397,7 @@ async fn main(_spawner: Spawner) {
                                         b"ERR IR CODE\n"
                                     }
                                 }
-                                b"INFO" => b"Misty Bridge STM32F103 v0.0.1_pre_alpha\n",
+                                b"INFO" => concat!("Misty Bridge STM32F103 v", env!("CARGO_PKG_VERSION"), "\n").as_bytes(),
                                 _ => b"ERR UNKNOWN COMMAND\n",
                             }
                         };

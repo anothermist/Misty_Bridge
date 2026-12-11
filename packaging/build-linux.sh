@@ -37,11 +37,11 @@ fi
 base=${version%%-*}
 if [[ "$version" == *-* ]]; then
     suffix=${version#*-}
-    debver="$base~${suffix//-/.}-1"
-    archver="$base${suffix//-/}-1"
+    debver="$base~${suffix//-/.}-2"
+    archver="$base${suffix//-/}-2"
 else
-    debver="$base-1"
-    archver="$base-1"
+    debver="$base-2"
+    archver="$base-2"
 fi
 cp -a "$stage" "$tmp/deb"
 mkdir -p "$tmp/deb/DEBIAN"

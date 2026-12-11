@@ -55,19 +55,6 @@ from pathlib import Path
 import hashlib, sys
 root, name = Path(sys.argv[1]), sys.argv[2]
 checks = [line.split()[0] for line in (root/'SHA256SUMS').read_text().splitlines() if len(line.split()) == 2 and line.split()[1].lstrip('*') == name]
-legacy_names = {
-    "misty-bridge_0.0.1.alpha-1_amd64.deb":
-        "misty-bridge_0.0.1~alpha-1_amd64.deb",
-    "misty-bridge_0.0.1.alpha-1_arm64.deb":
-        "misty-bridge_0.0.1~alpha-1_arm64.deb",
-}
-if not checks and name in legacy_names:
-    checks = [
-        line.split()[0]
-        for line in (root/'SHA256SUMS').read_text().splitlines()
-        if len(line.split()) == 2
-        and line.split()[1].lstrip('*') == legacy_names[name]
-    ]
 with (root/name).open('rb') as f:
     actual = hashlib.file_digest(f, 'sha256').hexdigest()
 if checks != [actual]:
