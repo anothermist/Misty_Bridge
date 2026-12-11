@@ -45,7 +45,7 @@ impl Action {
     }
 }
 
-pub const INPUTS: [&str; 4] = ["RF1 D0", "RF1 D1", "RF1 D2", "RF1 D3"];
+pub const INPUTS: [&str; 8] = ["RF1 D0", "RF1 D1", "RF1 D2", "RF1 D3", "RF2 D0", "RF2 D1", "RF2 D2", "RF2 D3"];
 
 pub fn ir_key(code: &str) -> Option<String> {
     let code = code.trim().to_ascii_uppercase();
@@ -94,9 +94,7 @@ pub struct Bindings {
 
 impl Bindings {
     pub fn load() -> Result<Self, Box<dyn std::error::Error>> {
-        let path = dirs::config_dir()
-            .ok_or("Config directory not found")?
-            .join("misty-bridge/actions.json");
+        let path = crate::general::config_dir().join("actions.json");
 
         if path.exists() {
             let assignments = serde_json::from_slice(&fs::read(&path)?)?;
@@ -155,7 +153,7 @@ impl Bindings {
             .collect()
     }
 
-    pub fn indices(&self, uid: &str) -> [i32; 4] {
+    pub fn indices(&self, uid: &str) -> [i32; 8] {
         INPUTS.map(|input| self.get(uid, input).index())
     }
 

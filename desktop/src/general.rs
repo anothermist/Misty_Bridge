@@ -1,0 +1,658 @@
+use crate::{BridgeTray, SettingsWindow};
+use serde::{Deserialize, Serialize};
+use slint::{CloseRequestResponse, ComponentHandle, Timer, TimerMode};
+use std::{
+    env, fs,
+    fs::{File, OpenOptions, TryLockError},
+    io::{self, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const APP_ID: &str = "net.mistyhome.Bridge";
+const ICON_STYLES: [&str; 15] = [
+    "mono-light",
+    "mono-dark",
+    "purple",
+    "blue",
+    "indigo",
+    "cyan",
+    "teal",
+    "green",
+    "lime",
+    "yellow",
+    "orange",
+    "red",
+    "pink",
+    "brown",
+    "slate",
+];
+const ICON_SVGS: [&[u8]; 15] = [
+    include_bytes!("../ui/assets/icons/mono-light.svg"),
+    include_bytes!("../ui/assets/icons/mono-dark.svg"),
+    include_bytes!("../ui/assets/icons/purple.svg"),
+    include_bytes!("../ui/assets/icons/blue.svg"),
+    include_bytes!("../ui/assets/icons/indigo.svg"),
+    include_bytes!("../ui/assets/icons/cyan.svg"),
+    include_bytes!("../ui/assets/icons/teal.svg"),
+    include_bytes!("../ui/assets/icons/green.svg"),
+    include_bytes!("../ui/assets/icons/lime.svg"),
+    include_bytes!("../ui/assets/icons/yellow.svg"),
+    include_bytes!("../ui/assets/icons/orange.svg"),
+    include_bytes!("../ui/assets/icons/red.svg"),
+    include_bytes!("../ui/assets/icons/pink.svg"),
+    include_bytes!("../ui/assets/icons/brown.svg"),
+    include_bytes!("../ui/assets/icons/slate.svg"),
+];
+const SOUNDS: [&str; 3] = ["Default", "Click", "Chime"];
+const AUDIO: [&[u8]; 3] = [
+    include_bytes!("../assets/sounds/default.wav"),
+    include_bytes!("../assets/sounds/click.wav"),
+    include_bytes!("../assets/sounds/chime.wav"),
+];
+const AUDIO_FILES: [&str; 3] = ["default.wav", "click.wav", "chime.wav"];
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+struct Preferences {
+    autostart: bool,
+    connect_enabled: bool,
+    start_minimized: bool,
+    minimize_to_tray: bool,
+    close_to_tray: bool,
+    startup_delay: u32,
+    enable_sounds: bool,
+    action_sound: String,
+    app_icon: String,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            autostart: true,
+            connect_enabled: true,
+            start_minimized: true,
+            minimize_to_tray: true,
+            close_to_tray: true,
+            startup_delay: 30,
+            enable_sounds: false,
+            action_sound: "Default".into(),
+            app_icon: "purple".into(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct General {
+    path: PathBuf,
+    config: Arc<Mutex<Preferences>>,
+    audio: mpsc::SyncSender<SoundRequest>,
+    tray_ready: Arc<AtomicBool>,
+}
+
+struct SoundRequest {
+    index: usize,
+    feedback: Option<slint::Weak<SettingsWindow>>,
+}
+
+pub fn config_dir() -> PathBuf {
+    dirs::config_dir()
+        .expect("Config directory not found")
+        .join("Misty/Bridge")
+}
+
+fn atomic_write(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+    let tmp = path.with_extension("misty-tmp");
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp)?;
+    let result = (|| {
+        f.write_all(data)?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn migrate(path: &Path) -> Result<()> {
+    let marker = path.join(".migration-v1");
+    if marker.exists() {
+        return Ok(());
+    }
+    let old = dirs::config_dir()
+        .ok_or("Config directory not found")?
+        .join("misty-bridge");
+    for name in [
+        "actions.json",
+        "key-modes.json",
+        "serial-port",
+        "token",
+        "settings.json",
+    ] {
+        let source = old.join(name);
+        let dest = path.join(name);
+        if source.is_file() && !dest.exists() {
+            atomic_write(&dest, &fs::read(&source)?, 0o600)?;
+        }
+    }
+    atomic_write(&marker, b"1\n", 0o600)?;
+    Ok(())
+}
+
+fn icon_index(style: &str) -> usize {
+    ICON_STYLES.iter().position(|v| *v == style).unwrap_or(2)
+}
+
+fn tray_index(p: &Preferences) -> usize {
+    icon_index(&p.app_icon)
+}
+
+fn icon_name(p: &Preferences) -> String {
+    format!("{APP_ID}-{}", ICON_STYLES[icon_index(&p.app_icon)])
+}
+
+fn sync_launcher(p: &Preferences) -> Result<()> {
+    let data = dirs::data_dir().ok_or("Data directory not found")?;
+    let icons = data.join("icons/hicolor/scalable/apps");
+    fs::create_dir_all(&icons)?;
+    let name = icon_name(p);
+    let dest = icons.join(format!("{name}.svg"));
+    let icon = dest.display();
+    let svg = ICON_SVGS[icon_index(&p.app_icon)];
+    if fs::read(&dest).ok().as_deref() != Some(svg) {
+        atomic_write(&dest, svg, 0o644)?;
+    }
+    let applications = data.join("applications");
+    fs::create_dir_all(&applications)?;
+    let path = applications.join(format!("{APP_ID}.desktop"));
+    let quoted = quoted_executable()?;
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=Misty Bridge\nComment=Hardware and home automation bridge\nExec=\"{quoted}\" --show\nIcon={icon}\nTerminal=false\nStartupNotify=false\nStartupWMClass={APP_ID}\nCategories=Utility;\n"
+    );
+    if fs::read_to_string(&path).ok().as_deref() != Some(entry.as_str()) {
+        atomic_write(&path, entry.as_bytes(), 0o644)?;
+    }
+    Ok(())
+}
+
+fn desktop_path() -> Result<PathBuf> {
+    Ok(dirs::config_dir()
+        .ok_or("Config directory not found")?
+        .join("autostart/misty-bridge.desktop"))
+}
+
+fn quoted_executable() -> Result<String> {
+    let executable = env::current_exe()?;
+    let raw = executable.to_str().ok_or("Executable path is not UTF-8")?;
+    if raw.contains(['\n', '\r']) {
+        return Err("Unsupported executable path".into());
+    }
+    // Exec quoting, field-code escaping, then Desktop Entry string escaping.
+    let mut quoted = String::new();
+    for c in raw.chars() {
+        match c {
+            '%' => quoted.push_str("%%"),
+            '\\' | '"' | '$' | '`' => {
+                quoted.push('\\');
+                quoted.push(c);
+            }
+            _ => quoted.push(c),
+        }
+    }
+    let quoted = quoted.replace('\\', "\\\\");
+    Ok(quoted)
+}
+
+fn sync_autostart(p: &Preferences) -> Result<()> {
+    let path = desktop_path()?;
+    if !p.autostart {
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        return Ok(());
+    }
+    let quoted = quoted_executable()?;
+    let icon_path = dirs::data_dir()
+        .ok_or("Data directory not found")?
+        .join("icons/hicolor/scalable/apps")
+        .join(format!("{}.svg", icon_name(p)));
+    let icon = icon_path.display();
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=Misty Bridge\nExec=\"{quoted}\" --autostart\nIcon={icon}\nTerminal=false\nStartupNotify=false\nX-GNOME-Autostart-enabled=true\n"
+    );
+    fs::create_dir_all(path.parent().ok_or("Invalid autostart path")?)?;
+    if fs::read_to_string(&path).ok().as_deref() != Some(entry.as_str()) {
+        atomic_write(&path, entry.as_bytes(), 0o600)?;
+    }
+    Ok(())
+}
+
+fn watcher_owner() -> Option<String> {
+    let output = Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--timeout",
+            "2",
+            "--dest",
+            "org.freedesktop.DBus",
+            "--object-path",
+            "/org/freedesktop/DBus",
+            "--method",
+            "org.freedesktop.DBus.GetNameOwner",
+            "org.kde.StatusNotifierWatcher",
+        ])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn play(path: &Path) -> bool {
+    // Reuse the desktop audio stack. No additional Rust dependencies.
+    for program in ["paplay", "pw-play", "aplay"] {
+        if Command::new(program)
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+impl General {
+    pub fn init() -> Result<Option<(File, Self)>> {
+        let path = config_dir();
+        fs::create_dir_all(&path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path.join(".instance.lock"))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                if env::args().any(|arg| arg == "--show") {
+                    fs::write(path.join(".show-request"), b"1")?;
+                }
+                eprintln!("Misty Bridge is already running");
+                return Ok(None);
+            }
+            Err(TryLockError::Error(e)) => return Err(e.into()),
+        }
+        migrate(&path)?;
+        let mut config: Preferences = match fs::read(path.join("settings.json")) {
+            Ok(data) => serde_json::from_slice(&data)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Preferences::default(),
+            Err(e) => return Err(e.into()),
+        };
+        config.startup_delay = config.startup_delay.min(300);
+        if !SOUNDS.contains(&config.action_sound.as_str()) {
+            config.action_sound = "Default".into();
+        }
+        if !ICON_STYLES.contains(&config.app_icon.as_str()) {
+            config.app_icon = "purple".into();
+        }
+
+        atomic_write(
+            &path.join("settings.json"),
+            &serde_json::to_vec_pretty(&config)?,
+            0o600,
+        )?;
+        sync_launcher(&config)?;
+        sync_autostart(&config)?;
+        if env::args().any(|arg| arg == "--autostart") {
+            if !config.autostart {
+                return Ok(None);
+            }
+            thread::sleep(Duration::from_secs(config.startup_delay.into()));
+        }
+
+        let audio_path = path.join("sounds");
+        fs::create_dir_all(&audio_path)?;
+        for (index, data) in AUDIO.iter().enumerate() {
+            let dest = audio_path.join(AUDIO_FILES[index]);
+            if fs::read(&dest).ok().as_deref() != Some(*data) {
+                atomic_write(&dest, data, 0o600)?;
+            }
+        }
+        let (audio, requests) = mpsc::sync_channel::<SoundRequest>(8);
+        thread::spawn(move || {
+            while let Ok(request) = requests.recv() {
+                let ok = play(&audio_path.join(AUDIO_FILES[request.index]));
+                if !ok {
+                    eprintln!("Sound playback failed: paplay, pw-play or aplay required");
+                }
+                if let Some(weak) = request.feedback {
+                    let _ = weak.upgrade_in_event_loop(move |window| {
+                        window.set_general_status(
+                            if ok {
+                                "Sound test completed"
+                            } else {
+                                "Sound playback failed: check paplay, pw-play or aplay"
+                            }
+                            .into(),
+                        );
+                    });
+                }
+            }
+        });
+        Ok(Some((
+            lock,
+            Self {
+                path,
+                config: Arc::new(Mutex::new(config)),
+                audio,
+                tray_ready: Arc::new(AtomicBool::new(false)),
+            },
+        )))
+    }
+
+    pub fn connect_enabled(&self) -> bool {
+        self.get().connect_enabled
+    }
+
+    pub fn set_connect_enabled(&self, enabled: bool) -> Result<()> {
+        let mut p = self.get();
+        p.connect_enabled = enabled;
+        self.save(p)
+    }
+
+    fn get(&self) -> Preferences {
+        self.config.lock().unwrap().clone()
+    }
+
+    fn save(&self, next: Preferences) -> Result<()> {
+        let mut current = self.config.lock().unwrap();
+        let previous = current.clone();
+        atomic_write(
+            &self.path.join("settings.json"),
+            &serde_json::to_vec_pretty(&next)?,
+            0o600,
+        )?;
+        if next.autostart != previous.autostart || next.app_icon != previous.app_icon {
+            if let Err(e) = sync_launcher(&next).and_then(|_| sync_autostart(&next)) {
+                let _ = sync_launcher(&previous);
+                let _ = sync_autostart(&previous);
+                atomic_write(
+                    &self.path.join("settings.json"),
+                    &serde_json::to_vec_pretty(&previous)?,
+                    0o600,
+                )?;
+                return Err(e);
+            }
+        }
+        *current = next;
+        Ok(())
+    }
+
+    fn populate(&self, window: &SettingsWindow) {
+        let p = self.get();
+        window.set_general_autostart(p.autostart);
+        window.set_general_start_minimized(p.start_minimized);
+        window.set_general_minimize_to_tray(p.minimize_to_tray);
+        window.set_general_close_to_tray(p.close_to_tray);
+        window.set_general_delay(p.startup_delay as i32);
+        window.set_general_delay_text(p.startup_delay.to_string().into());
+        window.set_general_app_icon(icon_index(&p.app_icon) as i32);
+        window.set_general_sounds(p.enable_sounds);
+        window.set_general_sound(
+            SOUNDS
+                .iter()
+                .position(|v| *v == p.action_sound.as_str())
+                .unwrap_or(0) as i32,
+        );
+    }
+
+    fn save_ui(&self, window: &SettingsWindow, update_delay_text: bool) {
+        let p = Preferences {
+            autostart: window.get_general_autostart(),
+            connect_enabled: self.get().connect_enabled,
+            start_minimized: window.get_general_start_minimized(),
+            minimize_to_tray: window.get_general_minimize_to_tray(),
+            close_to_tray: window.get_general_close_to_tray(),
+            startup_delay: window.get_general_delay().clamp(0, 300) as u32,
+            app_icon: ICON_STYLES
+                .get(window.get_general_app_icon() as usize)
+                .unwrap_or(&ICON_STYLES[2])
+                .to_string(),
+            enable_sounds: window.get_general_sounds(),
+            action_sound: SOUNDS
+                .get(window.get_general_sound() as usize)
+                .unwrap_or(&SOUNDS[0])
+                .to_string(),
+        };
+        match self.save(p) {
+            Ok(()) => {
+                if update_delay_text {
+                    window.set_general_delay_text(self.get().startup_delay.to_string().into());
+                }
+                window.set_general_status("".into());
+            }
+            Err(e) => {
+                self.populate(window);
+                window.set_general_status(format!("Save failed: {e}").into());
+            }
+        }
+    }
+
+    pub fn play_action(&self) {
+        let p = self.get();
+        if p.enable_sounds {
+            let index = SOUNDS
+                .iter()
+                .position(|v| *v == p.action_sound.as_str())
+                .unwrap_or(0);
+            let _ = self.audio.try_send(SoundRequest {
+                index,
+                feedback: None,
+            });
+        }
+    }
+
+    pub fn restore(&self, window: &SettingsWindow) {
+        let _ = window.show();
+        window.window().set_minimized(false);
+    }
+
+    fn minimize(&self, window: &SettingsWindow) {
+        if self.get().minimize_to_tray && self.tray_ready.load(Ordering::Acquire) {
+            let _ = window.hide();
+        } else {
+            window.window().set_minimized(true);
+        }
+    }
+
+    pub fn attach(&self, window: &SettingsWindow, tray: &BridgeTray) -> Result<Timer> {
+        self.populate(window);
+        tray.set_icon_style(tray_index(&self.get()) as i32);
+        window.set_general_status("".into());
+
+        let g = self.clone();
+        let weak = window.as_weak();
+        let icon_tray = tray.as_weak();
+        window.on_save_general(move || {
+            if let Some(w) = weak.upgrade() {
+                g.save_ui(&w, false);
+                if let Some(t) = icon_tray.upgrade() {
+                    t.set_icon_style(tray_index(&g.get()) as i32);
+                }
+            }
+        });
+        let g = self.clone();
+        let weak = window.as_weak();
+        window.on_edit_delay(move |text, finish| {
+            if let Some(w) = weak.upgrade() {
+                match text.trim().parse::<i32>() {
+                    Ok(value) if (0..=300).contains(&value) => {
+                        w.set_general_delay(value);
+                        g.save_ui(&w, finish);
+                    }
+                    _ => {
+                        if finish {
+                            w.set_general_delay_text(g.get().startup_delay.to_string().into());
+                        }
+                        w.set_general_status("Enter a delay from 0 to 300 seconds".into());
+                    }
+                }
+            }
+        });
+        let g = self.clone();
+        let weak = window.as_weak();
+        window.on_adjust_delay(move |delta| {
+            if let Some(w) = weak.upgrade() {
+                w.set_general_delay((g.get().startup_delay as i32 + delta).clamp(0, 300));
+                g.save_ui(&w, true);
+            }
+        });
+        let g = self.clone();
+        let weak = window.as_weak();
+        window.on_test_sound(move || {
+            if let Some(w) = weak.upgrade() {
+                let index = (w.get_general_sound() as usize).min(SOUNDS.len() - 1);
+                match g.audio.try_send(SoundRequest {
+                    index,
+                    feedback: Some(w.as_weak()),
+                }) {
+                    Ok(()) => w.set_general_status("Playing sound...".into()),
+                    Err(e) => w.set_general_status(format!("Sound test failed: {e}").into()),
+                }
+            }
+        });
+        let g = self.clone();
+        let weak = window.as_weak();
+        window.on_minimize_general(move || {
+            if let Some(w) = weak.upgrade() {
+                g.minimize(&w);
+            }
+        });
+        let g = self.clone();
+        window.window().on_close_requested(move || {
+            if !(g.get().close_to_tray && g.tray_ready.load(Ordering::Acquire)) {
+                let _ = slint::quit_event_loop();
+            }
+            CloseRequestResponse::HideWindow
+        });
+
+        // The watcher may not be running yet after graphical login.
+        let mut owner = watcher_owner();
+        let ready = if owner.is_some() {
+            match tray.show() {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("Tray registration failed: {e}");
+                    owner = None;
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        self.tray_ready.store(ready, Ordering::Release);
+        let p = self.get();
+        let show_requested = env::args().any(|arg| arg == "--show");
+        if show_requested || !ready || !p.start_minimized || !p.minimize_to_tray {
+            window.show()?;
+            if !show_requested && ready && p.start_minimized && !p.minimize_to_tray {
+                window.window().set_minimized(true);
+            }
+        }
+        if !ready {
+            window.set_general_status("System tray not ready; retrying".into());
+        }
+
+        let g = self.clone();
+        let weak = window.as_weak();
+        let tray_weak = tray.as_weak();
+        thread::spawn(move || {
+            loop {
+                thread::sleep(Duration::from_secs(2));
+                let current = watcher_owner();
+                if current == owner && (current.is_none() || g.tray_ready.load(Ordering::Acquire)) {
+                    continue;
+                }
+                owner = current.clone();
+                let g = g.clone();
+                let weak = weak.clone();
+                let tray_weak = tray_weak.clone();
+                if slint::invoke_from_event_loop(move || {
+                    if let (Some(w), Some(t)) = (weak.upgrade(), tray_weak.upgrade()) {
+                        if current.is_some() {
+                            let _ = t.hide();
+                            let ready = t.show().is_ok();
+                            g.tray_ready.store(ready, Ordering::Release);
+                            if !ready {
+                                let _ = w.show();
+                            }
+                            w.set_general_status(
+                                if ready {
+                                    "System tray ready"
+                                } else {
+                                    "Tray registration failed; retrying"
+                                }
+                                .into(),
+                            );
+                        } else {
+                            g.tray_ready.store(false, Ordering::Release);
+                            let _ = w.show();
+                            let _ = t.hide();
+                            w.set_general_status("System tray not ready; retrying".into());
+                        }
+                    }
+                })
+                .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        // Native minimize detection works where the compositor exposes it.
+        // On Wayland, the explicit Minimize button and close-to-tray work instead.
+        let timer = Timer::default();
+        let g = self.clone();
+        let weak = window.as_weak();
+        timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
+            if let Some(w) = weak.upgrade() {
+                if fs::remove_file(g.path.join(".show-request")).is_ok() {
+                    g.restore(&w);
+                    return;
+                }
+                if g.get().minimize_to_tray
+                    && g.tray_ready.load(Ordering::Acquire)
+                    && w.window().is_minimized()
+                {
+                    let _ = w.hide();
+                    w.window().set_minimized(false);
+                }
+            }
+        });
+        Ok(timer)
+    }
+}

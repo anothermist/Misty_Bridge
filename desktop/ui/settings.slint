@@ -1,7 +1,7 @@
 import { ActionPicker, ActionGroup } from "action-picker.slint";
 export { ActionGroup } from "action-picker.slint";
 
-import { Button, ComboBox, LineEdit, TextEdit, ListView }
+import { Button, ComboBox, LineEdit, TextEdit, ListView, Switch }
     from "std-widgets.slint";
 
 export struct IrAssignment {
@@ -14,6 +14,7 @@ export component SettingsWindow inherits Window {
     preferred-width: 1880px;
     preferred-height: 980px;
     title: "Misty Bridge - Settings";
+    icon: root.general-app-icon == 0 ? @image-url("assets/icons/mono-light.svg") : root.general-app-icon == 1 ? @image-url("assets/icons/mono-dark.svg") : root.general-app-icon == 3 ? @image-url("assets/icons/blue.svg") : root.general-app-icon == 4 ? @image-url("assets/icons/indigo.svg") : root.general-app-icon == 5 ? @image-url("assets/icons/cyan.svg") : root.general-app-icon == 6 ? @image-url("assets/icons/teal.svg") : root.general-app-icon == 7 ? @image-url("assets/icons/green.svg") : root.general-app-icon == 8 ? @image-url("assets/icons/lime.svg") : root.general-app-icon == 9 ? @image-url("assets/icons/yellow.svg") : root.general-app-icon == 10 ? @image-url("assets/icons/orange.svg") : root.general-app-icon == 11 ? @image-url("assets/icons/red.svg") : root.general-app-icon == 12 ? @image-url("assets/icons/pink.svg") : root.general-app-icon == 13 ? @image-url("assets/icons/brown.svg") : root.general-app-icon == 14 ? @image-url("assets/icons/slate.svg") : @image-url("assets/icons/purple.svg");
 
     in property <[string]> serial-ports;
     in property <[string]> active-devices;
@@ -25,6 +26,19 @@ export component SettingsWindow inherits Window {
     in-out property <string> command-text;
     in property <string> command-error;
 
+    in-out property <string> ha-url;
+    in-out property <string> ha-token;
+    in property <string> ha-status: "Disconnected";
+    in property <string> ha-message;
+    in property <bool> ha-active: false;
+    in property <bool> ha-busy: false;
+    in property <[string]> ha-entities;
+    in-out property <int> ha-light-one: 0;
+    in-out property <int> ha-light-two: 0;
+    callback ha-connect(string, string);
+    callback ha-disconnect();
+    callback ha-select(int, string);
+
     in property <string> action-uid;
     in property <string> action-status;
 
@@ -32,6 +46,10 @@ export component SettingsWindow inherits Window {
     in-out property <int> action-d1;
     in-out property <int> action-d2;
     in-out property <int> action-d3;
+    in-out property <int> action-rf2-d0;
+    in-out property <int> action-rf2-d1;
+    in-out property <int> action-rf2-d2;
+    in-out property <int> action-rf2-d3;
 
     in property <[string]> action-options: [
         "Disabled",
@@ -62,11 +80,29 @@ export component SettingsWindow inherits Window {
     callback connect-serial(string);
     callback disconnect-serial();
     callback send-command(string, string);
+    in-out property <bool> connect-enabled: true;
+    callback set-connect-enabled(bool);
     callback auto-connect();
     callback select-device(string);
 
     in property <string> app-version;
     in property <string> app-license;
+
+    in-out property <bool> general-autostart: true;
+    in-out property <bool> general-start-minimized: true;
+    in-out property <bool> general-minimize-to-tray: true;
+    in-out property <bool> general-close-to-tray: true;
+    in-out property <int> general-delay: 30;
+    in-out property <string> general-delay-text: "30";
+    in-out property <bool> general-sounds: false;
+    in-out property <int> general-sound: 0;
+    in-out property <int> general-app-icon: 2;
+    in property <string> general-status;
+    callback save-general();
+    callback edit-delay(string, bool);
+    callback adjust-delay(int);
+    callback test-sound();
+    callback minimize-general();
 
     in-out property <int> active-page: 0;
 
@@ -76,7 +112,7 @@ export component SettingsWindow inherits Window {
         tabs := HorizontalLayout {
             spacing: 8px;
             height: 40px;
-            for label[index] in ["Controllers", "Computer", "Home", "Network", "Neuro", "About"]: Button {
+            for label[index] in ["General", "Controllers", "Computer", "Home", "Network", "Neuro", "About"]: Button {
                 text: label;
                 preferred-width: 120px;
                 min-width: 90px;
@@ -92,76 +128,122 @@ export component SettingsWindow inherits Window {
             visible: root.active-page == 0;
             width: parent.width;
             height: parent.height;
+
+            HorizontalLayout {
+                width: parent.width;
+                height: parent.height;
+                alignment: start;
+                padding: 24px;
+
+                VerticalLayout {
+                    preferred-width: 560px;
+                    max-width: 560px;
+                    spacing: 16px;
+
+                    Text { text: "General"; font-size: 24px; font-weight: 600; }
+                    Text { text: "Startup"; font-size: 18px; font-weight: 600; }
+
+                    HorizontalLayout {
+                        Text { text: "Autostart"; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { checked <=> root.general-autostart; toggled => { root.save-general(); } }
+                    }
+                    HorizontalLayout {
+                        Text { text: "Start minimized"; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { checked <=> root.general-start-minimized; toggled => { root.save-general(); } }
+                    }
+                    HorizontalLayout {
+                        Text { text: "Minimize to tray"; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { checked <=> root.general-minimize-to-tray; toggled => { root.save-general(); } }
+                    }
+                    HorizontalLayout {
+                        Text { text: "Close to tray"; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { checked <=> root.general-close-to-tray; toggled => { root.save-general(); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Startup delay (sec)"; vertical-alignment: center; horizontal-stretch: 1; }
+                        Button { text: "−"; width: 40px; enabled: root.general-autostart && root.general-delay > 0; clicked => { root.adjust-delay(-5); } }
+                        delay-edit := LineEdit {
+                            width: 76px;
+                            text <=> root.general-delay-text;
+                            input-type: number;
+                            horizontal-alignment: center;
+                            enabled: root.general-autostart;
+                            edited(value) => { root.edit-delay(value, false); }
+                            accepted(value) => { root.edit-delay(value, true); }
+                            changed has-focus => { if !self.has-focus { root.edit-delay(self.text, true); } }
+                        }
+                        Button { text: "+"; width: 40px; enabled: root.general-autostart && root.general-delay < 300; clicked => { root.adjust-delay(5); } }
+                    }
+                    Rectangle { height: 16px; }
+                    Text { text: "Sound feedback"; font-size: 18px; font-weight: 600; }
+                    HorizontalLayout {
+                        Text { text: "Enable sounds"; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { checked <=> root.general-sounds; toggled => { root.save-general(); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Sound"; vertical-alignment: center; horizontal-stretch: 1; }
+                        ComboBox {
+                            width: 150px;
+                            model: ["Default", "Click", "Chime"];
+                            current-index <=> root.general-sound;
+                            selected(value) => { root.save-general(); }
+                        }
+                        Button { text: "Test"; width: 80px; clicked => { root.test-sound(); } }
+                    }
+                    Rectangle { height: 16px; }
+
+                    Text { text: "Appearance"; font-size: 18px; font-weight: 600; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Icon style"; vertical-alignment: center; horizontal-stretch: 1; }
+                        Image { width: 28px; height: 28px; source: root.general-app-icon == 0 ? @image-url("assets/icons/mono-light.svg") : root.general-app-icon == 1 ? @image-url("assets/icons/mono-dark.svg") : root.general-app-icon == 3 ? @image-url("assets/icons/blue.svg") : root.general-app-icon == 4 ? @image-url("assets/icons/indigo.svg") : root.general-app-icon == 5 ? @image-url("assets/icons/cyan.svg") : root.general-app-icon == 6 ? @image-url("assets/icons/teal.svg") : root.general-app-icon == 7 ? @image-url("assets/icons/green.svg") : root.general-app-icon == 8 ? @image-url("assets/icons/lime.svg") : root.general-app-icon == 9 ? @image-url("assets/icons/yellow.svg") : root.general-app-icon == 10 ? @image-url("assets/icons/orange.svg") : root.general-app-icon == 11 ? @image-url("assets/icons/red.svg") : root.general-app-icon == 12 ? @image-url("assets/icons/pink.svg") : root.general-app-icon == 13 ? @image-url("assets/icons/brown.svg") : root.general-app-icon == 14 ? @image-url("assets/icons/slate.svg") : @image-url("assets/icons/purple.svg"); }
+                        ComboBox {
+                            width: 190px;
+                            model: ["Monochrome Light", "Monochrome Dark", "Purple", "Blue", "Indigo", "Cyan", "Teal", "Green", "Lime", "Yellow", "Orange", "Red", "Pink", "Brown", "Slate"];
+                            current-index <=> root.general-app-icon;
+                            selected(value) => { root.save-general(); }
+                        }
+                    }
+                    Text { text: root.general-status; visible: root.general-status != ""; wrap: word-wrap; }
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+        }
+
+        Rectangle {
+            visible: root.active-page == 1;
+            width: parent.width;
+            height: parent.height;
             VerticalLayout {
                 width: parent.width;
                 height: parent.height;
                 padding: 20px;
                 spacing: 10px;
 
-                Text {
-                    text: "Misty Bridge";
-                    font-size: 24px;
-                    font-weight: 600;
-                }
-
-                Text {
-                    text: "Home Assistant: 192.168.0.10:8123";
-                }
-
-                Text {
-                    text: "Serial connection";
-                    font-size: 18px;
-                    font-weight: 600;
-                }
-
                 HorizontalLayout {
-                    spacing: 8px;
+                    spacing: 12px;
 
-                    ComboBox {
-                        model: root.serial-ports;
-                        current-index: -1;
-                        selected(value) => {
-                            root.serial-path = value;
+                    Text {
+                        text: root.serial-connected ? "Connected" : "Disconnected";
+                        font-size: 20px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+
+                    Text {
+                        text: "Connect";
+                        vertical-alignment: center;
+                    }
+
+                    Switch {
+                        checked <=> root.connect-enabled;
+                        toggled => {
+                            root.set-connect-enabled(root.connect-enabled);
                         }
                     }
-
-                    Button {
-                        text: "Refresh";
-                        clicked => { root.refresh-ports(); }
-                    }
-                }
-
-                LineEdit {
-                    text <=> root.serial-path;
-                    placeholder-text: "Serial port";
-                }
-
-                HorizontalLayout {
-                    spacing: 8px;
-
-                    Button {
-                        text: "Auto Connect";
-                        clicked => { root.auto-connect(); }
-                    }
-
-                    Button {
-                        text: "Manual Connect";
-                        enabled: root.serial-path != "";
-                        clicked => {
-                            root.connect-serial(root.serial-path);
-                        }
-                    }
-
-                    Button {
-                        text: "Disconnect";
-                        clicked => {
-                            root.disconnect-serial();
-                        }
-                    }
-                }
-
-                Text {
-                    text: root.serial-status;
                 }
 
                 Text {
@@ -224,7 +306,7 @@ export component SettingsWindow inherits Window {
         }
 
         Rectangle {
-            visible: root.active-page == 1;
+            visible: root.active-page == 2;
             width: parent.width;
             height: parent.height;
             VerticalLayout {
@@ -433,7 +515,7 @@ export component SettingsWindow inherits Window {
         }
 
         Rectangle {
-            visible: root.active-page == 2;
+            visible: root.active-page == 3;
             width: parent.width;
             height: parent.height;
             VerticalLayout {
@@ -442,9 +524,41 @@ export component SettingsWindow inherits Window {
                 padding: 24px;
                 spacing: 8px;
 
+
                 Text {
-                    text: "Home Assistant";
+                    text: "Home Assistant devices";
                     font-size: 24px;
+                    font-weight: 600;
+                }
+
+                Text {
+                    text: root.ha-message;
+                    visible: root.ha-message != "";
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Light 1"; width: 90px; vertical-alignment: center; }
+                    ComboBox {
+                        model: root.ha-entities;
+                        current-index <=> root.ha-light-one;
+                        enabled: root.ha-active && !root.ha-busy;
+                        horizontal-stretch: 1;
+                        selected(value) => { root.ha-select(1, value); }
+                    }
+                    Text { text: "Light 2"; width: 90px; vertical-alignment: center; }
+                    ComboBox {
+                        model: root.ha-entities;
+                        current-index <=> root.ha-light-two;
+                        enabled: root.ha-active && !root.ha-busy;
+                        horizontal-stretch: 1;
+                        selected(value) => { root.ha-select(2, value); }
+                    }
+                }
+
+                Text {
+                    text: "RF remote control";
+                    font-size: 20px;
                     font-weight: 600;
                 }
 
@@ -459,70 +573,172 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                Text {
-                    text: "RF remote control";
-                    font-size: 18px;
-                    font-weight: 600;
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Text {
-                        text: "RF1 D0";
-                        width: 90px;
-                        vertical-alignment: center;
-                    }
-                    ComboBox {
-                        model: root.action-options;
-                        current-index <=> root.action-d0;
-                        enabled: root.action-uid != "";
-                        selected(value) => {
-                            root.set-action(root.action-uid, "RF1 D0", value);
-                        }
-                    }
-                    Text {
-                        text: "RF1 D1";
-                        width: 90px;
-                        vertical-alignment: center;
-                    }
-                    ComboBox {
-                        model: root.action-options;
-                        current-index <=> root.action-d1;
-                        enabled: root.action-uid != "";
-                        selected(value) => {
-                            root.set-action(root.action-uid, "RF1 D1", value);
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Text {
-                        text: "RF1 D2";
-                        width: 90px;
-                        vertical-alignment: center;
-                    }
-                    ComboBox {
-                        model: root.action-options;
-                        current-index <=> root.action-d2;
-                        enabled: root.action-uid != "";
-                        selected(value) => {
-                            root.set-action(root.action-uid, "RF1 D2", value);
-                        }
-                    }
-                    Text {
-                        text: "RF1 D3";
-                        width: 90px;
-                        vertical-alignment: center;
-                    }
-                    ComboBox {
-                        model: root.action-options;
-                        current-index <=> root.action-d3;
-                        enabled: root.action-uid != "";
-                        selected(value) => {
-                            root.set-action(root.action-uid, "RF1 D3", value);
-                        }
-                    }
-                }
-                Text {
+
+HorizontalLayout {
+    spacing: 32px;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 8px;
+        Text {
+            text: "RF receiver 1";
+            font-size: 18px;
+            font-weight: 600;
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "RF1 D0";
+                width: 90px;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: root.action-options;
+
+            enabled: root.action-uid != "";
+            current-index <=> root.action-d0;
+            selected(value) => {
+                root.set-action(root.action-uid, "RF1 D0", value);
+            }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "RF1 D1";
+                width: 90px;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: root.action-options;
+
+            enabled: root.action-uid != "";
+            current-index <=> root.action-d1;
+            selected(value) => {
+                root.set-action(root.action-uid, "RF1 D1", value);
+            }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "RF1 D2";
+                width: 90px;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: root.action-options;
+
+            enabled: root.action-uid != "";
+            current-index <=> root.action-d2;
+            selected(value) => {
+                root.set-action(root.action-uid, "RF1 D2", value);
+            }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "RF1 D3";
+                width: 90px;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: root.action-options;
+
+            enabled: root.action-uid != "";
+            current-index <=> root.action-d3;
+            selected(value) => {
+                root.set-action(root.action-uid, "RF1 D3", value);
+            }
+            }
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 8px;
+        Text {
+            text: "RF receiver 2";
+            font-size: 18px;
+            font-weight: 600;
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "RF2 D0";
+                width: 90px;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: root.action-options;
+
+            enabled: root.action-uid != "";
+            current-index <=> root.action-rf2-d0;
+
+            selected(value) => {
+                root.set-action(root.action-uid, "RF2 D0", value);
+            }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "RF2 D1";
+                width: 90px;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: root.action-options;
+
+            enabled: root.action-uid != "";
+            current-index <=> root.action-rf2-d1;
+
+            selected(value) => {
+                root.set-action(root.action-uid, "RF2 D1", value);
+            }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "RF2 D2";
+                width: 90px;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: root.action-options;
+
+            enabled: root.action-uid != "";
+            current-index <=> root.action-rf2-d2;
+
+            selected(value) => {
+                root.set-action(root.action-uid, "RF2 D2", value);
+            }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "RF2 D3";
+                width: 90px;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: root.action-options;
+
+            enabled: root.action-uid != "";
+            current-index <=> root.action-rf2-d3;
+
+            selected(value) => {
+                root.set-action(root.action-uid, "RF2 D3", value);
+            }
+            }
+        }
+    }
+}
+Text {
                     text: "IR remote control";
                     font-size: 18px;
                     font-weight: 600;
@@ -705,7 +921,7 @@ export component SettingsWindow inherits Window {
 
 
         Rectangle {
-            visible: root.active-page == 3;
+            visible: root.active-page == 4;
             width: parent.width;
             height: parent.height;
 
@@ -721,6 +937,49 @@ export component SettingsWindow inherits Window {
                     font-weight: 600;
                 }
 
+                Text {
+                    text: "Home Assistant";
+                    font-size: 24px;
+                    font-weight: 600;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Server URL"; width: 100px; vertical-alignment: center; }
+                    LineEdit {
+                        text <=> root.ha-url;
+                        placeholder-text: "Home Assistant URL (http:// or https://)";
+                        enabled: !root.ha-busy;
+                        horizontal-stretch: 1;
+                    }
+                    Text { text: "Access token"; width: 100px; vertical-alignment: center; }
+                    LineEdit {
+                        text <=> root.ha-token;
+                        input-type: password;
+                        placeholder-text: "Long-lived access token";
+                        enabled: !root.ha-busy;
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        text: "Connect";
+                        enabled: !root.ha-busy && root.ha-url != "";
+                        clicked => { root.ha-connect(root.ha-url, root.ha-token); }
+                    }
+                    Button {
+                        text: "Disconnect";
+                        enabled: root.ha-active && !root.ha-busy;
+                        clicked => { root.ha-disconnect(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text { text: root.ha-status; vertical-alignment: center; font-weight: 600; }
+                    Text { text: root.ha-message; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                }
+
+
+
                 Text { text: "Network-based remote control"; }
                 Text { text: "Status: Not configured"; }
                 Text { text: "Planned transports: HTTP, MQTT, TCP, UDP and SSH."; }
@@ -734,7 +993,7 @@ export component SettingsWindow inherits Window {
         }
 
         Rectangle {
-            visible: root.active-page == 4;
+            visible: root.active-page == 5;
             width: parent.width;
             height: parent.height;
             VerticalLayout {
@@ -756,7 +1015,7 @@ export component SettingsWindow inherits Window {
         }
 
         Rectangle {
-            visible: root.active-page == 5;
+            visible: root.active-page == 6;
             width: parent.width;
             height: parent.height;
 

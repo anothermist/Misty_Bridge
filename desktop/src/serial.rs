@@ -84,6 +84,7 @@ fn dispatch(
     session: Option<&Session>,
     action_tx: &mpsc::Sender<Action>,
     modes: &mut crate::pc::Modes,
+    general: &crate::general::General,
     log: &mut VecDeque<String>,
 ) {
     let result: Result<String, String> = match action {
@@ -108,7 +109,12 @@ fn dispatch(
     };
 
     match result {
-        Ok(message) => append(log, format!("[{uid}] ACTION > {message}")),
+        Ok(message) => {
+            if action == Action::Pc(crate::pc::PcAction::ToggleMode) {
+                general.play_action();
+            }
+            append(log, format!("[{uid}] ACTION > {message}"));
+        }
         Err(e) => append(log, format!("[{uid}] ACTION ERROR > {e}")),
     }
 }
@@ -205,6 +211,7 @@ pub fn setup(
     runtime: Handle,
     action_tx: mpsc::Sender<Action>,
     mut bindings: Bindings,
+    general: crate::general::General,
 ) {
     let groups: Vec<(String, Vec<String>)> = crate::pc::GROUPS
         .iter()
@@ -227,15 +234,39 @@ pub fn setup(
             .collect::<Vec<_>>(),
     )));
 
-    let port_file = dirs::config_dir()
-        .expect("Config directory not found")
-        .join("misty-bridge/serial-port");
+    let port_file = crate::general::config_dir().join("serial-port");
 
     if let Ok(saved) = std::fs::read_to_string(&port_file) {
         window.set_serial_path(saved.trim().into());
     }
 
     let (tx, mut commands) = mpsc::unbounded_channel::<Command>();
+
+    let initial_connect = general.connect_enabled();
+    window.set_connect_enabled(initial_connect);
+
+    let sender = tx.clone();
+    let preferences = general.clone();
+    let connect_window = window.as_weak();
+
+    window.on_set_connect_enabled(move |enabled| {
+        match preferences.set_connect_enabled(enabled) {
+            Ok(()) => {
+                let _ = sender.send(if enabled {
+                    Command::Auto
+                } else {
+                    Command::Disconnect
+                });
+            }
+            Err(e) => {
+                if let Some(w) = connect_window.upgrade() {
+                    w.set_connect_enabled(preferences.connect_enabled());
+                    w.set_command_error(format!("Save failed: {e}").into());
+                }
+            }
+        }
+    });
+
 
     let sender = tx.clone();
     window.on_auto_connect(move || {
@@ -289,7 +320,11 @@ pub fn setup(
     let weak = window.as_weak();
 
     runtime.spawn(async move {
-        let mut mode = Mode::Auto;
+        let mut mode = if initial_connect {
+            Mode::Auto
+        } else {
+            Mode::Paused
+        };
         let mut key_modes = crate::pc::Modes::load(
             port_file.with_file_name("key-modes.json")
         );
@@ -522,6 +557,7 @@ pub fn setup(
                             append(&mut log, format!("[{key}] {line}"));
 
                             if mode == Mode::Auto {
+                                if line == "RX > OK HID" { general.play_action(); }
                                 if let Some(input) = line
                                     .strip_prefix("RX > ")
                                     .and_then(|s| s.strip_suffix(" PRESS"))
@@ -575,6 +611,7 @@ pub fn setup(
         sessions.get(&key),
         &action_tx,
         &mut key_modes,
+        &general,
         &mut log,
     );
                                                 }
@@ -592,6 +629,7 @@ pub fn setup(
         sessions.get(&key),
         &action_tx,
         &mut key_modes,
+        &general,
         &mut log,
     );
                                         }
@@ -733,6 +771,10 @@ pub fn setup(
                     window.set_action_d1(values[1]);
                     window.set_action_d2(values[2]);
                     window.set_action_d3(values[3]);
+                    window.set_action_rf2_d0(values[4]);
+                    window.set_action_rf2_d1(values[5]);
+                    window.set_action_rf2_d2(values[6]);
+                    window.set_action_rf2_d3(values[7]);
                     window.set_action_status(assignment_status.into());
 
                     window.set_serial_connected(index >= 0);

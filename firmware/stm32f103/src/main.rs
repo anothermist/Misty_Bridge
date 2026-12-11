@@ -34,6 +34,10 @@ bind_interrupts!(struct Irqs {
     USB_LP_CAN1_RX0 => usb::InterruptHandler<peripherals::USB>;
     EXTI15_10 => exti::InterruptHandler<typelevel::EXTI15_10>;
     EXTI0 => exti::InterruptHandler<typelevel::EXTI0>;
+    EXTI1 => exti::InterruptHandler<typelevel::EXTI1>;
+    EXTI2 => exti::InterruptHandler<typelevel::EXTI2>;
+    EXTI3 => exti::InterruptHandler<typelevel::EXTI3>;
+    EXTI4 => exti::InterruptHandler<typelevel::EXTI4>;
     EXTI9_5 => exti::InterruptHandler<typelevel::EXTI9_5>;
 });
 
@@ -119,12 +123,18 @@ async fn main(_spawner: Spawner) {
     let d3 = ExtiInput::new(p.PB15, p.EXTI15, Pull::Down, Irqs);
     let vt = ExtiInput::new(p.PA0, p.EXTI0, Pull::Down, Irqs);
 
+    let rf2_d0 = ExtiInput::new(p.PA1, p.EXTI1, Pull::Down, Irqs);
+    let rf2_d1 = ExtiInput::new(p.PA2, p.EXTI2, Pull::Down, Irqs);
+    let rf2_d2 = ExtiInput::new(p.PA3, p.EXTI3, Pull::Down, Irqs);
+    let rf2_d3 = ExtiInput::new(p.PA4, p.EXTI4, Pull::Down, Irqs);
+    let rf2_vt = ExtiInput::new(p.PA6, p.EXTI6, Pull::Down, Irqs);
+
     let ir_input = ExtiInput::new(p.PB5, p.EXTI5, Pull::Up, Irqs);
 
     let (mut tx, mut rx, control) = serial.split_with_control();
 
     let events = radio::Events::new();
-    let active = Cell::new(0u8);
+    let active = Cell::new(0u16);
     let activity = Cell::new(Instant::now());
 
     let ir_events = ir::Events::new();
@@ -187,6 +197,59 @@ async fn main(_spawner: Spawner) {
             16,
             b"RF1 VT ON\n",
             b"RF1 VT OFF\n",
+            &active,
+            &activity,
+            &events,
+            &control,
+        ),
+    );
+
+    let receiver2 = join5(
+        radio::monitor(
+            rf2_d0,
+            32,
+            b"RF2 D0 PRESS\n",
+            b"RF2 D0 RELEASE\n",
+            &active,
+            &activity,
+            &events,
+            &control,
+        ),
+        radio::monitor(
+            rf2_d1,
+            64,
+            b"RF2 D1 PRESS\n",
+            b"RF2 D1 RELEASE\n",
+            &active,
+            &activity,
+            &events,
+            &control,
+        ),
+        radio::monitor(
+            rf2_d2,
+            128,
+            b"RF2 D2 PRESS\n",
+            b"RF2 D2 RELEASE\n",
+            &active,
+            &activity,
+            &events,
+            &control,
+        ),
+        radio::monitor(
+            rf2_d3,
+            256,
+            b"RF2 D3 PRESS\n",
+            b"RF2 D3 RELEASE\n",
+            &active,
+            &activity,
+            &events,
+            &control,
+        ),
+        radio::monitor(
+            rf2_vt,
+            512,
+            b"RF2 VT ON\n",
+            b"RF2 VT OFF\n",
             &active,
             &activity,
             &events,
@@ -329,7 +392,7 @@ async fn main(_spawner: Spawner) {
                                         b"ERR IR CODE\n"
                                     }
                                 }
-                                b"INFO" => b"Misty Bridge STM32F103 v0.4.0\n",
+                                b"INFO" => b"Misty Bridge STM32F103 v0.0.1_pre_alpha\n",
                                 _ => b"ERR UNKNOWN COMMAND\n",
                             }
                         };
@@ -352,7 +415,7 @@ async fn main(_spawner: Spawner) {
         device.run(),
         commands,
         writer,
-        join(receiver, join(status, join(infrared, hid_task))),
+        join(receiver, join(receiver2, join(status, join(infrared, hid_task)))),
     )
     .await;
 }

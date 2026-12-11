@@ -8,10 +8,10 @@ pub type Events = Channel<NoopRawMutex, &'static [u8], 32>;
 
 pub async fn monitor(
     mut input: ExtiInput<'_, Async>,
-    bit: u8,
+    bit: u16,
     pressed: &'static [u8],
     released: &'static [u8],
-    active: &Cell<u8>,
+    active: &Cell<u16>,
     activity: &Cell<Instant>,
     events: &Events,
     control: &ControlChanged<'_>,

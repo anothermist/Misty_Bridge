@@ -1,30 +1,30 @@
 mod actions;
+mod general;
 mod home_assistant;
 mod pc;
 mod serial;
 
 use actions::Action;
-use home_assistant::HomeAssistant;
+use home_assistant::Manager;
 use slint::ComponentHandle;
-use std::{fs, sync::Arc, time::Duration};
-use tokio::{sync::mpsc, time::sleep};
+use std::sync::Arc;
+use tokio::sync::mpsc;
 
 slint::include_modules!();
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = dirs::config_dir()
-        .ok_or("Config directory not found")?
-        .join("misty-bridge");
-
-    let token = fs::read_to_string(config.join("token"))?.trim().to_owned();
-
-    let ha = Arc::new(HomeAssistant::new(token)?);
+    let Some((_instance_lock, general)) = general::General::init()? else {
+        return Ok(());
+    };
+    let ha = Arc::new(Manager::load(general::config_dir())?);
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
 
+    slint::BackendSelector::new().select()?;
+    slint::set_xdg_app_id("net.mistyhome.Bridge")?;
     let tray = BridgeTray::new()?;
     let settings = SettingsWindow::new()?;
     settings.set_app_version(
@@ -48,6 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         runtime.handle().clone(),
         tx.clone(),
         actions::Bindings::load()?,
+        general.clone(),
     );
 
     let sender = tx.clone();
@@ -61,9 +62,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let weak = settings.as_weak();
 
+    let restore_general = general.clone();
     tray.on_open_settings(move || {
         if let Some(window) = weak.upgrade() {
-            let _ = window.show();
+            restore_general.restore(&window);
         }
     });
 
@@ -72,50 +74,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let action_ha = ha.clone();
+    let action_general = general.clone();
 
     runtime.spawn(async move {
         while let Some(action) = rx.recv().await {
+            let Some(connection) = action_ha.connection() else {
+                eprintln!("Home Assistant is disconnected");
+                continue;
+            };
             let result = match action {
                 Action::Disabled => continue,
-                Action::ToggleLight1 => action_ha.toggle(1).await,
-                Action::ToggleLight2 => action_ha.toggle(2).await,
-                Action::AllOn => action_ha.set_power(3, true).await,
-                Action::AllOff => action_ha.set_power(3, false).await,
-                Action::Brighter => action_ha.step_light(true).await,
-                Action::Darker => action_ha.step_light(false).await,
-                Action::ToggleAll => action_ha.toggle(3).await,
+                Action::ToggleLight1 => connection.toggle(1).await,
+                Action::ToggleLight2 => connection.toggle(2).await,
+                Action::AllOn => connection.set_power(3, true).await,
+                Action::AllOff => connection.set_power(3, false).await,
+                Action::Brighter => connection.step_light(true).await,
+                Action::Darker => connection.step_light(false).await,
+                Action::ToggleAll => connection.toggle(3).await,
                 Action::Pc(_) => continue,
             };
 
             match result {
-                Ok(()) => eprintln!("Action completed: {action:?}"),
+                Ok(()) => {
+                    action_general.play_action();
+                    eprintln!("Action completed: {action:?}");
+                }
                 Err(e) => eprintln!("Action failed: {action:?}: {e}"),
             }
         }
     });
 
-    let weak = tray.as_weak();
+    home_assistant::attach(&settings, &tray, runtime.handle().clone(), ha);
 
-    runtime.spawn(async move {
-        loop {
-            let one = ha.state(1).await.unwrap_or("Offline");
-            let two = ha.state(2).await.unwrap_or("Offline");
-
-            if weak
-                .upgrade_in_event_loop(move |tray| {
-                    tray.set_light_one(one.into());
-                    tray.set_light_two(two.into());
-                })
-                .is_err()
-            {
-                break;
-            }
-
-            sleep(Duration::from_secs(3)).await;
-        }
-    });
-
-    tray.show()?;
+    let _minimize_timer = general.attach(&settings, &tray)?;
     slint::run_event_loop()?;
 
     Ok(())
