@@ -5,6 +5,7 @@ export struct ActionGroup {
 }
 
 export component ActionPicker inherits Rectangle {
+    callback interaction-sound();
     in property <[string]> category-options;
     in property <[ActionGroup]> action-groups;
     in property <int> saved-index: 1000;
@@ -37,7 +38,7 @@ export component ActionPicker inherits Rectangle {
             min-width: 0px;
             preferred-width: 0px;
             horizontal-stretch: 1;
-            selected(value) => { root.choice-index = -1; }
+            selected(value) => { root.interaction-sound(); root.choice-index = -1; }
         }
 
         choice := ComboBox {
@@ -47,7 +48,7 @@ export component ActionPicker inherits Rectangle {
             min-width: 0px;
             preferred-width: 0px;
             horizontal-stretch: 2;
-            selected(value) => { if value != "" { root.commit(value); } }
+            selected(value) => { root.interaction-sound(); if value != "" { root.commit(value); } }
         }
     }
 }

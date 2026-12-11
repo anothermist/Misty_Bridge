@@ -2,6 +2,7 @@ import { ComboBox } from "std-widgets.slint";
 import { ActionGroup } from "action-picker.slint";
 
 export component HomePicker inherits Rectangle {
+    callback interaction-sound();
     in property <[string]> targets;
     in property <[ActionGroup]> action-groups;
     in property <int> saved-target: 0;
@@ -34,7 +35,7 @@ export component HomePicker inherits Rectangle {
             min-width: 0px;
             preferred-width: 0px;
             horizontal-stretch: 2;
-            selected(value) => { root.action-index = -1; }
+            selected(value) => { root.interaction-sound(); root.action-index = -1; }
         }
         choice := ComboBox {
             model: root.target-index >= 0 && root.target-index < root.action-groups.length ? root.action-groups[root.target-index].labels : ["Select device"];
@@ -43,7 +44,7 @@ export component HomePicker inherits Rectangle {
             min-width: 0px;
             preferred-width: 0px;
             horizontal-stretch: 1;
-            selected(value) => { if root.current-target != "" && value != "" { root.commit(root.current-target, value); } }
+            selected(value) => { root.interaction-sound(); if root.current-target != "" && value != "" { root.commit(root.current-target, value); } }
         }
     }
 }

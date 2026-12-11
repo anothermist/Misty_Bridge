@@ -22,6 +22,7 @@ export struct HomeBindingRow {
 export struct ScriptBindingRow { input: string, code: string, note: string, command: string, }
 
 export component SettingsWindow inherits Window {
+    callback play-key-sound();
     callback contact-url() -> string;
     preferred-width: 1880px;
     preferred-height: 980px;
@@ -106,13 +107,15 @@ export component SettingsWindow inherits Window {
     in-out property <int> general-delay: 30;
     in-out property <string> general-delay-text: "30";
     in-out property <bool> general-sounds: false;
+    in-out property <bool> general-key-sounds: true;
+    in-out property <int> general-key-sound: 1;
     in-out property <int> general-sound: 0;
     in-out property <int> general-app-icon: 2;
     in property <string> general-status;
     callback save-general();
     callback edit-delay(string, bool);
     callback adjust-delay(int);
-    callback test-sound();
+    callback test-sound(bool);
     callback minimize-general();
 
     in-out property <int> active-page: 0;
@@ -129,7 +132,7 @@ export component SettingsWindow inherits Window {
                 min-width: 90px;
                 horizontal-stretch: 1;
                 primary: root.active-page == index;
-                clicked => { root.active-page = index; }
+                clicked => { root.play-key-sound(); root.active-page = index; }
             }
         }
         Rectangle {
@@ -156,24 +159,24 @@ export component SettingsWindow inherits Window {
 
                     HorizontalLayout {
                         Text { text: "Autostart"; vertical-alignment: center; horizontal-stretch: 1; }
-                        Switch { checked <=> root.general-autostart; toggled => { root.save-general(); } }
+                        Switch { checked <=> root.general-autostart; toggled => { root.play-key-sound(); root.save-general(); } }
                     }
                     HorizontalLayout {
                         Text { text: "Start minimized"; vertical-alignment: center; horizontal-stretch: 1; }
-                        Switch { checked <=> root.general-start-minimized; toggled => { root.save-general(); } }
+                        Switch { checked <=> root.general-start-minimized; toggled => { root.play-key-sound(); root.save-general(); } }
                     }
                     HorizontalLayout {
                         Text { text: "Minimize to tray"; vertical-alignment: center; horizontal-stretch: 1; }
-                        Switch { checked <=> root.general-minimize-to-tray; toggled => { root.save-general(); } }
+                        Switch { checked <=> root.general-minimize-to-tray; toggled => { root.play-key-sound(); root.save-general(); } }
                     }
                     HorizontalLayout {
                         Text { text: "Close to tray"; vertical-alignment: center; horizontal-stretch: 1; }
-                        Switch { checked <=> root.general-close-to-tray; toggled => { root.save-general(); } }
+                        Switch { checked <=> root.general-close-to-tray; toggled => { root.play-key-sound(); root.save-general(); } }
                     }
                     HorizontalLayout {
                         spacing: 8px;
                         Text { text: "Startup delay (sec)"; vertical-alignment: center; horizontal-stretch: 1; }
-                        Button { text: "−"; width: 40px; enabled: root.general-autostart && root.general-delay > 0; clicked => { root.adjust-delay(-5); } }
+                        Button { text: "−"; width: 40px; enabled: root.general-autostart && root.general-delay > 0; clicked => { root.play-key-sound(); root.adjust-delay(-5); } }
                         delay-edit := LineEdit {
                             width: 76px;
                             text <=> root.general-delay-text;
@@ -181,27 +184,36 @@ export component SettingsWindow inherits Window {
                             horizontal-alignment: center;
                             enabled: root.general-autostart;
                             edited(value) => { root.edit-delay(value, false); }
-                            accepted(value) => { root.edit-delay(value, true); }
+                            accepted(value) => { root.play-key-sound(); root.edit-delay(value, true); }
                             changed has-focus => { if !self.has-focus { root.edit-delay(self.text, true); } }
                         }
-                        Button { text: "+"; width: 40px; enabled: root.general-autostart && root.general-delay < 300; clicked => { root.adjust-delay(5); } }
+                        Button { text: "+"; width: 40px; enabled: root.general-autostart && root.general-delay < 300; clicked => { root.play-key-sound(); root.adjust-delay(5); } }
                     }
                     Rectangle { height: 16px; }
                     Text { text: "Sound feedback"; font-size: 18px; font-weight: 600; }
                     HorizontalLayout {
-                        Text { text: "Enable sounds"; vertical-alignment: center; horizontal-stretch: 1; }
-                        Switch { checked <=> root.general-sounds; toggled => { root.save-general(); } }
+                        spacing: 8px;
+                        Text { text: "Button press"; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { checked <=> root.general-key-sounds; toggled => { root.play-key-sound(); root.save-general(); } }
+                        ComboBox {
+                            width: 150px;
+                            model: ["Default", "Click", "Chime"];
+                            current-index <=> root.general-key-sound;
+                            selected(value) => { root.play-key-sound(); root.save-general(); }
+                        }
+                        Button { text: "Test"; width: 80px; clicked => { root.test-sound(true); } }
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                        Text { text: "Sound"; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: "Action completed"; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { checked <=> root.general-sounds; toggled => { root.play-key-sound(); root.save-general(); } }
                         ComboBox {
                             width: 150px;
                             model: ["Default", "Click", "Chime"];
                             current-index <=> root.general-sound;
-                            selected(value) => { root.save-general(); }
+                            selected(value) => { root.play-key-sound(); root.save-general(); }
                         }
-                        Button { text: "Test"; width: 80px; clicked => { root.test-sound(); } }
+                        Button { text: "Test"; width: 80px; clicked => { root.test-sound(false); } }
                     }
                     Rectangle { height: 16px; }
 
@@ -214,7 +226,7 @@ export component SettingsWindow inherits Window {
                             width: 190px;
                             model: ["Monochrome Light", "Monochrome Dark", "Purple", "Blue", "Indigo", "Cyan", "Teal", "Green", "Lime", "Yellow", "Orange", "Red", "Pink", "Brown", "Slate"];
                             current-index <=> root.general-app-icon;
-                            selected(value) => { root.save-general(); }
+                            selected(value) => { root.play-key-sound(); root.save-general(); }
                         }
                     }
                     Text { text: root.general-status; visible: root.general-status != ""; wrap: word-wrap; }
@@ -262,7 +274,7 @@ export component SettingsWindow inherits Window {
                         }
                         Switch {
                             checked <=> root.connect-enabled;
-                            toggled => {
+                            toggled => { root.play-key-sound();
                                 root.set-connect-enabled(root.connect-enabled);
                             }
                         }
@@ -271,7 +283,7 @@ export component SettingsWindow inherits Window {
                             text: "Reset";
                             enabled: root.serial-connected
                                 && root.action-uid != "";
-                            clicked => {
+                            clicked => { root.play-key-sound();
                                 root.send-command(root.action-uid, "RESET");
                             }
                         }
@@ -282,7 +294,7 @@ export component SettingsWindow inherits Window {
                     model: root.active-devices;
                     current-index <=> root.active-device-index;
 
-                    selected(value) => {
+                    selected(value) => { root.play-key-sound();
                         root.select-device(value);
                     }
                 }
@@ -303,7 +315,7 @@ export component SettingsWindow inherits Window {
                         placeholder-text: "Enter command";
                         enabled: true;
 
-                        accepted(value) => {
+                        accepted(value) => { root.play-key-sound();
                             if value != "" && root.serial-connected {
                                 root.send-command(root.action-uid, value);
                             }
@@ -317,14 +329,14 @@ export component SettingsWindow inherits Window {
                         enabled: root.serial-connected
                             && root.command-text != "";
 
-                        clicked => {
+                        clicked => { root.play-key-sound();
                             root.send-command(root.action-uid, root.command-text);
                         }
                     }
 
                     Button {
                         text: "Clear";
-                        clicked => { root.clear-log(); }
+                        clicked => { root.play-key-sound(); root.clear-log(); }
                     }
                 }
 
@@ -367,7 +379,7 @@ export component SettingsWindow inherits Window {
                         text: "Copy";
                         enabled: root.ir-confirmations == 3 && root.ir-last-code != "";
                         width: 70px;
-                        clicked => {
+                        clicked => { root.play-key-sound();
                             compact-computer-code.select-all();
                             compact-computer-code.copy();
                         }
@@ -382,12 +394,13 @@ export component SettingsWindow inherits Window {
 
                     LineEdit {
                         text <=> root.computer-edit-note;
-                        accepted(value) => { if root.ir-confirmations == 3 && root.action-uid != "" && ir-action.current-value != "" && ir-action.current-value != "Disabled" { root.set-ir-action(root.action-uid, root.ir-last-code, ir-action.current-value, value, true); } }
+                        accepted(value) => { root.play-key-sound(); if root.ir-confirmations == 3 && root.action-uid != "" && ir-action.current-value != "" && ir-action.current-value != "Disabled" { root.set-ir-action(root.action-uid, root.ir-last-code, ir-action.current-value, value, true); } }
                         placeholder-text: "Button name / Note";
                         min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
                     }
 
                     ir-action := ActionPicker {
+                        interaction-sound => { root.play-key-sound(); }
                         commit(value) => { if root.ir-confirmations == 3 && root.action-uid != "" && root.ir-last-code != "" { root.set-ir-action(root.action-uid, root.ir-last-code, value, root.computer-edit-note, true); } }
                         category-options: root.category-options;
                         action-groups: root.action-groups;
@@ -404,7 +417,7 @@ export component SettingsWindow inherits Window {
                             && ir-action.current-value != ""
                             && ir-action.current-value != "Disabled";
 
-                        clicked => {
+                        clicked => { root.play-key-sound();
                             root.test-ir-action(
                                 root.action-uid,
                                 root.ir-last-code,
@@ -454,13 +467,14 @@ export component SettingsWindow inherits Window {
                         }
 
                         row-note := LineEdit {
-                            accepted(value) => { if row-action.current-value != "" { root.set-ir-action(root.action-uid, item.code, row-action.current-value, value, true); } }
+                            accepted(value) => { root.play-key-sound(); if row-action.current-value != "" { root.set-ir-action(root.action-uid, item.code, row-action.current-value, value, true); } }
                             text: item.note;
                             placeholder-text: "Button name";
                             min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
                         }
 
                         row-action := ActionPicker {
+                        interaction-sound => { root.play-key-sound(); }
                             commit(value) => { root.set-ir-action(root.action-uid, item.code, value, row-note.text, true); }
                             category-options: root.category-options;
                             action-groups: root.action-groups;
@@ -475,7 +489,7 @@ export component SettingsWindow inherits Window {
                             enabled: root.action-uid != ""
                                 && row-action.current-value != "";
 
-                            clicked => {
+                            clicked => { root.play-key-sound();
                                 root.test-ir-action(
                                     root.action-uid,
                                     item.code,
@@ -489,7 +503,7 @@ export component SettingsWindow inherits Window {
                             text: "Remove";
                             width: 80px;
 
-                            clicked => {
+                            clicked => { root.play-key-sound();
                                 root.set-ir-action(
                                     root.action-uid,
                                     item.code,
@@ -548,6 +562,7 @@ export component SettingsWindow inherits Window {
                             spacing: 8px; height: 36px;
                             Text { text: item.code; width: 90px; vertical-alignment: center; }
                             rf1-picker := HomePicker {
+                        interaction-sound => { root.play-key-sound(); }
                                 targets: root.home-targets;
                                 action-groups: root.home-target-groups;
                                 saved-target: item.target-index;
@@ -559,7 +574,7 @@ export component SettingsWindow inherits Window {
                             Button {
                                 text: "Test"; width: 70px;
                                 enabled: root.action-uid != "" && rf1-picker.current-target != "" && rf1-picker.current-action != "" && rf1-picker.current-action != "Disabled";
-                                clicked => { root.test-home-action(root.action-uid, item.input, item.note, rf1-picker.current-target, rf1-picker.current-action); }
+                                clicked => { root.play-key-sound(); root.test-home-action(root.action-uid, item.input, item.note, rf1-picker.current-target, rf1-picker.current-action); }
                             }
                         }
                         Text { text: "RF1 lighting group - Increase / Decrease"; horizontal-alignment: center; font-weight: 600; }
@@ -570,14 +585,14 @@ export component SettingsWindow inherits Window {
                                 model: root.ha-entities; current-index <=> root.ha-light-one;
                                 enabled: root.ha-active && !root.ha-busy;
                                 min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-                                selected(value) => { root.ha-select(1, value); }
+                                selected(value) => { root.play-key-sound(); root.ha-select(1, value); }
                             }
                             Text { text: "Light 2"; width: 60px; vertical-alignment: center; }
                             ComboBox {
                                 model: root.ha-entities; current-index <=> root.ha-light-two;
                                 enabled: root.ha-active && !root.ha-busy;
                                 min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-                                selected(value) => { root.ha-select(2, value); }
+                                selected(value) => { root.play-key-sound(); root.ha-select(2, value); }
                             }
                         }
                     }
@@ -596,6 +611,7 @@ export component SettingsWindow inherits Window {
                             spacing: 8px; height: 36px;
                             Text { text: item.code; width: 90px; vertical-alignment: center; }
                             rf2-picker := HomePicker {
+                        interaction-sound => { root.play-key-sound(); }
                                 targets: root.home-targets;
                                 action-groups: root.home-target-groups;
                                 saved-target: item.target-index;
@@ -607,7 +623,7 @@ export component SettingsWindow inherits Window {
                             Button {
                                 text: "Test"; width: 70px;
                                 enabled: root.action-uid != "" && rf2-picker.current-target != "" && rf2-picker.current-action != "" && rf2-picker.current-action != "Disabled";
-                                clicked => { root.test-home-action(root.action-uid, item.input, item.note, rf2-picker.current-target, rf2-picker.current-action); }
+                                clicked => { root.play-key-sound(); root.test-home-action(root.action-uid, item.input, item.note, rf2-picker.current-target, rf2-picker.current-action); }
                             }
                         }
                         Text { text: "RF2 lighting group - Increase / Decrease"; horizontal-alignment: center; font-weight: 600; }
@@ -618,14 +634,14 @@ export component SettingsWindow inherits Window {
                                 model: root.ha-entities; current-index <=> root.ha-rf2-light-one;
                                 enabled: root.ha-active && !root.ha-busy;
                                 min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-                                selected(value) => { root.ha-select(3, value); }
+                                selected(value) => { root.play-key-sound(); root.ha-select(3, value); }
                             }
                             Text { text: "Light 2"; width: 60px; vertical-alignment: center; }
                             ComboBox {
                                 model: root.ha-entities; current-index <=> root.ha-rf2-light-two;
                                 enabled: root.ha-active && !root.ha-busy;
                                 min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-                                selected(value) => { root.ha-select(4, value); }
+                                selected(value) => { root.play-key-sound(); root.ha-select(4, value); }
                             }
                         }
                     }
@@ -652,7 +668,7 @@ export component SettingsWindow inherits Window {
                         text: "Copy";
                         enabled: root.ir-confirmations == 3 && root.ir-last-code != "";
                         width: 70px;
-                        clicked => {
+                        clicked => { root.play-key-sound();
                             compact-home-code.select-all();
                             compact-home-code.copy();
                         }
@@ -667,12 +683,13 @@ export component SettingsWindow inherits Window {
 
                     LineEdit {
                         text <=> root.ir-edit-note;
-                        accepted(value) => { if root.ir-confirmations == 3 && root.action-uid != "" && home-ir-action.current-target != "" && home-ir-action.current-action != "" && home-ir-action.current-action != "Disabled" { root.set-home-action(root.action-uid, "IR1 HASH " + root.ir-last-code, value, home-ir-action.current-target, home-ir-action.current-action); } }
+                        accepted(value) => { root.play-key-sound(); if root.ir-confirmations == 3 && root.action-uid != "" && home-ir-action.current-target != "" && home-ir-action.current-action != "" && home-ir-action.current-action != "Disabled" { root.set-home-action(root.action-uid, "IR1 HASH " + root.ir-last-code, value, home-ir-action.current-target, home-ir-action.current-action); } }
                         placeholder-text: "Button name / Note";
                         min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
                     }
 
                     home-ir-action := HomePicker {
+                        interaction-sound => { root.play-key-sound(); }
                         commit(target, action) => { if root.ir-confirmations == 3 && root.action-uid != "" && root.ir-last-code != "" { root.set-home-action(root.action-uid, "IR1 HASH " + root.ir-last-code, root.ir-edit-note, target, action); } }
                         targets: root.home-targets;
                         action-groups: root.home-target-groups;
@@ -690,7 +707,7 @@ export component SettingsWindow inherits Window {
                             && home-ir-action.current-action != ""
                             && home-ir-action.current-action != "Disabled";
 
-                        clicked => {
+                        clicked => { root.play-key-sound();
                             root.test-home-action(
                                 root.action-uid,
                                 "IR1 HASH " + root.ir-last-code,
@@ -739,13 +756,14 @@ export component SettingsWindow inherits Window {
                         }
 
                         home-row-note := LineEdit {
-                            accepted(value) => { if home-row-action.current-target != "" && home-row-action.current-action != "" { root.set-home-action(root.action-uid, item.input, value, home-row-action.current-target, home-row-action.current-action); } }
+                            accepted(value) => { root.play-key-sound(); if home-row-action.current-target != "" && home-row-action.current-action != "" { root.set-home-action(root.action-uid, item.input, value, home-row-action.current-target, home-row-action.current-action); } }
                             text: item.note;
                             placeholder-text: "Button name";
                             min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
                         }
 
                         home-row-action := HomePicker {
+                        interaction-sound => { root.play-key-sound(); }
                             commit(target, action) => { root.set-home-action(root.action-uid, item.input, home-row-note.text, target, action); }
                             targets: root.home-targets;
                             action-groups: root.home-target-groups;
@@ -760,7 +778,7 @@ export component SettingsWindow inherits Window {
                             width: 70px;
 
                             enabled: root.action-uid != "" && home-row-action.current-target != "" && home-row-action.current-action != "";
-                            clicked => {
+                            clicked => { root.play-key-sound();
                                 root.test-home-action(root.action-uid, item.input, home-row-note.text,
                                     home-row-action.current-target, home-row-action.current-action);
                             }
@@ -770,7 +788,7 @@ export component SettingsWindow inherits Window {
                             text: "Remove";
                             width: 80px;
 
-                            clicked => {
+                            clicked => { root.play-key-sound();
                                 root.set-ir-action(
                                     root.action-uid,
                                     item.code,
@@ -801,10 +819,10 @@ export component SettingsWindow inherits Window {
                             script-rf1-command := LineEdit {
                                 text: item.command; placeholder-text: "Shell command"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
                                 enabled: root.action-uid != "";
-                                accepted(value) => { root.set-script(root.action-uid, item.input, "", value, false); }
+                                accepted(value) => { root.play-key-sound(); root.set-script(root.action-uid, item.input, "", value, false); }
                             }
                             Button { text: "Test"; width: 70px; enabled: root.action-uid != "" && script-rf1-command.text != "";
-                                clicked => { root.set-script(root.action-uid, item.input, "", script-rf1-command.text, true); }
+                                clicked => { root.play-key-sound(); root.set-script(root.action-uid, item.input, "", script-rf1-command.text, true); }
                             }
                         }
                     }
@@ -817,10 +835,10 @@ export component SettingsWindow inherits Window {
                             script-rf2-command := LineEdit {
                                 text: item.command; placeholder-text: "Shell command"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
                                 enabled: root.action-uid != "";
-                                accepted(value) => { root.set-script(root.action-uid, item.input, "", value, false); }
+                                accepted(value) => { root.play-key-sound(); root.set-script(root.action-uid, item.input, "", value, false); }
                             }
                             Button { text: "Test"; width: 70px; enabled: root.action-uid != "" && script-rf2-command.text != "";
-                                clicked => { root.set-script(root.action-uid, item.input, "", script-rf2-command.text, true); }
+                                clicked => { root.play-key-sound(); root.set-script(root.action-uid, item.input, "", script-rf2-command.text, true); }
                             }
                         }
                     }
@@ -829,15 +847,15 @@ export component SettingsWindow inherits Window {
                 HorizontalLayout {
                     spacing: 12px;
                     script-code := LineEdit { text: root.ir-last-code; read-only: true; placeholder-text: "Waiting for IR code..."; width: 180px; }
-                    Button { text: "Copy"; width: 70px; enabled: root.ir-confirmations == 3; clicked => { script-code.select-all(); script-code.copy(); } }
+                    Button { text: "Copy"; width: 70px; enabled: root.ir-confirmations == 3; clicked => { root.play-key-sound(); script-code.select-all(); script-code.copy(); } }
                     Text { text: root.ir-progress; width: 64px; horizontal-alignment: center; vertical-alignment: center; }
                     LineEdit { text <=> root.script-edit-note; placeholder-text: "Button name / Note"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; }
                     LineEdit { text <=> root.script-edit-command; placeholder-text: "Shell command"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 3;
                         enabled: root.action-uid != "" && root.ir-confirmations == 3;
-                        accepted(value) => { root.set-script(root.action-uid, "IR1 HASH " + root.ir-last-code, root.script-edit-note, value, false); }
+                        accepted(value) => { root.play-key-sound(); root.set-script(root.action-uid, "IR1 HASH " + root.ir-last-code, root.script-edit-note, value, false); }
                     }
                     Button { text: "Test"; width: 70px; enabled: root.action-uid != "" && root.ir-confirmations == 3 && root.script-edit-command != "";
-                        clicked => { root.set-script(root.action-uid, "IR1 HASH " + root.ir-last-code, root.script-edit-note, root.script-edit-command, true); }
+                        clicked => { root.play-key-sound(); root.set-script(root.action-uid, "IR1 HASH " + root.ir-last-code, root.script-edit-note, root.script-edit-command, true); }
                     }
                 }
                 Text { text: root.action-status; visible: root.action-status != ""; horizontal-alignment: center; color: #ff5f56; }
@@ -854,16 +872,16 @@ export component SettingsWindow inherits Window {
                         height: 44px; spacing: 12px;
                         LineEdit { text: item.code; width: 180px; read-only: true; }
                         script-note := LineEdit { text: item.note; placeholder-text: "Button name"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-                            accepted(value) => { root.set-script(root.action-uid, item.input, value, script-command.text, false); }
+                            accepted(value) => { root.play-key-sound(); root.set-script(root.action-uid, item.input, value, script-command.text, false); }
                         }
                         script-command := LineEdit { text: item.command; placeholder-text: "Shell command"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 3;
-                            accepted(value) => { root.set-script(root.action-uid, item.input, script-note.text, value, false); }
+                            accepted(value) => { root.play-key-sound(); root.set-script(root.action-uid, item.input, script-note.text, value, false); }
                         }
                         Button { text: "Test"; width: 70px; enabled: root.action-uid != "" && script-command.text != "";
-                            clicked => { root.set-script(root.action-uid, item.input, script-note.text, script-command.text, true); }
+                            clicked => { root.play-key-sound(); root.set-script(root.action-uid, item.input, script-note.text, script-command.text, true); }
                         }
                         Button { text: "Remove"; width: 80px; enabled: root.action-uid != "";
-                            clicked => { root.set-script(root.action-uid, item.input, "", "", false); }
+                            clicked => { root.play-key-sound(); root.set-script(root.action-uid, item.input, "", "", false); }
                         }
                     }
                 }
@@ -929,12 +947,12 @@ export component SettingsWindow inherits Window {
                     Button {
                         text: "Connect";
                         enabled: !root.ha-busy && root.ha-url != "";
-                        clicked => { root.ha-connect(root.ha-url, root.ha-token); }
+                        clicked => { root.play-key-sound(); root.ha-connect(root.ha-url, root.ha-token); }
                     }
                     Button {
                         text: "Disconnect";
                         enabled: root.ha-active && !root.ha-busy;
-                        clicked => { root.ha-disconnect(); }
+                        clicked => { root.play-key-sound(); root.ha-disconnect(); }
                     }
                 }
 
@@ -1030,21 +1048,21 @@ export component SettingsWindow inherits Window {
 
                     Button {
                         text: "Email";
-                        clicked => {
+                        clicked => { root.play-key-sound();
                             Platform.open-url(root.contact-url());
                         }
                     }
 
                     Button {
                         text: "GitHub";
-                        clicked => {
+                        clicked => { root.play-key-sound();
                             Platform.open-url("https://github.com/anothermist/Misty_Bridge");
                         }
                     }
 
                     Button {
                         text: "Report an issue";
-                        clicked => {
+                        clicked => { root.play-key-sound();
                             Platform.open-url("https://github.com/anothermist/Misty_Bridge/issues");
                         }
                     }
@@ -1101,7 +1119,7 @@ export component SettingsWindow inherits Window {
 
                     Button {
                         text: "Copy address";
-                        clicked => {
+                        clicked => { root.play-key-sound();
                             btc-address.select-all();
                             btc-address.copy();
                         }

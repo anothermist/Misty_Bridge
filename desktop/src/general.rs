@@ -72,6 +72,8 @@ struct Preferences {
     startup_delay: u32,
     enable_sounds: bool,
     action_sound: String,
+    enable_key_sounds: bool,
+    key_sound: String,
     app_icon: String,
 }
 
@@ -86,6 +88,8 @@ impl Default for Preferences {
             startup_delay: 30,
             enable_sounds: false,
             action_sound: "Default".into(),
+            enable_key_sounds: true,
+            key_sound: "Click".into(),
             app_icon: "purple".into(),
         }
     }
@@ -316,6 +320,9 @@ impl General {
         if !SOUNDS.contains(&config.action_sound.as_str()) {
             config.action_sound = "Default".into();
         }
+        if !SOUNDS.contains(&config.key_sound.as_str()) {
+            config.key_sound = "Click".into();
+        }
         if !ICON_STYLES.contains(&config.app_icon.as_str()) {
             config.app_icon = "purple".into();
         }
@@ -421,6 +428,10 @@ impl General {
         window.set_general_delay(p.startup_delay as i32);
         window.set_general_delay_text(p.startup_delay.to_string().into());
         window.set_general_app_icon(icon_index(&p.app_icon) as i32);
+        window.set_general_key_sounds(p.enable_key_sounds);
+        window.set_general_key_sound(
+            SOUNDS.iter().position(|v| *v == p.key_sound.as_str()).unwrap_or(1) as i32,
+        );
         window.set_general_sounds(p.enable_sounds);
         window.set_general_sound(
             SOUNDS
@@ -442,6 +453,11 @@ impl General {
                 .get(window.get_general_app_icon() as usize)
                 .unwrap_or(&ICON_STYLES[2])
                 .to_string(),
+            enable_key_sounds: window.get_general_key_sounds(),
+            key_sound: SOUNDS
+                .get(window.get_general_key_sound() as usize)
+                .unwrap_or(&SOUNDS[1])
+                .to_string(),
             enable_sounds: window.get_general_sounds(),
             action_sound: SOUNDS
                 .get(window.get_general_sound() as usize)
@@ -459,6 +475,14 @@ impl General {
                 self.populate(window);
                 window.set_general_status(format!("Save failed: {e}").into());
             }
+        }
+    }
+
+    pub fn play_key(&self) {
+        let p = self.get();
+        if p.enable_key_sounds {
+            let index = SOUNDS.iter().position(|v| *v == p.key_sound.as_str()).unwrap_or(1);
+            let _ = self.audio.try_send(SoundRequest { index, feedback: None });
         }
     }
 
@@ -490,6 +514,8 @@ impl General {
     }
 
     pub fn attach(&self, window: &SettingsWindow, tray: &BridgeTray) -> Result<Timer> {
+        let sound_general = self.clone();
+        window.on_play_key_sound(move || sound_general.play_key());
         self.populate(window);
         tray.set_icon_style(tray_index(&self.get()) as i32);
         window.set_general_status("".into());
@@ -533,9 +559,14 @@ impl General {
         });
         let g = self.clone();
         let weak = window.as_weak();
-        window.on_test_sound(move || {
+        window.on_test_sound(move |key_sound| {
             if let Some(w) = weak.upgrade() {
-                let index = (w.get_general_sound() as usize).min(SOUNDS.len() - 1);
+                let selected = if key_sound {
+                    w.get_general_key_sound()
+                } else {
+                    w.get_general_sound()
+                };
+                let index = (selected as usize).min(SOUNDS.len() - 1);
                 match g.audio.try_send(SoundRequest {
                     index,
                     feedback: Some(w.as_weak()),
@@ -654,5 +685,43 @@ impl General {
             }
         });
         Ok(timer)
+    }
+}
+
+#[cfg(test)]
+mod sound_preferences_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_sound_settings_keep_action_choice() {
+        let p: Preferences = serde_json::from_str(
+            r#"{"enable_sounds":false,"action_sound":"Chime"}"#,
+        ).unwrap();
+        assert!(!p.enable_sounds);
+        assert_eq!(p.action_sound, "Chime");
+        assert!(p.enable_key_sounds);
+        assert_eq!(p.key_sound, "Click");
+    }
+
+    #[test]
+    fn independent_sound_settings_round_trip() {
+        for action in [false, true] {
+            for key in [false, true] {
+                let p = Preferences {
+                    enable_sounds: action,
+                    enable_key_sounds: key,
+                    action_sound: "Chime".into(),
+                    key_sound: "Default".into(),
+                    ..Preferences::default()
+                };
+                let restored: Preferences = serde_json::from_slice(
+                    &serde_json::to_vec(&p).unwrap(),
+                ).unwrap();
+                assert_eq!(restored.enable_sounds, action);
+                assert_eq!(restored.enable_key_sounds, key);
+                assert_eq!(restored.action_sound, "Chime");
+                assert_eq!(restored.key_sound, "Default");
+            }
+        }
     }
 }

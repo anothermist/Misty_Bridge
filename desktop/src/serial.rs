@@ -627,6 +627,9 @@ pub fn setup(
                         }
 
                         Command::ScriptFinished(uid, message) => {
+                            if message.starts_with("Script completed: ") {
+                                general.play_action();
+                            }
                             append(&mut log, format!("[{uid}] {message}"));
                             None
                         }
@@ -734,6 +737,7 @@ pub fn setup(
                                             );
 
                                             if !repeated {
+                                                general.play_key();
                                                 let entry = ir_verify
                                                     .entry(key.clone())
                                                     .or_insert((code.clone(), 0));
@@ -766,6 +770,7 @@ pub fn setup(
                                     }
 
                                     if actions::INPUTS.contains(&input) {
+                                        general.play_key();
                                         for action in [bindings.get(&key, input), bindings.get_pc(&key, input)] {
                                             if action != Action::Disabled {
                                                 dispatch(action, bindings.direct(&key, input), bindings.group_rf2(&key, input), &key, sessions.get(&key), &action_tx, &mut key_modes, &general, &mut log);
