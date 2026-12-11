@@ -13,7 +13,7 @@ case "$(uname -m)" in
 esac
 
 # Build natively against Debian 13's glibc. Bundle UI assets in the binary.
-export SLINT_EMBED_RESOURCES=embed-files
+export SLINT_EMBED_RESOURCES=true
 cargo build --manifest-path desktop/Cargo.toml --release --locked -j 2
 binary=desktop/target/release/desktop
 ldd "$binary"
