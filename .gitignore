@@ -5,3 +5,5 @@
 .env
 *.swp
 *.log
+/dist/
+*.bak.*

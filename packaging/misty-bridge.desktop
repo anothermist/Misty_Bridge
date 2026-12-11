@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Misty Bridge
+Comment=Hardware and home automation bridge
+Exec=/usr/bin/misty-bridge --show
+Icon=net.mistyhome.Bridge
+Terminal=false
+StartupNotify=false
+StartupWMClass=net.mistyhome.Bridge
+Categories=Utility;
