@@ -1,4 +1,4 @@
-use crate::{BridgeTray, SettingsWindow};
+use crate::{BridgeTray, SettingsWindow, actions::DirectBinding, ha_catalog::{self, Catalog}};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -24,6 +24,8 @@ struct Profile {
     token: String,
     light_one: String,
     light_two: String,
+    rf2_light_one: String,
+    rf2_light_two: String,
     enabled: bool,
 }
 
@@ -80,6 +82,7 @@ pub struct Manager {
     client: Client,
     path: PathBuf,
     state: Mutex<(u64, Profile)>,
+    catalog: Mutex<Catalog>,
 }
 
 impl Manager {
@@ -100,6 +103,12 @@ impl Manager {
                         }
                         if !valid_entity(&p.light_two) || p.light_two == p.light_one {
                             p.light_two.clear();
+                        }
+                        if !valid_entity(&p.rf2_light_one) {
+                            p.rf2_light_one.clear();
+                        }
+                        if !valid_entity(&p.rf2_light_two) || p.rf2_light_two == p.rf2_light_one {
+                            p.rf2_light_two.clear();
                         }
                         p
                     }
@@ -123,6 +132,7 @@ impl Manager {
                 .build()?,
             path,
             state: Mutex::new((0, profile)),
+            catalog: Mutex::new(Catalog::default()),
         })
     }
 
@@ -164,8 +174,98 @@ impl Manager {
         }
     }
 
-    pub fn connection(&self) -> Option<Connection> {
+    pub fn catalog(&self) -> Catalog {
         let (_, profile) = self.snapshot();
+        let catalog = self.catalog.lock().unwrap();
+        if profile.enabled && catalog.server == profile.url {
+            catalog.clone()
+        } else {
+            Catalog::default()
+        }
+    }
+
+    pub fn resolve_direct(&self, label: &str, action: &str) -> Result<DirectBinding> {
+        let catalog = self.catalog();
+        let target = catalog.targets.iter().find(|t| t.label == label)
+            .ok_or_else(|| "Device is not currently discovered".to_owned())?;
+        let service = target.actions.iter().find(|a| a.label == action)
+            .ok_or_else(|| "Action is not available for this device".to_owned())?;
+        Ok(DirectBinding { server: catalog.server.clone(), entity: target.entity.clone(), service: service.service.clone() })
+    }
+
+    pub async fn execute_direct(&self, binding: &DirectBinding) -> Result<()> {
+        let (_, profile) = self.snapshot();
+        if !profile.enabled || profile.url != binding.server {
+            return Err("The assigned Home Assistant server is disconnected or changed".into());
+        }
+        let catalog = self.catalog();
+        if catalog.server != binding.server || !catalog.targets.iter().any(|t| {
+            t.entity == binding.entity && t.actions.iter().any(|a| a.service == binding.service)
+        }) {
+            return Err("The assigned device or action is no longer available".into());
+        }
+        let (domain, _) = ha_catalog::split_entity(&binding.entity)
+            .ok_or_else(|| "Invalid entity ID".to_owned())?;
+        let response = self.client.post(format!("{}/api/services/{}/{}", profile.url, domain, binding.service))
+            .bearer_auth(&profile.token)
+            .json(&serde_json::json!({"entity_id": &binding.entity}))
+            .send().await.map_err(api_error)?;
+        if !response.status().is_success() {
+            return Err(format!("Home Assistant returned HTTP {}", response.status().as_u16()));
+        }
+        Ok(())
+    }
+
+    async fn fetch_catalog(&self, profile: &Profile) -> Result<Catalog> {
+        async fn get(client: &Client, profile: &Profile, endpoint: &str) -> Result<serde_json::Value> {
+            let response = client.get(format!("{}/api/{}", profile.url, endpoint))
+                .bearer_auth(&profile.token).send().await.map_err(api_error)?;
+            if !response.status().is_success() {
+                return Err(format!("Home Assistant returned HTTP {}", response.status().as_u16()));
+            }
+            response.json().await.map_err(api_error)
+        }
+        let (states, services) = tokio::join!(get(&self.client, profile, "states"), get(&self.client, profile, "services"));
+        ha_catalog::discover(profile.url.clone(), states?, services?)
+    }
+
+    async fn refresh_catalog(self: Arc<Self>) {
+        let mut last_revision = u64::MAX;
+        let mut last_success = None::<std::time::Instant>;
+        loop {
+            let (revision, profile) = self.snapshot();
+            if !profile.enabled {
+                *self.catalog.lock().unwrap() = Catalog::default();
+                last_success = None;
+            } else if last_revision != revision || last_success.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                let result = self.fetch_catalog(&profile).await;
+                if self.snapshot().0 == revision {
+                    match result {
+                        Ok(catalog) => {
+                            *self.catalog.lock().unwrap() = catalog;
+                            last_success = Some(std::time::Instant::now());
+                        }
+                        Err(error) => {
+                            *self.catalog.lock().unwrap() = Catalog {
+                                server: profile.url.clone(), targets: Vec::new(), error: error.clone(),
+                            };
+                            last_success = None;
+                            eprintln!("Home Assistant discovery failed: {error}");
+                        }
+                    }
+                    last_revision = revision;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    pub fn connection(&self, rf2: bool) -> Option<Connection> {
+        let (_, mut profile) = self.snapshot();
+        if rf2 {
+            profile.light_one = profile.rf2_light_one.clone();
+            profile.light_two = profile.rf2_light_two.clone();
+        }
         profile.enabled.then(|| self.make_connection(profile))
     }
 }
@@ -343,7 +443,7 @@ fn state_label(state: &str) -> &'static str {
 }
 
 fn set_entities(window: &SettingsWindow, profile: &Profile, mut ids: Vec<String>) {
-    for id in [&profile.light_one, &profile.light_two] {
+    for id in [&profile.light_one, &profile.light_two, &profile.rf2_light_one, &profile.rf2_light_two] {
         if valid_entity(id) && !ids.contains(id) {
             ids.push(id.clone());
         }
@@ -354,6 +454,8 @@ fn set_entities(window: &SettingsWindow, profile: &Profile, mut ids: Vec<String>
     let index = |id: &str| ids.iter().position(|v| v == id).unwrap_or(0) as i32;
     let one = index(&profile.light_one);
     let two = index(&profile.light_two);
+    let rf2_one = index(&profile.rf2_light_one);
+    let rf2_two = index(&profile.rf2_light_two);
     if window
         .get_ha_entities()
         .iter()
@@ -371,6 +473,12 @@ fn set_entities(window: &SettingsWindow, profile: &Profile, mut ids: Vec<String>
     if window.get_ha_light_two() != two {
         window.set_ha_light_two(two);
     }
+    if window.get_ha_rf2_light_one() != rf2_one {
+        window.set_ha_rf2_light_one(rf2_one);
+    }
+    if window.get_ha_rf2_light_two() != rf2_two {
+        window.set_ha_rf2_light_two(rf2_two);
+    }
 }
 
 fn current_ids(window: &SettingsWindow) -> Vec<String> {
@@ -383,6 +491,7 @@ fn current_ids(window: &SettingsWindow) -> Vec<String> {
 }
 
 pub fn attach(window: &SettingsWindow, tray: &BridgeTray, runtime: Handle, manager: Arc<Manager>) {
+    runtime.spawn(manager.clone().refresh_catalog());
     let (_, profile) = manager.snapshot();
     window.set_ha_url(profile.url.clone().into());
     window.set_ha_active(profile.enabled);
@@ -444,6 +553,8 @@ pub fn attach(window: &SettingsWindow, tray: &BridgeTray, runtime: Handle, manag
             } else {
                 String::new()
             },
+            rf2_light_one: if same_server { old.rf2_light_one } else { String::new() },
+            rf2_light_two: if same_server { old.rf2_light_two } else { String::new() },
         };
         w.set_ha_busy(true);
         w.set_ha_message("Checking connection...".into());
@@ -518,22 +629,29 @@ pub fn attach(window: &SettingsWindow, tray: &BridgeTray, runtime: Handle, manag
         };
         if !next.enabled
             || (!value.is_empty() && (!valid_entity(&value) || !ids.contains(&value)))
-            || !matches!(slot, 1 | 2)
+            || !matches!(slot, 1..=4)
         {
             set_entities(&w, &next, ids);
             return;
         }
-        if (!value.is_empty() && slot == 1 && value == next.light_two)
-            || (!value.is_empty() && slot == 2 && value == next.light_one)
-        {
-            w.set_ha_message("Select a different entity for each light".into());
+        let other = match slot {
+            1 => &next.light_two,
+            2 => &next.light_one,
+            3 => &next.rf2_light_two,
+            4 => &next.rf2_light_one,
+            _ => return,
+        };
+        if !value.is_empty() && &value == other {
+            w.set_ha_message("Select a different entity for each light in this receiver".into());
             set_entities(&w, &next, ids);
             return;
         }
-        if slot == 1 {
-            next.light_one = value;
-        } else {
-            next.light_two = value;
+        match slot {
+            1 => next.light_one = value,
+            2 => next.light_two = value,
+            3 => next.rf2_light_one = value,
+            4 => next.rf2_light_two = value,
+            _ => return,
         }
         match m.save(next) {
             Ok(()) => w.set_ha_message("".into()),
@@ -627,6 +745,8 @@ pub fn attach(window: &SettingsWindow, tray: &BridgeTray, runtime: Handle, manag
                         set_entities(&w, &p, model_ids);
                     }
                     if let Some(tray) = tray.upgrade() {
+                        tray.set_light_one_name(if p.light_one.is_empty() { "Group light 1".into() } else { p.light_one.clone().into() });
+                        tray.set_light_two_name(if p.light_two.is_empty() { "Group light 2".into() } else { p.light_two.clone().into() });
                         tray.set_light_one(one.into());
                         tray.set_light_two(two.into());
                     }

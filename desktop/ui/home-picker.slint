@@ -1,0 +1,49 @@
+import { ComboBox } from "std-widgets.slint";
+import { ActionGroup } from "action-picker.slint";
+
+export component HomePicker inherits Rectangle {
+    in property <[string]> targets;
+    in property <[ActionGroup]> action-groups;
+    in property <int> saved-target: 0;
+    in property <int> saved-action: -1;
+    in property <bool> selectable: true;
+    callback commit(string, string);
+    property <int> target-index: root.saved-target;
+    property <int> action-index: root.saved-action;
+
+    out property <string> current-target: root.target-index >= 0 && root.target-index < root.targets.length ? device.current-value : "";
+    out property <string> current-action: root.action-index >= 0 && root.target-index >= 0 && root.target-index < root.action-groups.length && root.action-index < root.action-groups[root.target-index].labels.length ? choice.current-value : "";
+
+    changed saved-target => {
+        root.target-index = root.saved-target;
+        root.action-index = root.saved-action;
+    }
+    changed saved-action => { root.action-index = root.saved-action; }
+    changed targets => {
+        root.target-index = root.saved-target;
+        root.action-index = root.saved-action;
+    }
+
+    min-height: 36px;
+    HorizontalLayout {
+        spacing: 8px;
+        device := ComboBox {
+            model: root.targets;
+            current-index <=> root.target-index;
+            enabled: root.selectable;
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 2;
+            selected(value) => { root.action-index = -1; }
+        }
+        choice := ComboBox {
+            model: root.target-index >= 0 && root.target-index < root.action-groups.length ? root.action-groups[root.target-index].labels : ["Select device"];
+            current-index <=> root.action-index;
+            enabled: root.selectable && root.target-index >= 0;
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            selected(value) => { if root.current-target != "" && value != "" { root.commit(root.current-target, value); } }
+        }
+    }
+}

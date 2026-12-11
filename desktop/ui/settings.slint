@@ -1,4 +1,5 @@
 import { ActionPicker, ActionGroup } from "action-picker.slint";
+import { HomePicker } from "home-picker.slint";
 export { ActionGroup } from "action-picker.slint";
 
 import { Button, ComboBox, LineEdit, TextEdit, ListView, Switch }
@@ -10,7 +11,18 @@ export struct IrAssignment {
     action-index: int,
 }
 
+export struct HomeBindingRow {
+    input: string,
+    code: string,
+    note: string,
+    target-index: int,
+    action-index: int,
+}
+
+export struct ScriptBindingRow { input: string, code: string, note: string, command: string, }
+
 export component SettingsWindow inherits Window {
+    callback contact-url() -> string;
     preferred-width: 1880px;
     preferred-height: 980px;
     title: "Misty Bridge - Settings";
@@ -35,6 +47,8 @@ export component SettingsWindow inherits Window {
     in property <[string]> ha-entities;
     in-out property <int> ha-light-one: 0;
     in-out property <int> ha-light-two: 0;
+    in-out property <int> ha-rf2-light-one: 0;
+    in-out property <int> ha-rf2-light-two: 0;
     callback ha-connect(string, string);
     callback ha-disconnect();
     callback ha-select(int, string);
@@ -42,29 +56,26 @@ export component SettingsWindow inherits Window {
     in property <string> action-uid;
     in property <string> action-status;
 
-    in-out property <int> action-d0;
-    in-out property <int> action-d1;
-    in-out property <int> action-d2;
-    in-out property <int> action-d3;
-    in-out property <int> action-rf2-d0;
-    in-out property <int> action-rf2-d1;
-    in-out property <int> action-rf2-d2;
-    in-out property <int> action-rf2-d3;
 
-    in property <[string]> action-options: [
-        "Disabled",
-        "Toggle light 1",
-        "Toggle light 2",
-        "Turn all lights on",
-        "Turn all lights off",
-        "Increase light level",
-        "Decrease light level",
-        "Toggle all lights",
-    ];
 
     in property <string> ir-last-code;
     in property <string> ir-progress: "0/3";
-    in property <[IrAssignment]> home-ir-assignments;
+    in property <int> ir-confirmations: 0;
+    in property <string> home-catalog-error;
+    in property <[string]> home-targets;
+    in property <[ActionGroup]> home-target-groups;
+    in property <[HomeBindingRow]> home-rf1;
+    in property <[HomeBindingRow]> home-rf2;
+    in property <[HomeBindingRow]> home-ir-bindings;
+    callback set-home-action(string, string, string, string, string);
+    callback test-home-action(string, string, string, string, string);
+    callback test-ir-action(string, string, string, string, bool);
+    callback set-script(string, string, string, string, bool);
+    in property <[ScriptBindingRow]> script-rf1;
+    in property <[ScriptBindingRow]> script-rf2;
+    in property <[ScriptBindingRow]> script-ir;
+    in-out property <string> script-edit-note;
+    in-out property <string> script-edit-command;
     in property <[IrAssignment]> computer-ir-assignments;
     in property <[string]> category-options;
     in property <[ActionGroup]> action-groups;
@@ -75,7 +86,6 @@ export component SettingsWindow inherits Window {
     in-out property <string> ir-edit-note;
 
     callback set-ir-action(string, string, string, string, bool);
-    callback set-action(string, string, string);
     callback refresh-ports();
     callback connect-serial(string);
     callback disconnect-serial();
@@ -83,6 +93,7 @@ export component SettingsWindow inherits Window {
     in-out property <bool> connect-enabled: true;
     callback set-connect-enabled(bool);
     callback auto-connect();
+    callback clear-log();
     callback select-device(string);
 
     in property <string> app-version;
@@ -112,7 +123,7 @@ export component SettingsWindow inherits Window {
         tabs := HorizontalLayout {
             spacing: 8px;
             height: 40px;
-            for label[index] in ["General", "Controllers", "Computer", "Home", "Network", "Neuro", "About"]: Button {
+            for label[index] in ["General", "Controller", "Computer", "Home", "Scripts", "Network", "Neuro", "About"]: Button {
                 text: label;
                 preferred-width: 120px;
                 min-width: 90px;
@@ -224,34 +235,50 @@ export component SettingsWindow inherits Window {
 
                 HorizontalLayout {
                     spacing: 12px;
-
+                    Text {
+                        text: root.active-devices.length > 1 ? "USB Controllers" :
+                            root.action-uid != "" ? "USB Controller: " + root.action-uid : "USB Controller";
+                        width: 440px;
+                        font-size: 18px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
                     Text {
                         text: root.serial-connected ? "Connected" : "Disconnected";
                         font-size: 20px;
                         font-weight: 600;
+                        horizontal-alignment: center;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
+                        color: root.serial-connected ? #33d17a : #ff5f56;
                     }
+                    HorizontalLayout {
+                        width: 440px;
+                        alignment: end;
+                        spacing: 12px;
+                        Text {
+                            text: "Connect";
+                            vertical-alignment: center;
+                        }
+                        Switch {
+                            checked <=> root.connect-enabled;
+                            toggled => {
+                                root.set-connect-enabled(root.connect-enabled);
+                            }
+                        }
 
-                    Text {
-                        text: "Connect";
-                        vertical-alignment: center;
-                    }
-
-                    Switch {
-                        checked <=> root.connect-enabled;
-                        toggled => {
-                            root.set-connect-enabled(root.connect-enabled);
+                        Button {
+                            text: "Reset";
+                            enabled: root.serial-connected
+                                && root.action-uid != "";
+                            clicked => {
+                                root.send-command(root.action-uid, "RESET");
+                            }
                         }
                     }
                 }
 
-                Text {
-                    text: "Connected controller (USB UID)";
-                    font-weight: 600;
-                }
-
-                device-picker := ComboBox {
+                if root.active-devices.length > 1: ComboBox {
                     model: root.active-devices;
                     current-index <=> root.active-device-index;
 
@@ -260,10 +287,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                Text {
-                    text: "Serial log";
-                    font-weight: 600;
-                }
+
 
                 TextEdit {
                     text: root.serial-log;
@@ -281,10 +305,12 @@ export component SettingsWindow inherits Window {
 
                         accepted(value) => {
                             if value != "" && root.serial-connected {
-                                root.send-command(device-picker.current-value, value);
+                                root.send-command(root.action-uid, value);
                             }
                         }
                     }
+
+
 
                     Button {
                         text: "Send";
@@ -292,8 +318,13 @@ export component SettingsWindow inherits Window {
                             && root.command-text != "";
 
                         clicked => {
-                            root.send-command(device-picker.current-value, root.command-text);
+                            root.send-command(root.action-uid, root.command-text);
                         }
+                    }
+
+                    Button {
+                        text: "Clear";
+                        clicked => { root.clear-log(); }
                     }
                 }
 
@@ -313,144 +344,100 @@ export component SettingsWindow inherits Window {
                 width: parent.width;
                 height: parent.height;
                 padding: 24px;
-                spacing: 16px;
+                spacing: 8px;
 
                 Text {
-                    text: "Computer | Key mode: " + root.key-mode;
+                    text: "Computer IR control";
                     font-size: 24px;
                     font-weight: 600;
                 }
 
-                Text {
-                    text: "Last confirmed code";
-                    font-weight: 600;
-                }
 
                 HorizontalLayout {
                     spacing: 12px;
 
-                    confirmed-code := LineEdit {
+                    compact-computer-code := LineEdit {
                         text: root.ir-last-code;
                         read-only: true;
-                        placeholder-text: "Waiting for IR signal...";
+                        placeholder-text: "Waiting for IR code...";
+                        width: 180px;
                     }
 
                     Button {
                         text: "Copy";
-                        enabled: root.ir-last-code != "";
-
+                        enabled: root.ir-confirmations == 3 && root.ir-last-code != "";
+                        width: 70px;
                         clicked => {
-                            confirmed-code.select-all();
-                            confirmed-code.copy();
+                            compact-computer-code.select-all();
+                            compact-computer-code.copy();
                         }
                     }
 
-                    Button {
-                        text: "Use code";
-                        enabled: root.ir-last-code != "";
-
-                        clicked => {
-                            root.computer-edit-code = root.ir-last-code;
-                            root.computer-edit-note = "";
-                        }
-                    }
-                }
-
-                Text {
-                    text: "Verification: " + root.ir-progress;
-                }
-
-                Text { text: "Controller (USB UID)"; }
-
-                ComboBox {
-                    model: root.active-devices;
-                    current-index <=> root.active-device-index;
-
-                    selected(value) => {
-                        root.select-device(value);
-                    }
-                }
-
-                Text { text: "Add IR assignment"; }
-
-                HorizontalLayout {
-                    spacing: 12px;
-
-                    LineEdit {
-                        text <=> root.computer-edit-code;
-                        placeholder-text: "IR code";
+                    Text {
+                        text: root.ir-progress;
+                        width: 64px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
 
                     LineEdit {
                         text <=> root.computer-edit-note;
+                        accepted(value) => { if root.ir-confirmations == 3 && root.action-uid != "" && ir-action.current-value != "" && ir-action.current-value != "Disabled" { root.set-ir-action(root.action-uid, root.ir-last-code, ir-action.current-value, value, true); } }
                         placeholder-text: "Button name / Note";
+                        min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
                     }
 
                     ir-action := ActionPicker {
+                        commit(value) => { if root.ir-confirmations == 3 && root.action-uid != "" && root.ir-last-code != "" { root.set-ir-action(root.action-uid, root.ir-last-code, value, root.computer-edit-note, true); } }
                         category-options: root.category-options;
                         action-groups: root.action-groups;
-                        selectable: root.action-uid != "";
-                        horizontal-stretch: 3;
+                        selectable: root.action-uid != "" && root.ir-confirmations == 3;
+                        min-width: 0px; preferred-width: 0px; horizontal-stretch: 2;
                     }
 
                     Button {
-                        text: "Save";
+                        text: "Test";
+                        width: 70px;
                         enabled: root.action-uid != ""
-                            && root.computer-edit-code != ""
-                            && ir-action.current-value != "";
+                            && root.ir-confirmations == 3
+                            && root.ir-last-code != ""
+                            && ir-action.current-value != ""
+                            && ir-action.current-value != "Disabled";
 
                         clicked => {
-                            root.set-ir-action(
+                            root.test-ir-action(
                                 root.action-uid,
-                                root.computer-edit-code,
+                                root.ir-last-code,
                                 ir-action.current-value,
                                 root.computer-edit-note, true
                             );
                         }
                     }
 
-                    Button {
-                        text: "Remove";
-                        enabled: root.action-uid != ""
-                            && root.computer-edit-code != "";
-
-                        clicked => {
-                            root.set-ir-action(
-                                root.action-uid,
-                                root.computer-edit-code,
-                                "Disabled",
-                                "", true
-                            );
-                        }
-                    }
                 }
 
-                Text { text: root.action-status; }
+                Text { text: root.action-status; horizontal-alignment: center; visible: root.action-status != ""; }
 
-                Text {
-                    text: "Computer IR assignments";
-                    font-weight: 600;
-                }
 
                 HorizontalLayout {
                     spacing: 12px;
 
                     Text {
-                        text: "IR code";
+                        text: "IR code"; horizontal-alignment: center;
                         width: 180px;
                     }
 
                     Text {
-                        text: "Button name / Note";
+                        text: "Button name / Note"; min-width: 0px; preferred-width: 0px;  horizontal-alignment: center;
                         horizontal-stretch: 1;
                     }
 
                     Text {
-                        text: "Action";
-                        horizontal-stretch: 2;
+                        text: "Action"; min-width: 0px; preferred-width: 0px;  horizontal-alignment: center;
+                        horizontal-stretch: 3;
                     }
 
-                    Rectangle { width: 160px; }
+                    Rectangle { width: 162px; }
                 }
 
                 ListView {
@@ -467,27 +454,29 @@ export component SettingsWindow inherits Window {
                         }
 
                         row-note := LineEdit {
+                            accepted(value) => { if row-action.current-value != "" { root.set-ir-action(root.action-uid, item.code, row-action.current-value, value, true); } }
                             text: item.note;
                             placeholder-text: "Button name";
-                            horizontal-stretch: 1;
+                            min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
                         }
 
                         row-action := ActionPicker {
+                            commit(value) => { root.set-ir-action(root.action-uid, item.code, value, row-note.text, true); }
                             category-options: root.category-options;
                             action-groups: root.action-groups;
                             saved-index: item.action-index;
                             selectable: root.action-uid != "";
-                            horizontal-stretch: 3;
+                            min-width: 0px; preferred-width: 0px; horizontal-stretch: 3;
                         }
 
                         Button {
-                            text: "Save";
+                            text: "Test";
                             width: 70px;
                             enabled: root.action-uid != ""
                                 && row-action.current-value != "";
 
                             clicked => {
-                                root.set-ir-action(
+                                root.test-ir-action(
                                     root.action-uid,
                                     item.code,
                                     row-action.current-value,
@@ -525,347 +514,221 @@ export component SettingsWindow inherits Window {
                 spacing: 8px;
 
 
+
+
+
                 Text {
-                    text: "Home Assistant devices";
+                    text: "Home Assistant RF control";
                     font-size: 24px;
                     font-weight: 600;
                 }
 
                 Text {
-                    text: root.ha-message;
-                    visible: root.ha-message != "";
+                    text: root.home-catalog-error;
+                    visible: root.home-catalog-error != "";
+                    color: #ff5f56;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
                 }
 
                 HorizontalLayout {
-                    spacing: 8px;
-                    Text { text: "Light 1"; width: 90px; vertical-alignment: center; }
-                    ComboBox {
-                        model: root.ha-entities;
-                        current-index <=> root.ha-light-one;
-                        enabled: root.ha-active && !root.ha-busy;
-                        horizontal-stretch: 1;
-                        selected(value) => { root.ha-select(1, value); }
+                    spacing: 32px;
+                    VerticalLayout {
+                        min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+                        spacing: 8px;
+                        Text { text: "RF receiver 1"; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle { width: 90px; }
+                            Text { text: "Device"; min-width: 0px; preferred-width: 0px; horizontal-alignment: center; horizontal-stretch: 2; }
+                            Text { text: "Action"; min-width: 0px; preferred-width: 0px; horizontal-alignment: center; horizontal-stretch: 1; }
+                            Rectangle { width: 70px; }
+                        }
+                        for item in root.home-rf1: HorizontalLayout {
+                            spacing: 8px; height: 36px;
+                            Text { text: item.code; width: 90px; vertical-alignment: center; }
+                            rf1-picker := HomePicker {
+                                targets: root.home-targets;
+                                action-groups: root.home-target-groups;
+                                saved-target: item.target-index;
+                                saved-action: item.action-index;
+                                selectable: root.action-uid != "";
+                                min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+                                commit(target, action) => { root.set-home-action(root.action-uid, item.input, item.note, target, action); }
+                            }
+                            Button {
+                                text: "Test"; width: 70px;
+                                enabled: root.action-uid != "" && rf1-picker.current-target != "" && rf1-picker.current-action != "" && rf1-picker.current-action != "Disabled";
+                                clicked => { root.test-home-action(root.action-uid, item.input, item.note, rf1-picker.current-target, rf1-picker.current-action); }
+                            }
+                        }
+                        Text { text: "RF1 lighting group - Increase / Decrease"; horizontal-alignment: center; font-weight: 600; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "Light 1"; width: 60px; vertical-alignment: center; }
+                            ComboBox {
+                                model: root.ha-entities; current-index <=> root.ha-light-one;
+                                enabled: root.ha-active && !root.ha-busy;
+                                min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+                                selected(value) => { root.ha-select(1, value); }
+                            }
+                            Text { text: "Light 2"; width: 60px; vertical-alignment: center; }
+                            ComboBox {
+                                model: root.ha-entities; current-index <=> root.ha-light-two;
+                                enabled: root.ha-active && !root.ha-busy;
+                                min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+                                selected(value) => { root.ha-select(2, value); }
+                            }
+                        }
                     }
-                    Text { text: "Light 2"; width: 90px; vertical-alignment: center; }
-                    ComboBox {
-                        model: root.ha-entities;
-                        current-index <=> root.ha-light-two;
-                        enabled: root.ha-active && !root.ha-busy;
-                        horizontal-stretch: 1;
-                        selected(value) => { root.ha-select(2, value); }
+                    VerticalLayout {
+                        min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+                        spacing: 8px;
+                        Text { text: "RF receiver 2"; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle { width: 90px; }
+                            Text { text: "Device"; min-width: 0px; preferred-width: 0px; horizontal-alignment: center; horizontal-stretch: 2; }
+                            Text { text: "Action"; min-width: 0px; preferred-width: 0px; horizontal-alignment: center; horizontal-stretch: 1; }
+                            Rectangle { width: 70px; }
+                        }
+                        for item in root.home-rf2: HorizontalLayout {
+                            spacing: 8px; height: 36px;
+                            Text { text: item.code; width: 90px; vertical-alignment: center; }
+                            rf2-picker := HomePicker {
+                                targets: root.home-targets;
+                                action-groups: root.home-target-groups;
+                                saved-target: item.target-index;
+                                saved-action: item.action-index;
+                                selectable: root.action-uid != "";
+                                min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+                                commit(target, action) => { root.set-home-action(root.action-uid, item.input, item.note, target, action); }
+                            }
+                            Button {
+                                text: "Test"; width: 70px;
+                                enabled: root.action-uid != "" && rf2-picker.current-target != "" && rf2-picker.current-action != "" && rf2-picker.current-action != "Disabled";
+                                clicked => { root.test-home-action(root.action-uid, item.input, item.note, rf2-picker.current-target, rf2-picker.current-action); }
+                            }
+                        }
+                        Text { text: "RF2 lighting group - Increase / Decrease"; horizontal-alignment: center; font-weight: 600; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "Light 1"; width: 60px; vertical-alignment: center; }
+                            ComboBox {
+                                model: root.ha-entities; current-index <=> root.ha-rf2-light-one;
+                                enabled: root.ha-active && !root.ha-busy;
+                                min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+                                selected(value) => { root.ha-select(3, value); }
+                            }
+                            Text { text: "Light 2"; width: 60px; vertical-alignment: center; }
+                            ComboBox {
+                                model: root.ha-entities; current-index <=> root.ha-rf2-light-two;
+                                enabled: root.ha-active && !root.ha-busy;
+                                min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+                                selected(value) => { root.ha-select(4, value); }
+                            }
+                        }
                     }
                 }
 
                 Text {
-                    text: "RF remote control";
-                    font-size: 20px;
+                    text: "Home Assistant IR control";
+                    font-size: 24px;
                     font-weight: 600;
                 }
 
-                Text { text: "Controller (USB UID)"; }
-
-                ComboBox {
-                    model: root.active-devices;
-                    current-index <=> root.active-device-index;
-
-                    selected(value) => {
-                        root.select-device(value);
-                    }
-                }
-
-
-HorizontalLayout {
-    spacing: 32px;
-
-    VerticalLayout {
-        horizontal-stretch: 1;
-        spacing: 8px;
-        Text {
-            text: "RF receiver 1";
-            font-size: 18px;
-            font-weight: 600;
-        }
-
-        HorizontalLayout {
-            spacing: 12px;
-            Text {
-                text: "RF1 D0";
-                width: 90px;
-                vertical-alignment: center;
-            }
-            ComboBox {
-                model: root.action-options;
-
-            enabled: root.action-uid != "";
-            current-index <=> root.action-d0;
-            selected(value) => {
-                root.set-action(root.action-uid, "RF1 D0", value);
-            }
-            }
-        }
-        HorizontalLayout {
-            spacing: 12px;
-            Text {
-                text: "RF1 D1";
-                width: 90px;
-                vertical-alignment: center;
-            }
-            ComboBox {
-                model: root.action-options;
-
-            enabled: root.action-uid != "";
-            current-index <=> root.action-d1;
-            selected(value) => {
-                root.set-action(root.action-uid, "RF1 D1", value);
-            }
-            }
-        }
-        HorizontalLayout {
-            spacing: 12px;
-            Text {
-                text: "RF1 D2";
-                width: 90px;
-                vertical-alignment: center;
-            }
-            ComboBox {
-                model: root.action-options;
-
-            enabled: root.action-uid != "";
-            current-index <=> root.action-d2;
-            selected(value) => {
-                root.set-action(root.action-uid, "RF1 D2", value);
-            }
-            }
-        }
-        HorizontalLayout {
-            spacing: 12px;
-            Text {
-                text: "RF1 D3";
-                width: 90px;
-                vertical-alignment: center;
-            }
-            ComboBox {
-                model: root.action-options;
-
-            enabled: root.action-uid != "";
-            current-index <=> root.action-d3;
-            selected(value) => {
-                root.set-action(root.action-uid, "RF1 D3", value);
-            }
-            }
-        }
-    }
-    VerticalLayout {
-        horizontal-stretch: 1;
-        spacing: 8px;
-        Text {
-            text: "RF receiver 2";
-            font-size: 18px;
-            font-weight: 600;
-        }
-
-        HorizontalLayout {
-            spacing: 12px;
-            Text {
-                text: "RF2 D0";
-                width: 90px;
-                vertical-alignment: center;
-            }
-            ComboBox {
-                model: root.action-options;
-
-            enabled: root.action-uid != "";
-            current-index <=> root.action-rf2-d0;
-
-            selected(value) => {
-                root.set-action(root.action-uid, "RF2 D0", value);
-            }
-            }
-        }
-        HorizontalLayout {
-            spacing: 12px;
-            Text {
-                text: "RF2 D1";
-                width: 90px;
-                vertical-alignment: center;
-            }
-            ComboBox {
-                model: root.action-options;
-
-            enabled: root.action-uid != "";
-            current-index <=> root.action-rf2-d1;
-
-            selected(value) => {
-                root.set-action(root.action-uid, "RF2 D1", value);
-            }
-            }
-        }
-        HorizontalLayout {
-            spacing: 12px;
-            Text {
-                text: "RF2 D2";
-                width: 90px;
-                vertical-alignment: center;
-            }
-            ComboBox {
-                model: root.action-options;
-
-            enabled: root.action-uid != "";
-            current-index <=> root.action-rf2-d2;
-
-            selected(value) => {
-                root.set-action(root.action-uid, "RF2 D2", value);
-            }
-            }
-        }
-        HorizontalLayout {
-            spacing: 12px;
-            Text {
-                text: "RF2 D3";
-                width: 90px;
-                vertical-alignment: center;
-            }
-            ComboBox {
-                model: root.action-options;
-
-            enabled: root.action-uid != "";
-            current-index <=> root.action-rf2-d3;
-
-            selected(value) => {
-                root.set-action(root.action-uid, "RF2 D3", value);
-            }
-            }
-        }
-    }
-}
-Text {
-                    text: "IR remote control";
-                    font-size: 18px;
-                    font-weight: 600;
-                }
-
-                Text {
-                    text: "Last confirmed code";
-                    font-weight: 600;
-                }
 
                 HorizontalLayout {
                     spacing: 12px;
 
-                    home-confirmed-code := LineEdit {
+                    compact-home-code := LineEdit {
                         text: root.ir-last-code;
                         read-only: true;
-                        placeholder-text: "Waiting for IR signal...";
+                        placeholder-text: "Waiting for IR code...";
+                        width: 180px;
                     }
 
                     Button {
                         text: "Copy";
-                        enabled: root.ir-last-code != "";
-
+                        enabled: root.ir-confirmations == 3 && root.ir-last-code != "";
+                        width: 70px;
                         clicked => {
-                            home-confirmed-code.select-all();
-                            home-confirmed-code.copy();
+                            compact-home-code.select-all();
+                            compact-home-code.copy();
                         }
                     }
 
-                    Button {
-                        text: "Use code";
-                        enabled: root.ir-last-code != "";
-
-                        clicked => {
-                            root.ir-edit-code = root.ir-last-code;
-                            root.ir-edit-note = "";
-                        }
-                    }
-                }
-
-                Text {
-                    text: "Verification: " + root.ir-progress;
-                }
-
-                Text { text: "Add IR assignment"; }
-
-                HorizontalLayout {
-                    spacing: 12px;
-
-                    LineEdit {
-                        text <=> root.ir-edit-code;
-                        placeholder-text: "IR code";
+                    Text {
+                        text: root.ir-progress;
+                        width: 64px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
 
                     LineEdit {
                         text <=> root.ir-edit-note;
+                        accepted(value) => { if root.ir-confirmations == 3 && root.action-uid != "" && home-ir-action.current-target != "" && home-ir-action.current-action != "" && home-ir-action.current-action != "Disabled" { root.set-home-action(root.action-uid, "IR1 HASH " + root.ir-last-code, value, home-ir-action.current-target, home-ir-action.current-action); } }
                         placeholder-text: "Button name / Note";
+                        min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
                     }
 
-                    home-ir-action := ComboBox {
-                        model: root.action-options;
-                        current-index: 0;
+                    home-ir-action := HomePicker {
+                        commit(target, action) => { if root.ir-confirmations == 3 && root.action-uid != "" && root.ir-last-code != "" { root.set-home-action(root.action-uid, "IR1 HASH " + root.ir-last-code, root.ir-edit-note, target, action); } }
+                        targets: root.home-targets;
+                        action-groups: root.home-target-groups;
+                        selectable: root.action-uid != "" && root.ir-confirmations == 3;
+                        min-width: 0px; preferred-width: 0px; horizontal-stretch: 3;
                     }
 
                     Button {
-                        text: "Save";
+                        text: "Test";
+                        width: 70px;
                         enabled: root.action-uid != ""
-                            && root.ir-edit-code != "";
+                            && root.ir-confirmations == 3
+                            && root.ir-last-code != ""
+                            && home-ir-action.current-target != ""
+                            && home-ir-action.current-action != ""
+                            && home-ir-action.current-action != "Disabled";
 
                         clicked => {
-                            root.set-ir-action(
+                            root.test-home-action(
                                 root.action-uid,
-                                root.ir-edit-code,
-                                home-ir-action.current-value,
-                                root.ir-edit-note, false
+                                "IR1 HASH " + root.ir-last-code,
+                                root.ir-edit-note,
+                                home-ir-action.current-target,
+                                home-ir-action.current-action
                             );
                         }
                     }
 
-                    Button {
-                        text: "Remove";
-                        enabled: root.action-uid != ""
-                            && root.ir-edit-code != "";
-
-                        clicked => {
-                            root.set-ir-action(
-                                root.action-uid,
-                                root.ir-edit-code,
-                                "Disabled",
-                                "", false
-                            );
-                        }
-                    }
                 }
 
-                Text { text: root.action-status; }
+                Text { text: root.action-status; horizontal-alignment: center; visible: root.action-status != ""; }
 
-                Text {
-                    text: "Home IR assignments";
-                    font-weight: 600;
-                }
 
                 HorizontalLayout {
                     spacing: 12px;
 
                     Text {
-                        text: "IR code";
+                        text: "IR code"; horizontal-alignment: center;
                         width: 180px;
                     }
 
                     Text {
-                        text: "Button name / Note";
+                        text: "Button name / Note"; min-width: 0px; preferred-width: 0px;  horizontal-alignment: center;
                         horizontal-stretch: 1;
                     }
 
-                    Text {
-                        text: "Action";
-                        horizontal-stretch: 2;
-                    }
+                    Text { text: "Device"; min-width: 0px; preferred-width: 0px;  horizontal-alignment: center; horizontal-stretch: 2; }
+                    Text { text: "Action"; min-width: 0px; preferred-width: 0px;  horizontal-alignment: center; horizontal-stretch: 1; }
 
-                    Rectangle { width: 160px; }
+                    Rectangle { width: 162px; }
                 }
 
                 ListView {
                     vertical-stretch: 1;
 
-                    for item in root.home-ir-assignments: HorizontalLayout {
+                    for item in root.home-ir-bindings: HorizontalLayout {
                         height: 44px;
                         spacing: 12px;
 
@@ -876,28 +739,30 @@ Text {
                         }
 
                         home-row-note := LineEdit {
+                            accepted(value) => { if home-row-action.current-target != "" && home-row-action.current-action != "" { root.set-home-action(root.action-uid, item.input, value, home-row-action.current-target, home-row-action.current-action); } }
                             text: item.note;
                             placeholder-text: "Button name";
-                            horizontal-stretch: 1;
+                            min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
                         }
 
-                        home-row-action := ComboBox {
-                            model: root.action-options;
-                            current-index: item.action-index;
-                            horizontal-stretch: 2;
+                        home-row-action := HomePicker {
+                            commit(target, action) => { root.set-home-action(root.action-uid, item.input, home-row-note.text, target, action); }
+                            targets: root.home-targets;
+                            action-groups: root.home-target-groups;
+                            saved-target: item.target-index;
+                            saved-action: item.action-index;
+                            selectable: root.action-uid != "";
+                            min-width: 0px; preferred-width: 0px; horizontal-stretch: 3;
                         }
 
                         Button {
-                            text: "Save";
+                            text: "Test";
                             width: 70px;
 
+                            enabled: root.action-uid != "" && home-row-action.current-target != "" && home-row-action.current-action != "";
                             clicked => {
-                                root.set-ir-action(
-                                    root.action-uid,
-                                    item.code,
-                                    home-row-action.current-value,
-                                    home-row-note.text, false
-                                );
+                                root.test-home-action(root.action-uid, item.input, home-row-note.text,
+                                    home-row-action.current-target, home-row-action.current-action);
                             }
                         }
 
@@ -922,6 +787,91 @@ Text {
 
         Rectangle {
             visible: root.active-page == 4;
+            width: parent.width; height: parent.height;
+            VerticalLayout {
+                width: parent.width; height: parent.height; padding: 24px; spacing: 8px;
+                Text { text: "Local RF scripts"; font-size: 24px; font-weight: 600; }
+                HorizontalLayout { spacing: 32px;
+                    VerticalLayout {
+                        min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; spacing: 8px;
+                        Text { text: "RF receiver 1"; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
+                        for item in root.script-rf1: HorizontalLayout {
+                            height: 36px; spacing: 8px;
+                            Text { text: item.code; width: 90px; vertical-alignment: center; }
+                            script-rf1-command := LineEdit {
+                                text: item.command; placeholder-text: "Shell command"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+                                enabled: root.action-uid != "";
+                                accepted(value) => { root.set-script(root.action-uid, item.input, "", value, false); }
+                            }
+                            Button { text: "Test"; width: 70px; enabled: root.action-uid != "" && script-rf1-command.text != "";
+                                clicked => { root.set-script(root.action-uid, item.input, "", script-rf1-command.text, true); }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; spacing: 8px;
+                        Text { text: "RF receiver 2"; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
+                        for item in root.script-rf2: HorizontalLayout {
+                            height: 36px; spacing: 8px;
+                            Text { text: item.code; width: 90px; vertical-alignment: center; }
+                            script-rf2-command := LineEdit {
+                                text: item.command; placeholder-text: "Shell command"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+                                enabled: root.action-uid != "";
+                                accepted(value) => { root.set-script(root.action-uid, item.input, "", value, false); }
+                            }
+                            Button { text: "Test"; width: 70px; enabled: root.action-uid != "" && script-rf2-command.text != "";
+                                clicked => { root.set-script(root.action-uid, item.input, "", script-rf2-command.text, true); }
+                            }
+                        }
+                    }
+                }
+                Text { text: "Local IR scripts"; font-size: 24px; font-weight: 600; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    script-code := LineEdit { text: root.ir-last-code; read-only: true; placeholder-text: "Waiting for IR code..."; width: 180px; }
+                    Button { text: "Copy"; width: 70px; enabled: root.ir-confirmations == 3; clicked => { script-code.select-all(); script-code.copy(); } }
+                    Text { text: root.ir-progress; width: 64px; horizontal-alignment: center; vertical-alignment: center; }
+                    LineEdit { text <=> root.script-edit-note; placeholder-text: "Button name / Note"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; }
+                    LineEdit { text <=> root.script-edit-command; placeholder-text: "Shell command"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 3;
+                        enabled: root.action-uid != "" && root.ir-confirmations == 3;
+                        accepted(value) => { root.set-script(root.action-uid, "IR1 HASH " + root.ir-last-code, root.script-edit-note, value, false); }
+                    }
+                    Button { text: "Test"; width: 70px; enabled: root.action-uid != "" && root.ir-confirmations == 3 && root.script-edit-command != "";
+                        clicked => { root.set-script(root.action-uid, "IR1 HASH " + root.ir-last-code, root.script-edit-note, root.script-edit-command, true); }
+                    }
+                }
+                Text { text: root.action-status; visible: root.action-status != ""; horizontal-alignment: center; color: #ff5f56; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text { text: "IR code"; width: 180px; horizontal-alignment: center; }
+                    Text { text: "Button name / Note"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; horizontal-alignment: center; }
+                    Text { text: "Shell command"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 3; horizontal-alignment: center; }
+                    Rectangle { width: 162px; }
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for item in root.script-ir: HorizontalLayout {
+                        height: 44px; spacing: 12px;
+                        LineEdit { text: item.code; width: 180px; read-only: true; }
+                        script-note := LineEdit { text: item.note; placeholder-text: "Button name"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+                            accepted(value) => { root.set-script(root.action-uid, item.input, value, script-command.text, false); }
+                        }
+                        script-command := LineEdit { text: item.command; placeholder-text: "Shell command"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 3;
+                            accepted(value) => { root.set-script(root.action-uid, item.input, script-note.text, value, false); }
+                        }
+                        Button { text: "Test"; width: 70px; enabled: root.action-uid != "" && script-command.text != "";
+                            clicked => { root.set-script(root.action-uid, item.input, script-note.text, script-command.text, true); }
+                        }
+                        Button { text: "Remove"; width: 80px; enabled: root.action-uid != "";
+                            clicked => { root.set-script(root.action-uid, item.input, "", "", false); }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            visible: root.active-page == 5;
             width: parent.width;
             height: parent.height;
 
@@ -932,15 +882,31 @@ Text {
                 spacing: 16px;
 
                 Text {
+                    horizontal-alignment: center;
                     text: "Network";
                     font-size: 24px;
                     font-weight: 600;
                 }
 
-                Text {
-                    text: "Home Assistant";
-                    font-size: 24px;
-                    font-weight: 600;
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: "Home Assistant";
+                        width: 240px;
+                        font-size: 24px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.ha-status;
+                        font-size: 20px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        color: root.ha-status == "Connected" ? #33d17a : #ff5f56;
+                    }
+                    Rectangle { width: 240px; }
                 }
 
                 HorizontalLayout {
@@ -972,18 +938,24 @@ Text {
                     }
                 }
 
-                HorizontalLayout {
-                    spacing: 12px;
-                    Text { text: root.ha-status; vertical-alignment: center; font-weight: 600; }
-                    Text { text: root.ha-message; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+
+                Text {
+                    text: root.ha-message;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    visible: root.ha-message != "";
                 }
 
 
-
-                Text { text: "Network-based remote control"; }
-                Text { text: "Status: Not configured"; }
-                Text { text: "Planned transports: HTTP, MQTT, TCP, UDP and SSH."; }
+                Text { horizontal-alignment: center;
+                    text: "Network-based remote control"; }
+                Text { horizontal-alignment: center;
+                    color: #9a9a9a;
+                    text: "Status: Not configured"; }
+                Text { horizontal-alignment: center;
+                    text: "Planned transports: HTTP, MQTT, TCP, UDP and SSH."; }
                 Text {
+                    horizontal-alignment: center;
                     text: "Remote control buttons will be assignable to network commands.";
                     wrap: word-wrap;
                 }
@@ -993,7 +965,7 @@ Text {
         }
 
         Rectangle {
-            visible: root.active-page == 5;
+            visible: root.active-page == 6;
             width: parent.width;
             height: parent.height;
             VerticalLayout {
@@ -1002,20 +974,24 @@ Text {
                 padding: 24px;
                 spacing: 16px;
                 Text {
+                    horizontal-alignment: center;
                     text: "Neuro - AI integration";
                     font-size: 24px;
                     font-weight: 600;
                 }
                 Text { text: "Status: Not configured"; }
-                Text { text: "Network-based AI integration"; }
-                Text { text: "Authenticated connections and authorized console commands."; }
-                Text { text: "AI integration is not implemented yet."; }
+                Text { horizontal-alignment: center;
+                    text: "Network-based AI integration"; }
+                Text { horizontal-alignment: center;
+                    text: "Authenticated connections and authorized console commands."; }
+                Text { horizontal-alignment: center;
+                    text: "AI integration is not implemented yet."; }
                 Rectangle { vertical-stretch: 1; }
             }
         }
 
         Rectangle {
-            visible: root.active-page == 6;
+            visible: root.active-page == 7;
             width: parent.width;
             height: parent.height;
 
@@ -1053,16 +1029,16 @@ Text {
                     }
 
                     Button {
-                        text: "GitHub";
+                        text: "Email";
                         clicked => {
-                            Platform.open-url("https://github.com/anothermist/Misty_Bridge");
+                            Platform.open-url(root.contact-url());
                         }
                     }
 
                     Button {
-                        text: "Forgejo";
+                        text: "GitHub";
                         clicked => {
-                            Platform.open-url("https://git.mistyhome.net/administrator/Misty_Bridge");
+                            Platform.open-url("https://github.com/anothermist/Misty_Bridge");
                         }
                     }
 

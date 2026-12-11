@@ -1,12 +1,15 @@
 use crate::{
     SettingsWindow,
-    actions::{self, Action, Bindings},
+    actions::{self, Action, Bindings, DirectBinding, HomeRequest},
+    ha_catalog::{Catalog, Target, GROUP_ACTIONS, GROUP_LABELS},
+    home_assistant::Manager,
 };
 use futures_util::StreamExt;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::{
     collections::{BTreeMap, VecDeque},
     time::{Duration, Instant},
+    sync::Arc,
 };
 use tokio::{
     io::{self, AsyncWriteExt},
@@ -31,14 +34,17 @@ enum Mode {
 }
 
 enum Command {
+    ClearLog,
     Auto,
     Manual(String),
     Disconnect,
     Refresh,
     Select(String),
     Send(String, String),
-    SetAction(String, String, String),
-    SetIrAction(String, String, String, String, bool),
+    SetHomeAction(String, String, String, String, String, bool),
+    SetIrAction(String, String, String, String, bool, bool),
+    SetScript(String, String, String, String, bool),
+    ScriptFinished(String, String),
 }
 
 enum Event {
@@ -80,9 +86,11 @@ fn append(log: &mut VecDeque<String>, line: String) {
 
 fn dispatch(
     action: Action,
+    direct: Option<DirectBinding>,
+    rf2: bool,
     uid: &str,
     session: Option<&Session>,
-    action_tx: &mpsc::Sender<Action>,
+    action_tx: &mpsc::Sender<HomeRequest>,
     modes: &mut crate::pc::Modes,
     general: &crate::general::General,
     log: &mut VecDeque<String>,
@@ -102,8 +110,16 @@ fn dispatch(
             _ => Err("HID controller not available".into()),
         },
 
+        Action::Direct => match direct {
+            Some(binding) => {
+                let description = format!("{} / {}", binding.entity, binding.service);
+                action_tx.try_send(HomeRequest::Direct(binding))
+                    .map(|_| description).map_err(|e| e.to_string())
+            }
+            None => Err("Missing direct device assignment".into()),
+        },
         _ => action_tx
-            .try_send(action)
+            .try_send(HomeRequest::Group(action, rf2))
             .map(|_| format!("{action:?}"))
             .map_err(|e| e.to_string()),
     };
@@ -117,6 +133,24 @@ fn dispatch(
         }
         Err(e) => append(log, format!("[{uid}] ACTION ERROR > {e}")),
     }
+}
+
+fn run_script(entry: &crate::scripts::Entry, uid: &str, log: &mut VecDeque<String>, reports: &mpsc::UnboundedSender<Command>) -> Result<(), String> {
+    let sender = reports.clone();
+    let key = uid.to_owned();
+    let result = crate::scripts::execute(entry, move |message| { let _ = sender.send(Command::ScriptFinished(key, message)); });
+    let message = match &result {
+        Ok(()) => "ACTION > Script started".to_owned(),
+        Err(e) => format!("ACTION ERROR > {e}"),
+    };
+    append(log, format!("[{uid}] {message}"));
+    result
+}
+
+fn script_model(rows: Vec<crate::scripts::Row>) -> ModelRc<crate::ScriptBindingRow> {
+    ModelRc::new(VecModel::from(rows.into_iter().map(|row| crate::ScriptBindingRow {
+        input: row.input.into(), code: row.code.into(), note: row.note.into(), command: row.command.into(),
+    }).collect::<Vec<_>>()))
 }
 
 fn discover() -> Result<(Vec<String>, BTreeMap<String, String>), String> {
@@ -206,12 +240,68 @@ async fn run_port(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HomeRow {
+    input: String,
+    code: String,
+    note: String,
+    target_index: i32,
+    action_index: i32,
+}
+
+fn home_row(bindings: &Bindings, uid: &str, input: &str, code: &str, note: &str, catalog: &Catalog) -> HomeRow {
+    let action = bindings.get(uid, input);
+    let (target_index, action_index) = if action == Action::Direct {
+        bindings.direct(uid, input).and_then(|binding| {
+            let key = if catalog.server == binding.server && catalog.targets.iter().any(|t| t.entity == binding.entity) {
+                binding.entity.clone()
+            } else {
+                unavailable_key(&binding)
+            };
+            let index = catalog.targets.iter().position(|t| t.entity == key)?;
+            let service = catalog.targets[index].actions.iter().position(|a| a.service == binding.service);
+            Some((index as i32 + GROUP_LABELS.len() as i32, service.map(|i| i as i32).unwrap_or(-1)))
+        }).unwrap_or((-1, -1))
+    } else {
+        (i32::from(bindings.group_rf2(uid, input)), action.index())
+    };
+    HomeRow { input: input.into(), code: code.into(), note: note.into(), target_index, action_index }
+}
+
+fn unavailable_key(binding: &DirectBinding) -> String {
+    // Synthetic UI-only key; it cannot be a valid HA entity ID.
+    format!("{}\n{}", binding.server, binding.entity)
+}
+
+fn retain_unavailable(catalog: &mut Catalog, binding: DirectBinding) {
+    if catalog.server == binding.server && catalog.targets.iter().any(|t| t.entity == binding.entity) {
+        return;
+    }
+    let key = unavailable_key(&binding);
+    if !catalog.targets.iter().any(|t| t.entity == key) {
+        catalog.targets.push(Target {
+            entity: key,
+            label: format!("Unavailable: {} ({})", binding.entity, binding.server),
+            actions: Vec::new(),
+        });
+    }
+}
+
+fn home_model(rows: Vec<HomeRow>) -> ModelRc<crate::HomeBindingRow> {
+    ModelRc::new(VecModel::from(rows.into_iter().map(|row| crate::HomeBindingRow {
+        input: row.input.into(), code: row.code.into(), note: row.note.into(),
+        target_index: row.target_index, action_index: row.action_index,
+    }).collect::<Vec<_>>()))
+}
+
 pub fn setup(
     window: &SettingsWindow,
     runtime: Handle,
-    action_tx: mpsc::Sender<Action>,
+    action_tx: mpsc::Sender<HomeRequest>,
     mut bindings: Bindings,
     general: crate::general::General,
+    ha: Arc<Manager>,
+    mut scripts: crate::scripts::Scripts,
 ) {
     let groups: Vec<(String, Vec<String>)> = crate::pc::GROUPS
         .iter()
@@ -241,6 +331,39 @@ pub fn setup(
     }
 
     let (tx, mut commands) = mpsc::unbounded_channel::<Command>();
+
+    // Both lighting groups have explicit target indices, before HA entities.
+    window.set_home_targets(model(GROUP_LABELS.iter().map(|s| (*s).to_owned()).collect()));
+    window.set_home_target_groups(ModelRc::new(VecModel::from(
+        GROUP_LABELS.iter().map(|_| crate::ActionGroup {
+            labels: model(GROUP_ACTIONS.iter().map(|s| (*s).to_owned()).collect()),
+        }).collect::<Vec<_>>(),
+    )));
+    let sender = tx.clone();
+    window.on_set_home_action(move |uid, input, note, target, action| {
+        let _ = sender.send(Command::SetHomeAction(
+            uid.to_string(), input.to_string(), note.to_string(), target.to_string(), action.to_string(), false,
+        ));
+    });
+
+    let sender = tx.clone();
+    window.on_test_home_action(move |uid, input, note, target, action| {
+        let _ = sender.send(Command::SetHomeAction(uid.to_string(), input.to_string(), note.to_string(), target.to_string(), action.to_string(), true));
+    });
+    let sender = tx.clone();
+    window.on_test_ir_action(move |uid, code, action, note, computer| {
+        let _ = sender.send(Command::SetIrAction(uid.to_string(), code.to_string(), action.to_string(), note.to_string(), computer, true));
+    });
+    let sender = tx.clone();
+    window.on_set_script(move |uid, input, note, command, test| {
+        let _ = sender.send(Command::SetScript(uid.to_string(), input.to_string(), note.to_string(), command.to_string(), test));
+    });
+
+    let sender = tx.clone();
+    window.on_clear_log(move || {
+        let _ = sender.send(Command::ClearLog);
+    });
+
 
     let initial_connect = general.connect_enabled();
     window.set_connect_enabled(initial_connect);
@@ -294,15 +417,6 @@ pub fn setup(
     });
 
     let sender = tx.clone();
-    window.on_set_action(move |uid, input, action| {
-        let _ = sender.send(Command::SetAction(
-            uid.to_string(),
-            input.to_string(),
-            action.to_string(),
-        ));
-    });
-
-    let sender = tx.clone();
     window.on_set_ir_action(move |uid, code, action, note, computer| {
         let _ = sender.send(Command::SetIrAction(
             uid.to_string(),
@@ -310,9 +424,11 @@ pub fn setup(
             action.to_string(),
             note.to_string(),
             computer,
+            false,
         ));
     });
 
+    let script_reports = tx.clone();
     window.on_send_command(move |uid, command| {
         let _ = tx.send(Command::Send(uid.to_string(), command.to_string()));
     });
@@ -328,12 +444,14 @@ pub fn setup(
         let mut key_modes = crate::pc::Modes::load(
             port_file.with_file_name("key-modes.json")
         );
+        let mut previous_scripts = None::<(String, Vec<crate::scripts::Row>, Vec<crate::scripts::Row>)>;
+        let mut previous_home = None::<(String, Catalog, Vec<HomeRow>, Vec<HomeRow>)>;
         let mut previous_ir_rows =
             None::<(String, Vec<(String, String, Action)>)>;
-        let mut last_ir = BTreeMap::<String, String>::new();
+
         let mut ir_seen = BTreeMap::<String, (String, Instant)>::new();
         let mut ir_verify = BTreeMap::<String, (String, u8)>::new();
-        let mut action_status = "Changes are saved automatically".to_owned();
+        let mut action_status = "".to_owned();
         let mut sessions = BTreeMap::<String, Session>::new();
         let mut errors = BTreeMap::<String, String>::new();
         let mut log = VecDeque::new();
@@ -425,6 +543,11 @@ pub fn setup(
                     let Some(command) = command else { break; };
 
                     let new_mode = match command {
+                        Command::ClearLog => {
+                            log.clear();
+                            None
+                        }
+
                         Command::Auto => Some(Mode::Auto),
 
                         Command::Manual(path) => {
@@ -450,46 +573,79 @@ pub fn setup(
                             None
                         }
 
-                        Command::SetIrAction(uid, code, label, note, computer) => {
-                            action_status = match (
-                                actions::ir_key(&code),
-                                Action::from_label(&label),
-                            ) {
-                                (Some(input), Some(action)) => {
-                                    let existing = bindings.get(&uid, &input);
-                                    let other_tab = existing != Action::Disabled
-                                        && matches!(existing, Action::Pc(_)) != computer;
-                                    let wrong_type = action != Action::Disabled
-                                        && matches!(action, Action::Pc(_)) != computer;
-
-                                    if other_tab {
-                                        "Code belongs to the other tab; remove it there first".into()
-                                    } else if wrong_type {
-                                        "Invalid action for this tab".into()
-                                    } else {
-                                        match bindings.set_ir(&uid, &input, action, &note) {
-                                            Ok(()) => "IR assignments saved".into(),
-                                            Err(e) => format!("Save failed: {e}"),
-                                        }
-                                    }
+                        Command::SetIrAction(uid, code, label, note, computer, test) => {
+                            let result = (|| -> Result<(), String> {
+                                if !sessions.get(&uid).is_some_and(|s| s.connected) { return Err("Controller not connected".into()); }
+                                let input = actions::ir_key(&code).ok_or("Invalid IR code")?;
+                                let action = Action::from_label(&label).ok_or("Invalid action")?;
+                                if action != Action::Disabled && matches!(action, Action::Pc(_)) != computer { return Err("Invalid action for this tab".into()); }
+                                let existing = if computer { bindings.get_pc(&uid, &input) } else { bindings.get(&uid, &input) };
+                                if action != Action::Disabled && existing == Action::Disabled && !ir_verify.get(&uid).is_some_and(|(code, count)| *count == 3 && actions::ir_key(code).as_deref() == Some(input.as_str())) {
+                                    return Err("Confirm this IR code three times".into());
                                 }
-                                _ => "Invalid IR code or action".into(),
-                            };
-
+                                if computer { bindings.set_pc_ir(&uid, &input, action, &note) } else { bindings.set_ir(&uid, &input, action, &note) }.map_err(|e| e.to_string())?;
+                                if test && action != Action::Disabled { dispatch(action, None, false, &uid, sessions.get(&uid), &action_tx, &mut key_modes, &general, &mut log); }
+                                Ok(())
+                            })();
+                            action_status = result.err().unwrap_or_default();
                             None
                         }
 
-                        Command::SetAction(uid, input, label) => {
-                            action_status = match Action::from_label(&label) {
-                                Some(action) => match bindings.set(
-                                    &uid, &input, action
-                                ) {
-                                    Ok(()) => "Assignments saved".into(),
-                                    Err(e) => format!("Save failed: {e}"),
-                                },
-                                None => "Invalid action".into(),
-                            };
+                        Command::SetHomeAction(uid, input, note, target, label, test) => {
+                            let result = (|| -> Result<(), String> {
+                                if !actions::valid_uid(&uid) || !sessions.get(&uid).is_some_and(|s| s.connected) {
+                                    return Err("Controller not connected".into());
+                                }
+                                let is_ir = input.strip_prefix("IR1 HASH ").and_then(actions::ir_key).as_deref() == Some(input.as_str());
+                                if !is_ir && !actions::INPUTS.contains(&input.as_str()) {
+                                    return Err("Invalid input".into());
+                                }
+                                let existing = bindings.get(&uid, &input);
+                                if is_ir && existing == Action::Disabled {
+                                    let confirmed = ir_verify.get(&uid).is_some_and(|(code, count)| {
+                                        *count == 3 && actions::ir_key(code).as_deref() == Some(input.as_str())
+                                    });
+                                    if !confirmed { return Err("Confirm this IR code three times".into()); }
+                                }
+                                if let Some(group) = GROUP_LABELS.iter().position(|label| *label == target.as_str()) {
+                                    let action = Action::from_label(&label)
+                                        .filter(|a| !matches!(a, Action::Pc(_) | Action::Direct))
+                                        .ok_or_else(|| "Invalid group action".to_owned())?;
+                                    bindings.set_group(&uid, &input, action, &note, group == 1)
+                                        .map_err(|e| e.to_string())
+                                } else {
+                                    let binding = ha.resolve_direct(&target, &label)?;
+                                    bindings.set_direct(&uid, &input, binding, &note).map_err(|e| e.to_string())
+                                }
+                            })();
+                            if test && result.is_ok() {
+                                let action = bindings.get(&uid, &input);
+                                if action != Action::Disabled { dispatch(action, bindings.direct(&uid, &input), bindings.group_rf2(&uid, &input), &uid, sessions.get(&uid), &action_tx, &mut key_modes, &general, &mut log); }
+                            }
+                            action_status = result.err().unwrap_or_default();
+                            None
+                        }
 
+                        Command::ScriptFinished(uid, message) => {
+                            append(&mut log, format!("[{uid}] {message}"));
+                            None
+                        }
+
+                        Command::SetScript(uid, input, note, command, test) => {
+                            let result = (|| -> Result<(), String> {
+                                if !sessions.get(&uid).is_some_and(|s| s.connected) { return Err("Controller not connected".into()); }
+                                if input.starts_with("IR1 HASH ") && !command.trim().is_empty() && scripts.get(&uid, &input).is_none()
+                                    && !ir_verify.get(&uid).is_some_and(|(code, count)| *count == 3 && actions::ir_key(code).as_deref() == Some(input.as_str())) {
+                                    return Err("Confirm this IR code three times".into());
+                                }
+                                scripts.set(&uid, &input, &note, &command)?;
+                                if test {
+                                    let entry = scripts.get(&uid, &input).ok_or("No command assigned")?;
+                                    run_script(entry, &uid, &mut log, &script_reports)?;
+                                }
+                                Ok(())
+                            })();
+                            action_status = result.err().unwrap_or_default();
                             None
                         }
 
@@ -588,51 +744,34 @@ pub fn setup(
 
                                                 entry.1 = (entry.1 + 1).min(3);
 
-                                                if entry.1 == 3 {
-                                                    last_ir.insert(
-                                                        key.clone(), code.clone()
-                                                    );
-                                                }
                                             }
 
-                                            let action = bindings.get(&key, &input);
-
-                                            if action != Action::Disabled {
+                                            let home = bindings.get(&key, &input);
+                                            let pc = bindings.get_pc(&key, &input);
+                                            let script = scripts.get(&key, &input);
+                                            if home != Action::Disabled || pc != Action::Disabled || script.is_some() {
                                                 if let Some(session) = sessions.get(&key) {
-                                                    let _ = session.sender.try_send(
-                                                        format!("IR KNOWN {code}")
-                                                    );
+                                                    let _ = session.sender.try_send(format!("IR KNOWN {code}"));
                                                 }
-
                                                 if !repeated {
-                                                    dispatch(
-        action,
-        &key,
-        sessions.get(&key),
-        &action_tx,
-        &mut key_modes,
-        &general,
-        &mut log,
-    );
+                                                    for action in [home, pc] {
+                                                        if action != Action::Disabled {
+                                                            dispatch(action, bindings.direct(&key, &input), bindings.group_rf2(&key, &input), &key, sessions.get(&key), &action_tx, &mut key_modes, &general, &mut log);
+                                                        }
+                                                    }
+                                                    if let Some(entry) = script { let _ = run_script(entry, &key, &mut log, &script_reports); }
                                                 }
                                             }
                                         }
                                     }
 
                                     if actions::INPUTS.contains(&input) {
-                                        let action = bindings.get(&key, input);
-
-                                        if action != Action::Disabled {
-                                            dispatch(
-        action,
-        &key,
-        sessions.get(&key),
-        &action_tx,
-        &mut key_modes,
-        &general,
-        &mut log,
-    );
+                                        for action in [bindings.get(&key, input), bindings.get_pc(&key, input)] {
+                                            if action != Action::Disabled {
+                                                dispatch(action, bindings.direct(&key, input), bindings.group_rf2(&key, input), &key, sessions.get(&key), &action_tx, &mut key_modes, &general, &mut log);
+                                            }
                                         }
+                                        if let Some(entry) = scripts.get(&key, input) { let _ = run_script(entry, &key, &mut log, &script_reports); }
                                     }
                                 }
                             }
@@ -640,6 +779,8 @@ pub fn setup(
 
                         Event::Closed(reason) => {
                             sessions.remove(&key);
+                            ir_seen.remove(&key);
+                            ir_verify.remove(&key);
 
                             if errors.get(&key) != Some(&reason) {
                                 append(
@@ -665,7 +806,7 @@ pub fn setup(
                     .iter()
                     .position(|key| key == uid)
                     .map(|i| i as i32)
-                    .unwrap_or(-1),
+                    .unwrap_or(if devices.is_empty() { -1 } else { 0 }),
                 None if !devices.is_empty() => 0,
                 None => -1,
             };
@@ -684,11 +825,23 @@ pub fn setup(
                 status
             };
 
-            let text = log
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join("\n");
+            let log_uids = log.iter().filter_map(|line| {
+                let (uid, _) = line.strip_prefix('[')?.split_once("] ")?;
+                actions::valid_uid(uid).then_some(uid)
+            }).collect::<std::collections::BTreeSet<_>>();
+            let show_uid = devices.len() > 1 || log_uids.len() > 1;
+            let text = log.iter().map(|line| {
+                if !show_uid {
+                    if let Some((uid, message)) = line.strip_prefix('[')
+                        .and_then(|line| line.split_once("] "))
+                    {
+                        if actions::valid_uid(uid) {
+                            return message;
+                        }
+                    }
+                }
+                line.as_str()
+            }).collect::<Vec<_>>().join("\n");
 
             let ports_changed = ports != previous_ports;
             let devices_changed = devices != previous_devices;
@@ -705,14 +858,37 @@ pub fn setup(
                 .cloned()
                 .unwrap_or_default();
 
-            let ir_code = last_ir.get(&uid)
-                .cloned().unwrap_or_default();
+            let (ir_code, ir_count) = ir_verify.get(&uid)
+                .map(|(code, count)| (code.clone(), *count as i32))
+                .unwrap_or_default();
+            let ir_progress = format!("{ir_count}/3");
 
-            let ir_progress = ir_verify.get(&uid)
-                .map(|(code, count)| format!("{code} | {count}/3"))
-                .unwrap_or_else(|| "0/3".into());
-
+            let (script_rf, script_ir) = scripts.rows(&uid);
+            let script_snapshot = (uid.clone(), script_rf.clone(), script_ir.clone());
+            let scripts_changed = previous_scripts.as_ref() != Some(&script_snapshot);
+            if scripts_changed { previous_scripts = Some(script_snapshot); }
             let ir_rows = bindings.ir_rows(&uid);
+            let mut catalog = ha.catalog();
+            // Preserve the saved entity's identity while disconnected or absent.
+            // Synthetic entries are never used by Manager to resolve or execute actions.
+            for input in actions::INPUTS {
+                if let Some(binding) = bindings.direct(&uid, input) {
+                    retain_unavailable(&mut catalog, binding);
+                }
+            }
+            for (code, _, _) in &ir_rows {
+                if let Some(binding) = bindings.direct(&uid, &format!("IR1 HASH {code}")) {
+                    retain_unavailable(&mut catalog, binding);
+                }
+            }
+            let rf_rows = actions::INPUTS.iter().map(|input| home_row(&bindings, &uid, input, input, "", &catalog)).collect::<Vec<_>>();
+            let home_ir = ir_rows.iter().filter(|(_, _, action)| !matches!(action, Action::Pc(_)))
+                .map(|(code, note, _)| home_row(&bindings, &uid, &format!("IR1 HASH {code}"), code, note, &catalog))
+                .collect::<Vec<_>>();
+            let home_snapshot = (uid.clone(), catalog.clone(), rf_rows.clone(), home_ir.clone());
+            let home_changed = previous_home.as_ref() != Some(&home_snapshot);
+            let catalog_changed = previous_home.as_ref().is_none_or(|(_, old, _, _)| old != &catalog);
+            if home_changed { previous_home = Some(home_snapshot); }
 
             let ir_changed = previous_ir_rows.as_ref()
                 != Some(&(uid.clone(), ir_rows.clone()));
@@ -726,7 +902,6 @@ pub fn setup(
                 "Numbers"
             };
 
-            let values = bindings.indices(&uid);
             let assignment_status = action_status.clone();
 
             if weak
@@ -743,13 +918,20 @@ pub fn setup(
                         window.set_active_device_index(index);
                     }
 
+                    if window.get_ir_last_code().as_str() != ir_code.as_str()
+                        || window.get_action_uid().as_str() != uid.as_str() {
+                        window.set_ir_edit_code(ir_code.clone().into());
+                        window.set_computer_edit_code(ir_code.clone().into());
+                        window.set_ir_edit_note("".into());
+                        window.set_computer_edit_note("".into());
+                        window.set_script_edit_note("".into());
+                        window.set_script_edit_command("".into());
+                    }
                     window.set_ir_last_code(ir_code.into());
                     window.set_ir_progress(ir_progress.into());
+                    window.set_ir_confirmations(ir_count);
                     if ir_changed {
-                        let (computer_rows, home_rows): (Vec<_>, Vec<_>) =
-                            ir_rows.into_iter().partition(|(_, _, action)| {
-                                matches!(action, Action::Pc(_))
-                            });
+                        let computer_rows = ir_rows.into_iter().filter(|(_, _, action)| matches!(action, Action::Pc(_))).collect::<Vec<_>>();
 
                         let make_model = |rows: Vec<(String, String, Action)>| {
                             ModelRc::new(VecModel::from(rows.into_iter()
@@ -761,20 +943,32 @@ pub fn setup(
                                 .collect::<Vec<_>>()))
                         };
 
-                        window.set_home_ir_assignments(make_model(home_rows));
                         window.set_computer_ir_assignments(make_model(computer_rows));
                     }
 
+                    if catalog_changed {
+                        let labels = GROUP_LABELS.iter().map(|s| (*s).to_owned()).chain(catalog.targets.iter().map(|t| t.label.clone())).collect();
+                        let groups = GROUP_LABELS.iter().map(|_| crate::ActionGroup {
+                            labels: model(GROUP_ACTIONS.iter().map(|s| (*s).to_owned()).collect()),
+                        }).chain(catalog.targets.iter().map(|t| crate::ActionGroup {
+                            labels: model(t.actions.iter().map(|a| a.label.clone()).collect()),
+                        })).collect::<Vec<_>>();
+                        window.set_home_target_groups(ModelRc::new(VecModel::from(groups)));
+                        window.set_home_targets(model(labels));
+                        window.set_home_catalog_error(catalog.error.into());
+                    }
+                    if scripts_changed {
+                        window.set_script_rf1(script_model(script_rf[..4].to_vec()));
+                        window.set_script_rf2(script_model(script_rf[4..].to_vec()));
+                        window.set_script_ir(script_model(script_ir));
+                    }
+                    if home_changed {
+                        window.set_home_rf1(home_model(rf_rows[..4].to_vec()));
+                        window.set_home_rf2(home_model(rf_rows[4..].to_vec()));
+                        window.set_home_ir_bindings(home_model(home_ir));
+                    }
                     window.set_key_mode(key_mode.into());
                     window.set_action_uid(uid.into());
-                    window.set_action_d0(values[0]);
-                    window.set_action_d1(values[1]);
-                    window.set_action_d2(values[2]);
-                    window.set_action_d3(values[3]);
-                    window.set_action_rf2_d0(values[4]);
-                    window.set_action_rf2_d1(values[5]);
-                    window.set_action_rf2_d2(values[6]);
-                    window.set_action_rf2_d3(values[7]);
                     window.set_action_status(assignment_status.into());
 
                     window.set_serial_connected(index >= 0);

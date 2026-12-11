@@ -361,6 +361,11 @@ async fn main(_spawner: Spawner) {
                             b"ERR COMMAND TOO LONG\n"
                         } else {
                             match &line[..length] {
+                                b"RESET" => {
+                                    let _ = events.try_send(b"OK RESET\n");
+                                    Timer::after_millis(100).await;
+                                    cortex_m::peripheral::SCB::sys_reset();
+                                }
                                 b"PING" => b"PONG\n",
                                 command if command.starts_with(b"HID ") => {
                                     match hid::Report::parse(command) {

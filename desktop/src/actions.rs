@@ -13,6 +13,7 @@ pub enum Action {
     Darker,
     ToggleAll,
     Pc(crate::pc::PcAction),
+    Direct,
 }
 
 impl Action {
@@ -41,6 +42,7 @@ impl Action {
             Self::Darker => 6,
             Self::ToggleAll => 7,
             Self::Pc(action) => action.index(),
+            Self::Direct => -1,
         }
     }
 }
@@ -62,25 +64,41 @@ pub fn valid_uid(uid: &str) -> bool {
     uid.len() == 24 && uid.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectBinding {
+    pub server: String,
+    pub entity: String,
+    pub service: String,
+}
+
+#[derive(Debug)]
+pub enum HomeRequest {
+    Group(Action, bool),
+    Direct(DirectBinding),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 enum Assignment {
     Legacy(Action),
+    Group { action: Action, note: String, rf2: bool },
     Named { action: Action, note: String },
+    Direct { target: DirectBinding, note: String },
 }
 
 impl Assignment {
     fn action(&self) -> Action {
         match self {
             Self::Legacy(action) => *action,
-            Self::Named { action, .. } => *action,
+            Self::Named { action, .. } | Self::Group { action, .. } => *action,
+            Self::Direct { .. } => Action::Direct,
         }
     }
 
     fn note(&self) -> &str {
         match self {
             Self::Legacy(_) => "",
-            Self::Named { note, .. } => note,
+            Self::Named { note, .. } | Self::Group { note, .. } | Self::Direct { note, .. } => note,
         }
     }
 }
@@ -97,26 +115,21 @@ impl Bindings {
         let path = crate::general::config_dir().join("actions.json");
 
         if path.exists() {
-            let assignments = serde_json::from_slice(&fs::read(&path)?)?;
+            let mut assignments: Assignments = serde_json::from_slice(&fs::read(&path)?)?;
+            for items in assignments.values_mut() {
+                let legacy_pc = items.iter().filter(|(key, item)| !key.starts_with("PC:") && matches!(item.action(), Action::Pc(_)))
+                    .map(|(key, _)| key.clone()).collect::<Vec<_>>();
+                for key in legacy_pc {
+                    if let Some(item) = items.remove(&key) {
+                        items.entry(format!("PC:{key}")).or_insert(item);
+                    }
+                }
+            }
 
             return Ok(Self { path, assignments });
         }
 
-        let assignments = BTreeMap::from([(
-            "51FF74064970515631122487".to_owned(),
-            BTreeMap::from([
-                ("RF1 D0".to_owned(), Assignment::Legacy(Action::AllOn)),
-                (
-                    "RF1 D1".to_owned(),
-                    Assignment::Legacy(Action::ToggleLight1),
-                ),
-                (
-                    "RF1 D2".to_owned(),
-                    Assignment::Legacy(Action::ToggleLight2),
-                ),
-                ("RF1 D3".to_owned(), Assignment::Legacy(Action::AllOff)),
-            ]),
-        )]);
+        let assignments = BTreeMap::new();
 
         let bindings = Self { path, assignments };
         bindings.save(&bindings.assignments)?;
@@ -141,29 +154,89 @@ impl Bindings {
             .unwrap_or(Action::Disabled)
     }
 
+    pub fn get_pc(&self, uid: &str, input: &str) -> Action {
+        self.get(uid, &format!("PC:{input}"))
+    }
+
+    pub fn set_pc_ir(&mut self, uid: &str, input: &str, action: Action, note: &str)
+        -> Result<(), Box<dyn std::error::Error>> {
+        if !valid_uid(uid) || input.strip_prefix("IR1 HASH ").and_then(ir_key).as_deref() != Some(input)
+            || !(matches!(action, Action::Pc(_)) || action == Action::Disabled) {
+            return Err("Invalid computer assignment".into());
+        }
+        let mut next = self.assignments.clone();
+        let items = next.entry(uid.to_owned()).or_default();
+        let key = format!("PC:{input}");
+        if action == Action::Disabled { items.remove(&key); }
+        else { items.insert(key, Assignment::Named { action, note: note.trim().to_owned() }); }
+        self.save(&next)?;
+        self.assignments = next;
+        Ok(())
+    }
+
+    pub fn group_rf2(&self, uid: &str, input: &str) -> bool {
+        match self.assignments.get(uid).and_then(|items| items.get(input)) {
+            Some(Assignment::Group { rf2, .. }) => *rf2,
+            // Legacy RF2 bindings retain their second group. Legacy IR uses RF1.
+            _ => input.starts_with("RF2 "),
+        }
+    }
+
+    pub fn set_group(
+        &mut self, uid: &str, input: &str, action: Action, note: &str, rf2: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let valid_ir = input.strip_prefix("IR1 HASH ").and_then(ir_key).as_deref() == Some(input);
+        if !valid_uid(uid) || !(INPUTS.contains(&input) || valid_ir)
+            || matches!(action, Action::Pc(_) | Action::Direct) {
+            return Err("Invalid lighting group assignment".into());
+        }
+        let mut next = self.assignments.clone();
+        let items = next.entry(uid.to_owned()).or_default();
+        if valid_ir && action == Action::Disabled {
+            items.remove(input);
+        } else {
+            items.insert(input.to_owned(), Assignment::Group {
+                action, note: note.trim().to_owned(), rf2,
+            });
+        }
+        self.save(&next)?;
+        self.assignments = next;
+        Ok(())
+    }
+
+    pub fn direct(&self, uid: &str, input: &str) -> Option<DirectBinding> {
+        match self.assignments.get(uid)?.get(input)? {
+            Assignment::Direct { target, .. } => Some(target.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn set_direct(
+        &mut self, uid: &str, input: &str, target: DirectBinding, note: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let valid_ir = input.strip_prefix("IR1 HASH ").and_then(ir_key).as_deref() == Some(input);
+        if !valid_uid(uid) || !(INPUTS.contains(&input) || valid_ir) {
+            return Err("Invalid controller or input".into());
+        }
+        let mut next = self.assignments.clone();
+        next.entry(uid.to_owned()).or_default().insert(
+            input.to_owned(), Assignment::Direct { target, note: note.trim().to_owned() },
+        );
+        self.save(&next)?;
+        self.assignments = next;
+        Ok(())
+    }
+
     pub fn ir_rows(&self, uid: &str) -> Vec<(String, String, Action)> {
         self.assignments
             .get(uid)
             .into_iter()
             .flat_map(|items| items.iter())
             .filter_map(|(key, item)| {
-                let code = key.strip_prefix("IR1 HASH ")?;
+                let code = key.strip_prefix("PC:").unwrap_or(key).strip_prefix("IR1 HASH ")?;
                 Some((code.to_owned(), item.note().to_owned(), item.action()))
             })
             .collect()
-    }
-
-    pub fn indices(&self, uid: &str) -> [i32; 8] {
-        INPUTS.map(|input| self.get(uid, input).index())
-    }
-
-    pub fn set(
-        &mut self,
-        uid: &str,
-        input: &str,
-        action: Action,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        self.store(uid, input, action, "")
     }
 
     pub fn set_ir(
@@ -210,5 +283,61 @@ impl Bindings {
         self.assignments = next;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_and_computer_bindings_are_independent() {
+        let dir = std::env::temp_dir().join(format!("misty-bindings-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut b = Bindings { path: dir.join("actions.json"), assignments: BTreeMap::new() };
+        let uid = "000000000000000000000001";
+        let input = "IR1 HASH 12345678";
+        let pc = Action::Pc(crate::pc::PcAction::ToggleMode);
+        b.set_pc_ir(uid, input, pc, "PC").unwrap();
+        b.set_ir(uid, input, Action::ToggleLight1, "Home").unwrap();
+        assert_eq!(b.get_pc(uid, input), pc);
+        assert_eq!(b.get(uid, input), Action::ToggleLight1);
+        assert_eq!(b.ir_rows(uid).len(), 2);
+        b.set_ir(uid, input, Action::Disabled, "").unwrap();
+        assert_eq!(b.get_pc(uid, input), pc);
+        assert_eq!(b.get(uid, input), Action::Disabled);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn explicit_lighting_groups_survive_serialization() {
+        let uid = "000000000000000000000001";
+        let input = "IR1 HASH 12345678";
+        let group = Assignment::Group { action: Action::Brighter, note: "Up".into(), rf2: true };
+        let restored: Assignment = serde_json::from_str(&serde_json::to_string(&group).unwrap()).unwrap();
+        assert_eq!(group, restored);
+        let b = Bindings {
+            path: PathBuf::new(),
+            assignments: BTreeMap::from([(uid.to_owned(), BTreeMap::from([(input.to_owned(), restored)]))]),
+        };
+        assert!(b.group_rf2(uid, input));
+        assert!(b.group_rf2(uid, "RF2 D0"));
+        assert!(!b.group_rf2(uid, "RF1 D0"));
+        assert!(!b.group_rf2(uid, "IR1 HASH 87654321"));
+    }
+
+    #[test]
+    fn legacy_and_direct_bindings_round_trip() {
+        let legacy: Assignment = serde_json::from_str("\"toggle_light1\"").unwrap();
+        assert_eq!(legacy.action(), Action::ToggleLight1);
+        let old_ir: Assignment = serde_json::from_str(r#"{"action":"brighter","note":"Up"}"#).unwrap();
+        assert_eq!(old_ir.action(), Action::Brighter);
+        let direct = Assignment::Direct {
+            target: DirectBinding { server: "http://ha.local:8123".into(), entity: "switch.kitchen".into(), service: "toggle".into() },
+            note: "Kitchen".into(),
+        };
+        let restored: Assignment = serde_json::from_str(&serde_json::to_string(&direct).unwrap()).unwrap();
+        assert_eq!(direct, restored);
+        assert_eq!(restored.action(), Action::Direct);
     }
 }

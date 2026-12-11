@@ -9,6 +9,7 @@ export component ActionPicker inherits Rectangle {
     in property <[ActionGroup]> action-groups;
     in property <int> saved-index: 1000;
     in property <bool> selectable: true;
+    callback commit(string);
 
     property <int> saved-category: root.saved-index >= 11000 ? 10 : root.saved-index >= 10000 ? 9 : root.saved-index >= 9000 ? 8 : root.saved-index >= 8000 ? 7 : root.saved-index >= 7000 ? 6 : root.saved-index >= 6000 ? 5 : root.saved-index >= 5000 ? 4 : root.saved-index >= 4000 ? 3 : root.saved-index >= 3000 ? 2 : root.saved-index >= 2000 ? 1 : 0;
     property <int> category-index: root.saved-category;
@@ -33,6 +34,8 @@ export component ActionPicker inherits Rectangle {
             model: root.category-options;
             current-index <=> root.category-index;
             enabled: root.selectable;
+            min-width: 0px;
+            preferred-width: 0px;
             horizontal-stretch: 1;
             selected(value) => { root.choice-index = -1; }
         }
@@ -41,7 +44,10 @@ export component ActionPicker inherits Rectangle {
             model: root.action-groups[root.category-index].labels;
             current-index <=> root.choice-index;
             enabled: root.selectable;
+            min-width: 0px;
+            preferred-width: 0px;
             horizontal-stretch: 2;
+            selected(value) => { if value != "" { root.commit(value); } }
         }
     }
 }
