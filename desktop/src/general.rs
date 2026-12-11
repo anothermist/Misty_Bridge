@@ -86,7 +86,7 @@ impl Default for Preferences {
             minimize_to_tray: true,
             close_to_tray: true,
             startup_delay: 30,
-            enable_sounds: false,
+            enable_sounds: true,
             action_sound: "Default".into(),
             enable_key_sounds: true,
             key_sound: "Click".into(),

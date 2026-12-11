@@ -58,8 +58,8 @@ Recommends: pipewire-bin | pulseaudio-utils | alsa-utils, libgl1-mesa-dri
 Description: Misty Bridge hardware and home automation bridge
  Rust desktop application for STM32 USB controllers and Home Assistant.
 EOF
-dpkg-deb --root-owner-group --build "$tmp/deb" "$out/misty-bridge_${debver}_${deb_arch}.deb"
-dpkg-deb --info "$out/misty-bridge_${debver}_${deb_arch}.deb"
+dpkg-deb --root-owner-group --build "$tmp/deb" "$out/misty-bridge_${debver//~/.}_${deb_arch}.deb"
+dpkg-deb --info "$out/misty-bridge_${debver//~/.}_${deb_arch}.deb"
 
 # Arch / Arch Linux ARM package metadata and filesystem manifest.
 size=$(du -sb "$stage/usr" | cut -f1)
