@@ -219,6 +219,9 @@ export component SettingsWindow inherits Window {
     in property <bool> monitor-connected;
     in property <string> monitor-status: "Disconnected";
 
+    in-out property <bool> uart-log-mirror: false;
+    callback set-uart-log-mirror(bool);
+
     property <int> console-transport: 0;
     property <bool> console-ready: root.console-transport == 1
         ? root.monitor-connected : root.serial-connected;
@@ -676,6 +679,19 @@ export component SettingsWindow inherits Window {
                         model: ["Controller", "Serial", "UART"];
                         current-index <=> root.console-transport;
                         width: 160px;
+                    }
+
+                    Text {
+                        text: "Mirror log";
+                        vertical-alignment: center;
+                    }
+
+                    Switch {
+                        checked <=> root.uart-log-mirror;
+                        toggled => {
+                            root.play-key-sound();
+                            root.set-uart-log-mirror(root.uart-log-mirror);
+                        }
                     }
 
                     LineEdit {

@@ -34,6 +34,7 @@ enum Mode {
 }
 
 enum Command {
+    SetUartLogMirror(bool),
     MonitorConnect(String, u32),
     MonitorDisconnect,
     MonitorSend(String),
@@ -83,12 +84,64 @@ fn model(values: Vec<String>) -> ModelRc<SharedString> {
     ))
 }
 
-fn append(log: &mut VecDeque<String>, line: String) {
-    log.push_back(line);
+#[derive(Default)]
+struct ConsoleLog {
+    lines: VecDeque<String>,
+    pending: VecDeque<String>,
+}
 
-    while log.len() > LOG_LIMIT {
-        log.pop_front();
+impl ConsoleLog {
+    fn iter(&self) -> impl Iterator<Item = &String> {
+        self.lines.iter()
     }
+
+    fn clear(&mut self) {
+        self.lines.clear();
+        self.pending.clear();
+    }
+}
+
+const MIRROR_PREFIX: &str = "UART TX [Bridge Log] ";
+
+fn append(log: &mut ConsoleLog, line: String) {
+    let message = line.split_once("] ")
+        .map_or(line.as_str(), |(_, message)| message);
+
+    let reflected = message.starts_with("RX >")
+        && message.contains("[Bridge Log] ");
+
+    if !reflected && !message.starts_with("UART MIRROR ERROR >") {
+        log.pending.push_back(line.clone());
+
+        while log.pending.len() > LOG_LIMIT {
+            log.pending.pop_front();
+        }
+    }
+
+    log.lines.push_back(line);
+
+    while log.lines.len() > LOG_LIMIT {
+        log.lines.pop_front();
+    }
+}
+
+fn mirror_frames(line: &str) -> Vec<String> {
+    let mut frames = Vec::new();
+    let mut frame = MIRROR_PREFIX.to_owned();
+
+    for ch in line.chars() {
+        let ch = if ch == '\n' || ch == '\r' { ' ' } else { ch };
+
+        if frame.len() + ch.len_utf8() > 128 {
+            frames.push(frame);
+            frame = MIRROR_PREFIX.to_owned();
+        }
+
+        frame.push(ch);
+    }
+
+    frames.push(frame);
+    frames
 }
 
 fn dispatch(
@@ -100,7 +153,7 @@ fn dispatch(
     action_tx: &mpsc::Sender<HomeRequest>,
     modes: &mut crate::pc::Modes,
     general: &crate::general::General,
-    log: &mut VecDeque<String>,
+    log: &mut ConsoleLog,
 ) {
     let result: Result<String, String> = match action {
         Action::Pc(crate::pc::PcAction::ToggleMode) => modes
@@ -142,7 +195,7 @@ fn dispatch(
     }
 }
 
-fn run_script(entry: &crate::scripts::Entry, uid: &str, log: &mut VecDeque<String>, reports: &mpsc::UnboundedSender<Command>) -> Result<(), String> {
+fn run_script(entry: &crate::scripts::Entry, uid: &str, log: &mut ConsoleLog, reports: &mpsc::UnboundedSender<Command>) -> Result<(), String> {
     let sender = reports.clone();
     let key = uid.to_owned();
     let result = crate::scripts::execute(entry, move |message| { let _ = sender.send(Command::ScriptFinished(key, message)); });
@@ -162,13 +215,27 @@ fn script_model(rows: Vec<crate::scripts::Row>) -> ModelRc<crate::ScriptBindingR
 
 fn discover() -> Result<(Vec<String>, BTreeMap<String, String>), String> {
     let ports = tokio_serial::available_ports().map_err(|e| e.to_string())?;
-
-    let mut names = Vec::new();
+    let mut names = BTreeMap::new();
     let mut devices = BTreeMap::new();
+
+    for directory in ["/dev/serial/by-id", "/dev/serial/by-path"] {
+        if let Ok(entries) = std::fs::read_dir(directory) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+
+                if let Ok(real) = path.canonicalize() {
+                    names.entry(real)
+                        .or_insert_with(|| path.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
 
     for port in ports {
         if !port.port_name.starts_with("/dev/ttyS") {
-            names.push(port.port_name.clone());
+            if let Ok(real) = std::fs::canonicalize(&port.port_name) {
+                names.entry(real).or_insert_with(|| port.port_name.clone());
+            }
         }
 
         if let SerialPortType::UsbPort(info) = port.port_type {
@@ -182,6 +249,21 @@ fn discover() -> Result<(Vec<String>, BTreeMap<String, String>), String> {
         }
     }
 
+    if let Ok(entries) = std::fs::read_dir("/dev") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+
+            if name.starts_with("ttyUSB") || name.starts_with("ttyACM") {
+                if let Ok(real) = entry.path().canonicalize() {
+                    names.entry(real)
+                        .or_insert_with(|| entry.path().to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+
+    let mut names: Vec<String> = names.into_values().collect();
     names.sort();
     names.dedup();
 
@@ -206,6 +288,7 @@ async fn run_port(
         let _ = port.write_data_terminal_ready(true);
     }
 
+    let mut uart_responses = VecDeque::<bool>::new();
     let (reader, mut writer) = io::split(port);
     let mut reader = FramedRead::new(reader, LinesCodec::new_with_max_length(1024));
 
@@ -217,7 +300,20 @@ async fn run_port(
         let line = tokio::select! {
             incoming = reader.next() => {
                 match incoming {
-                    Some(Ok(line)) => format!("RX > {line}"),
+                    Some(Ok(line)) => {
+                        if controller
+                            && matches!(line.as_str(), "OK UART TX" | "ERR UART TX")
+                            && uart_responses.pop_front() == Some(true)
+                        {
+                            if line == "OK UART TX" {
+                                continue;
+                            }
+
+                            format!("UART MIRROR ERROR > {line}")
+                        } else {
+                            format!("RX > {line}")
+                        }
+                    }
                     Some(Err(e)) => return format!("Read error: {e}"),
                     None => return "Disconnected".into(),
                 }
@@ -228,13 +324,28 @@ async fn run_port(
                     return "Disconnected".into();
                 };
 
+                let mirrored = controller
+                    && command.starts_with(MIRROR_PREFIX);
+
                 let packet = format!("{command}\n");
 
                 match timeout(
                     Duration::from_secs(5),
                     writer.write_all(packet.as_bytes())
                 ).await {
-                    Ok(Ok(())) => format!("TX > {command}"),
+                    Ok(Ok(())) => {
+                        if controller && command.starts_with("UART TX ")
+                            && command.len() <= 128
+                        {
+                            uart_responses.push_back(mirrored);
+                        }
+
+                        if mirrored {
+                            continue;
+                        }
+
+                        format!("TX > {command}")
+                    }
                     Ok(Err(e)) => return format!("Write error: {e}"),
                     Err(_) => return "Write timeout".into(),
                 }
@@ -464,6 +575,19 @@ pub fn setup(
         let _ = sender.send(Command::MonitorSend(command.to_string()));
     });
 
+    let mirror_file = crate::general::config_dir()
+        .join("uart-log-mirror");
+
+    let mut mirror_enabled = std::fs::read_to_string(&mirror_file)
+        .is_ok_and(|value| value.trim() == "true");
+
+    window.set_uart_log_mirror(mirror_enabled);
+
+    let sender = tx.clone();
+    window.on_set_uart_log_mirror(move |enabled| {
+        let _ = sender.send(Command::SetUartLogMirror(enabled));
+    });
+
     let script_reports = tx.clone();
     window.on_send_command(move |uid, command| {
         let _ = tx.send(Command::Send(uid.to_string(), command.to_string()));
@@ -492,7 +616,7 @@ pub fn setup(
         let mut action_status = "".to_owned();
         let mut sessions = BTreeMap::<String, Session>::new();
         let mut errors = BTreeMap::<String, String>::new();
-        let mut log = VecDeque::new();
+        let mut log = ConsoleLog::default();
 
         let mut ports = Vec::<String>::new();
         let mut previous_ports = Vec::<String>::new();
@@ -731,6 +855,10 @@ pub fn setup(
                                 _ => Err("Serial port not connected".into()),
                             };
 
+                            if let Err(ref error) = result {
+                                append(&mut log, format!("TX ERROR > {error}"));
+                            }
+
                             let _ = weak.upgrade_in_event_loop(move |window| {
                                 match result {
                                     Ok(()) => {
@@ -740,6 +868,21 @@ pub fn setup(
                                     Err(e) => window.set_command_error(e.into()),
                                 }
                             });
+
+                            None
+                        }
+
+                        Command::SetUartLogMirror(enabled) => {
+                            mirror_enabled = enabled;
+                            log.pending.clear();
+
+                            if let Err(e) = std::fs::write(
+                                &mirror_file, enabled.to_string()
+                            ) {
+                                append(&mut log, format!(
+                                    "UART MIRROR ERROR > Settings: {e}"
+                                ));
+                            }
 
                             None
                         }
@@ -866,6 +1009,10 @@ pub fn setup(
                                 }
                                 _ => Err("Device not connected".into()),
                             };
+
+                            if let Err(ref error) = result {
+                                append(&mut log, format!("TX ERROR > {error}"));
+                            }
 
                             let _ = weak.upgrade_in_event_loop(move |window| {
                                 match result {
@@ -1128,6 +1275,33 @@ pub fn setup(
             } else {
                 status
             };
+
+            let mut dropped = 0usize;
+
+            for line in log.pending.drain(..) {
+                if !mirror_enabled {
+                    continue;
+                }
+
+                if let Some(session) = devices.get(index as usize)
+                    .and_then(|uid| sessions.get(uid))
+                    .filter(|s| s.connected)
+                    .filter(|s| s.firmware.installed.as_ref()
+                        .is_some_and(|v| v >= &semver::Version::new(0, 0, 2)))
+                {
+                    for frame in mirror_frames(&line) {
+                        if session.sender.try_send(frame).is_err() {
+                            dropped += 1;
+                        }
+                    }
+                }
+            }
+
+            if dropped != 0 {
+                append(&mut log, format!(
+                    "UART MIRROR ERROR > {dropped} frames dropped"
+                ));
+            }
 
             let text = log.iter()
                 .map(String::as_str)
