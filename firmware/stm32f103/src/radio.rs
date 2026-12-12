@@ -9,13 +9,13 @@ use crate::radio_filter::*;
 pub type Events = Channel<NoopRawMutex, &'static [u8], 32>;
 
 pub async fn monitor(
-    inputs: [(Input<'_>, &'static [u8], &'static [u8]); 18],
+    inputs: [(Input<'_>, &'static [u8], &'static [u8]); 16],
     active: &Cell<u32>,
     activity: &Cell<Instant>,
     events: &Events,
     control: &ControlChanged<'_>,
 ) {
-    let mut filters = [Filter::new(0); 18];
+    let mut filters = [Filter::new(0); 16];
     let mut connected_at = None;
 
     loop {
@@ -24,7 +24,7 @@ pub async fn monitor(
         if !control.dtr() {
             connected_at = None;
             active.set(0);
-            filters = [Filter::new(now); 18];
+            filters = [Filter::new(now); 16];
 
             Timer::after_millis(POLL_MS).await;
             continue;
@@ -33,7 +33,7 @@ pub async fn monitor(
         let started = *connected_at.get_or_insert(now);
 
         if now.wrapping_sub(started) < STARTUP_MS {
-            filters = [Filter::new(now); 18];
+            filters = [Filter::new(now); 16];
             active.set(0);
 
             Timer::after_millis(POLL_MS).await;

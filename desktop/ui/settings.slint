@@ -258,6 +258,15 @@ export component SettingsWindow inherits Window {
     in property <[string]> serial-ports;
 
     in property <[FirmwareRow]> firmware-rows;
+    in property <bool> firmware-update-ready: false;
+    // 0: Unknown, 1: Supported, 2: Legacy, 3: DFU, 4: Unsupported
+    in property <int> firmware-bootloader-state: 0;
+
+    in property <bool> firmware-update-running: false;
+    in property <float> firmware-update-progress: 0.0;
+    in property <string> firmware-update-status: "Bootloader not integrated";
+    callback firmware-update(string);
+
     in property <[string]> active-devices;
     in-out property <int> active-device-index: -1;
     in-out property <string> serial-path;
@@ -482,7 +491,7 @@ export component SettingsWindow inherits Window {
         tabs := HorizontalLayout {
             spacing: 8px;
             height: 40px;
-            for label[index] in ["General", "Console", "Network", "IR Receiver", "RF 315/433", "Scripts", "Macros", "Schedule", "Peripherals", "Information"]: Button {
+            for label[index] in ["General", "Network", "IR Receiver", "RF 315/433", "Scripts", "Macros", "Schedule", "Peripherals", "Console", "Information"]: Button {
                 text: label;
                 preferred-width: 120px;
                 min-width: 90px;
@@ -510,7 +519,6 @@ export component SettingsWindow inherits Window {
                     max-width: 440px;
                     spacing: 10px;
 
-                    Text { text: "General"; font-size: 24px; font-weight: 600; }
                     Text { text: "Startup"; font-size: 18px; font-weight: 600; }
 
                     HorizontalLayout {
@@ -893,7 +901,7 @@ export component SettingsWindow inherits Window {
         }
 
         Rectangle {
-            visible: root.active-page == 1;
+            visible: root.active-page == 8;
             width: parent.width;
             height: parent.height;
             VerticalLayout {
@@ -902,11 +910,6 @@ export component SettingsWindow inherits Window {
                 padding: 20px;
                 spacing: 10px;
 
-                Text {
-                    text: "Console";
-                    font-size: 24px;
-                    font-weight: 600;
-                }
 
                 TextEdit {
                     text: root.serial-log;
@@ -991,7 +994,7 @@ export component SettingsWindow inherits Window {
         }
 
         Rectangle {
-            visible: root.active-page == 5;
+            visible: root.active-page == 4;
             width: parent.width;
             height: parent.height;
 
@@ -1001,11 +1004,6 @@ export component SettingsWindow inherits Window {
                 padding: 24px;
                 spacing: 8px;
 
-                Text {
-                    text: "Scripts";
-                    font-size: 24px;
-                    font-weight: 600;
-                }
 
                 HorizontalLayout {
                     height: 36px;
@@ -1121,22 +1119,16 @@ export component SettingsWindow inherits Window {
         }
 
         Rectangle {
-            visible: root.active-page == 4;
+            visible: root.active-page == 3;
             width: parent.width;
             height: parent.height;
 
             VerticalLayout {
-                    alignment: start;
+                    alignment: stretch;
                 width: parent.width;
                 height: parent.height;
                 padding: 24px;
                 spacing: 8px;
-
-                Text {
-                    text: "RF Receiver 315/433 MHz";
-                    font-size: 24px;
-                    font-weight: 600;
-                }
 
                 Text {
                     text: root.home-catalog-error;
@@ -1147,7 +1139,7 @@ export component SettingsWindow inherits Window {
                 }
 
                 VerticalLayout {
-                    alignment: start;
+                    alignment: stretch;
                     spacing: 6px;
 
                     HorizontalLayout {
@@ -1160,90 +1152,100 @@ export component SettingsWindow inherits Window {
                         Rectangle { width: 72px; }
                     }
 
-                    for item[index] in root.rf-rows: HorizontalLayout {
-                        height: 36px;
-                        spacing: 8px;
+                    for item[index] in root.rf-rows: VerticalLayout {
+                        spacing: 0px;
+                        vertical-stretch: (index == 4 || index == 8 || index == 12) ? 1 : 0;
 
-                        Text {
-                            text: "RF" + (index + 1);
-                            width: 36px;
-                            vertical-alignment: center;
+                        if index == 4 || index == 8 || index == 12: Rectangle {
+                            min-height: 12px;
+                            vertical-stretch: 1;
                         }
 
-                        Rectangle {
-                            width: 16px;
+                        HorizontalLayout {
+                            height: 36px;
+                            spacing: 8px;
+
+                            Text {
+                                text: "RF" + (index + 1);
+                                width: 36px;
+                                vertical-alignment: center;
+                            }
 
                             Rectangle {
-                                width: 12px;
-                                height: 12px;
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                border-radius: 6px;
-                                border-width: 1px;
-                                background: root.last-rf-input == item.input
-                                    ? #33d17a : #202020;
-                                border-color: root.last-rf-input == item.input
-                                    ? #33d17a : #414141;
+                                width: 16px;
+
+                                Rectangle {
+                                    width: 12px;
+                                    height: 12px;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 6px;
+                                    border-width: 1px;
+                                    background: root.last-rf-input == item.input
+                                        ? #33d17a : #202020;
+                                    border-color: root.last-rf-input == item.input
+                                        ? #33d17a : #414141;
+                                }
                             }
-                        }
 
-                        rf-note := LineEdit {
-                            text: item.note;
-                            placeholder-text: "Name";
-                            width: 260px;
-                            enabled: root.action-uid != "";
+                            rf-note := LineEdit {
+                                text: item.note;
+                                placeholder-text: "Name";
+                                width: 260px;
+                                enabled: root.action-uid != "";
 
-                            accepted(value) => {
-                                if rf-picker.current-action != "" {
+                                accepted(value) => {
+                                    if rf-picker.current-action != "" {
+                                        root.rf-edit(
+                                            root.action-uid, item.input, value,
+                                            rf-picker.current-category,
+                                            rf-picker.current-target,
+                                            rf-picker.current-action, false
+                                        );
+                                    }
+                                }
+                            }
+
+                            rf-picker := RfActionPicker {
+                                saved: item;
+                                selectable: root.action-uid != "";
+                                home-targets: root.receiver-targets;
+                                home-groups: root.receiver-groups;
+                                script-labels: root.ir-script-labels;
+                                script-keys: root.ir-script-keys;
+                                macro-labels: root.ir-macro-labels;
+                                macro-keys: root.ir-macro-keys;
+                                computer-labels: root.rf-computer-labels;
+                                computer-keys: root.rf-computer-keys;
+
+                                commit(category, target, action) => {
+                                    root.play-key-sound();
                                     root.rf-edit(
-                                        root.action-uid, item.input, value,
-                                        rf-picker.current-category,
-                                        rf-picker.current-target,
-                                        rf-picker.current-action, false
+                                        root.action-uid, item.input,
+                                        rf-note.text, category,
+                                        target, action, false
                                     );
                                 }
                             }
-                        }
 
-                        rf-picker := RfActionPicker {
-                            saved: item;
-                            selectable: root.action-uid != "";
-                            home-targets: root.receiver-targets;
-                            home-groups: root.receiver-groups;
-                            script-labels: root.ir-script-labels;
-                            script-keys: root.ir-script-keys;
-                            macro-labels: root.ir-macro-labels;
-                            macro-keys: root.ir-macro-keys;
-                            computer-labels: root.rf-computer-labels;
-                            computer-keys: root.rf-computer-keys;
+                            Button {
+                                text: "Test";
+                                width: 72px;
+                                enabled: root.action-uid != ""
+                                    && rf-picker.current-target != ""
+                                    && rf-picker.current-action != ""
+                                    && rf-picker.current-action != "Disabled";
 
-                            commit(category, target, action) => {
-                                root.play-key-sound();
-                                root.rf-edit(
-                                    root.action-uid, item.input,
-                                    rf-note.text, category,
-                                    target, action, false
-                                );
-                            }
-                        }
-
-                        Button {
-                            text: "Test";
-                            width: 72px;
-                            enabled: root.action-uid != ""
-                                && rf-picker.current-target != ""
-                                && rf-picker.current-action != ""
-                                && rf-picker.current-action != "Disabled";
-
-                            clicked => {
-                                root.play-key-sound();
-                                root.rf-edit(
-                                    root.action-uid, item.input,
-                                    rf-note.text,
-                                    rf-picker.current-category,
-                                    rf-picker.current-target,
-                                    rf-picker.current-action, true
-                                );
+                                clicked => {
+                                    root.play-key-sound();
+                                    root.rf-edit(
+                                        root.action-uid, item.input,
+                                        rf-note.text,
+                                        rf-picker.current-category,
+                                        rf-picker.current-target,
+                                        rf-picker.current-action, true
+                                    );
+                                }
                             }
                         }
                     }
@@ -1259,7 +1261,7 @@ export component SettingsWindow inherits Window {
         }
 
         Rectangle {
-            visible: root.active-page == 3;
+            visible: root.active-page == 2;
             width: parent.width;
             height: parent.height;
 
@@ -1269,11 +1271,6 @@ export component SettingsWindow inherits Window {
                 padding: 24px;
                 spacing: 8px;
 
-                Text {
-                    text: "IR Receiver";
-                    font-size: 24px;
-                    font-weight: 600;
-                }
 
                 HorizontalLayout {
                     spacing: 8px;
@@ -1765,7 +1762,7 @@ export component SettingsWindow inherits Window {
         }
 
         Rectangle {
-            visible: root.active-page == 2;
+            visible: root.active-page == 1;
             width: parent.width;
             height: parent.height;
 
@@ -1773,101 +1770,6 @@ export component SettingsWindow inherits Window {
                 padding: 24px;
                 spacing: 12px;
 
-                Text { text: "Network"; font-size: 24px; font-weight: 600; }
-
-                Text { text: "Controller"; font-size: 20px; font-weight: 600; }
-
-                HorizontalLayout {
-                    spacing: 12px;
-
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: start;
-                        spacing: 6px;
-
-                        for item in root.firmware-rows: HorizontalLayout {
-                            height: 36px;
-                            spacing: 12px;
-                            alignment: start;
-
-                            Rectangle {
-                                width: 320px;
-                                height: 36px;
-
-                                Button {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    text: item.uid;
-                                    clicked => {
-                                        root.play-key-sound();
-                                        root.select-device(item.uid);
-                                    }
-                                }
-
-                                Rectangle {
-                                    border-radius: 4px;
-                                    border-width: item.uid == root.action-uid ? 2px : 0px;
-                                    border-color: #727272;
-                                }
-                            }
-
-                            Text {
-                                text: "Controller Firmware: " + item.installed;
-                                width: 240px;
-                                vertical-alignment: center;
-                            }
-
-                            Text {
-                                text: "Required: " + item.latest;
-                                width: 180px;
-                                vertical-alignment: center;
-                            }
-
-                            Text {
-                                text: item.status;
-                                width: 120px;
-                                vertical-alignment: center;
-                                color: item.level == 1 ? #33d17a :
-                                    item.level == 2 ? #ff5f56 : #9a9a9a;
-                            }
-                        }
-                    }
-
-                    VerticalLayout {
-                        alignment: start;
-                        horizontal-stretch: 0;
-
-                        HorizontalLayout {
-                            height: 36px;
-                            spacing: 8px;
-
-                            Text {
-                                text: "Connect";
-                                vertical-alignment: center;
-                            }
-
-                            Switch {
-                                checked <=> root.connect-enabled;
-                                toggled => {
-                                    root.play-key-sound();
-                                    root.set-connect-enabled(root.connect-enabled);
-                                }
-                            }
-
-                            Button {
-                                text: "Reset";
-                                width: 80px;
-                                enabled: root.serial-connected && root.action-uid != "";
-                                clicked => {
-                                    root.play-key-sound();
-                                    root.send-command(root.action-uid, "RESET");
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Rectangle { height: 12px; }
 
                 Text {
                     text: "Home Assistant";
@@ -2125,7 +2027,7 @@ export component SettingsWindow inherits Window {
         }
 
         Rectangle {
-            visible: root.active-page == 6;
+            visible: root.active-page == 5;
             width: parent.width;
             height: parent.height;
 
@@ -2133,11 +2035,6 @@ export component SettingsWindow inherits Window {
                 padding: 24px;
                 spacing: 12px;
 
-                Text {
-                    text: "Macros";
-                    font-size: 24px;
-                    font-weight: 600;
-                }
 
                 HorizontalLayout {
                     height: 36px;
@@ -2399,6 +2296,19 @@ export component SettingsWindow inherits Window {
         }
 
         Rectangle {
+            visible: root.active-page == 6;
+            width: parent.width;
+            height: parent.height;
+
+            VerticalLayout {
+                padding: 24px;
+                spacing: 8px;
+                alignment: start;
+
+            }
+        }
+
+        Rectangle {
             visible: root.active-page == 7;
             width: parent.width;
             height: parent.height;
@@ -2408,29 +2318,6 @@ export component SettingsWindow inherits Window {
                 spacing: 8px;
                 alignment: start;
 
-                Text {
-                    text: "Schedule";
-                    font-size: 24px;
-                    font-weight: 600;
-                }
-            }
-        }
-
-        Rectangle {
-            visible: root.active-page == 8;
-            width: parent.width;
-            height: parent.height;
-
-            VerticalLayout {
-                padding: 24px;
-                spacing: 8px;
-                alignment: start;
-
-                Text {
-                    text: "Peripherals";
-                    font-size: 24px;
-                    font-weight: 600;
-                }
             }
         }
 
@@ -2439,10 +2326,17 @@ export component SettingsWindow inherits Window {
             width: parent.width;
             height: parent.height;
 
+                    btc-address := LineEdit {
+                        text: "bc1qaehy6fm3aap47r084g5ctd35cjxu3jr8fgced5";
+                        read-only: true;
+                        visible: false;
+                    }
+
             VerticalLayout {
                 width: parent.width;
                 height: parent.height;
                 padding: 32px;
+                padding-bottom: 8px;
                 spacing: 16px;
 
                 Text {
@@ -2459,9 +2353,216 @@ export component SettingsWindow inherits Window {
                 }
 
                 Text {
-                    text: "Technologies: Rust / Slint / Tokio / Embassy / STM32 / USB CDC / USB HID / RF / IR / I2C / Home Assistant";
+                    text: "Technologies: Arch Linux, Rust, Slint, Tokio, Embassy, STM32, Home Assistant";
                     horizontal-alignment: center;
                     wrap: word-wrap;
+                }
+
+                Text {
+                    text: "Controller";
+                    font-size: 20px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: start;
+                        spacing: 6px;
+
+                        for item in root.firmware-rows: HorizontalLayout {
+                            height: 36px;
+                            spacing: 12px;
+
+                            Rectangle {
+                                width: 320px;
+
+                                Button {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: item.uid;
+                                    clicked => {
+                                        root.play-key-sound();
+                                        root.select-device(item.uid);
+                                    }
+                                }
+
+                                Rectangle {
+                                    border-radius: 4px;
+                                    border-width: item.uid == root.action-uid ? 2px : 0px;
+                                    border-color: #727272;
+                                }
+                            }
+
+                            Text {
+                                text: "Controller Firmware: " + item.installed;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                horizontal-stretch: 1;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: "Required: " + item.latest;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                horizontal-stretch: 1;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: item.status;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                horizontal-stretch: 1;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                color: item.level == 1 ? #33d17a :
+                                    item.level == 2 ? #ff5f56 :
+                                    item.level == 3 ? #5294e2 : #999999;
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        width: 280px;
+                        alignment: start;
+
+                        HorizontalLayout {
+                            height: 36px;
+                            spacing: 8px;
+                            alignment: end;
+
+                            Text {
+                                text: "Connect";
+                                vertical-alignment: center;
+                            }
+
+                            Switch {
+                                checked <=> root.connect-enabled;
+                                enabled: !root.firmware-update-running;
+                                toggled => {
+                                    root.play-key-sound();
+                                    root.set-connect-enabled(root.connect-enabled);
+                                }
+                            }
+
+                            Button {
+                                text: "Reset";
+                                width: 80px;
+                                enabled: root.serial-connected
+                                    && root.action-uid != ""
+                                    && !root.firmware-update-running;
+
+                                clicked => {
+                                    root.play-key-sound();
+                                    root.send-command(root.action-uid, "RESET");
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    height: 36px;
+                    spacing: 12px;
+
+                    Button {
+                        text: "Flash firmware";
+                        width: 180px;
+                        enabled: root.firmware-update-ready
+                            && root.serial-connected
+                            && root.action-uid != ""
+                            && !root.firmware-update-running;
+
+                        clicked => {
+                            root.play-key-sound();
+                            root.firmware-update(root.action-uid);
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+
+                        Rectangle {
+                            width: parent.width;
+                            height: 12px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 6px;
+                            background: #151515;
+                            border-width: 1px;
+                            border-color: #414141;
+                            clip: true;
+
+                            for item in root.firmware-rows: Rectangle {
+                                visible: item.uid == root.action-uid
+                                    && !root.firmware-update-running;
+                                width: parent.width;
+                                height: parent.height;
+                                border-radius: 6px;
+                                background: item.level == 1 ? #33d17a :
+                                    item.level == 2 ? #ff5f56 :
+                                    item.level == 3 ? #5294e2 : #414141;
+                            }
+
+                            Rectangle {
+                                visible: root.firmware-update-running;
+                                height: parent.height;
+                                width: parent.width * min(
+                                    1.0, max(0.0, root.firmware-update-progress)
+                                );
+                                border-radius: 6px;
+                                background: #33d17a;
+
+                                animate width { duration: 150ms; }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        width: 280px;
+                        spacing: 0px;
+                        alignment: center;
+
+                        Text {
+                            text: root.firmware-update-running
+                                ? root.firmware-update-status :
+                                root.firmware-bootloader-state == 1 ? "✓  Bootloader supported" :
+                                root.firmware-bootloader-state == 2 ? "!  Legacy firmware" :
+                                root.firmware-bootloader-state == 3 ? "↓  DFU mode" :
+                                root.firmware-bootloader-state == 4 ? "×  Unsupported device" :
+                                root.firmware-update-status;
+
+                            color: root.firmware-update-running ? #33d17a :
+                                root.firmware-bootloader-state == 1 ? #33d17a :
+                                root.firmware-bootloader-state == 2 ? #e5a050 :
+                                root.firmware-bootloader-state == 3 ? #5294e2 :
+                                root.firmware-bootloader-state == 4 ? #ff5f56 :
+                                #999999;
+
+                            font-weight: 600;
+                            horizontal-alignment: right;
+                        }
+
+                        Text {
+                            visible: root.firmware-bootloader-state > 0
+                                && !root.firmware-update-running;
+
+                            text: root.firmware-bootloader-state == 1 ? "Firmware update available" :
+                                root.firmware-bootloader-state == 2 ? "ST-Link required" :
+                                root.firmware-bootloader-state == 3 ? "Ready for flashing or recovery" :
+                                root.firmware-bootloader-state == 4 ? "Flashing prohibited" : "";
+
+                            font-size: 12px;
+                            color: #999999;
+                            horizontal-alignment: right;
+                        }
+                    }
                 }
 
                 Rectangle { vertical-stretch: 1; }
@@ -2473,7 +2574,7 @@ export component SettingsWindow inherits Window {
                  horizontal-alignment: center; }
 
                 Text {
-                    text: "If Misty Bridge makes your life better and you'd like to see it grow, consider supporting its development.";
+                    text: "If Misty Bridge makes your life better and you'd like to see it grow, consider giving it a star on GitHub or supporting its development.";
                     wrap: word-wrap;
                  horizontal-alignment: center; }
 
@@ -2497,14 +2598,11 @@ export component SettingsWindow inherits Window {
                     spacing: 8px;
                     Rectangle { horizontal-stretch: 1; }
 
-                    btc-address := LineEdit {
-                        text: "bc1qaehy6fm3aap47r084g5ctd35cjxu3jr8fgced5";
-                        read-only: true;
-                        width: 460px;
-                    }
+
 
                     Button {
                         text: "Copy address";
+                        width: 160px;
                         clicked => { root.play-key-sound();
                             btc-address.select-all();
                             btc-address.copy();
@@ -2526,7 +2624,10 @@ export component SettingsWindow inherits Window {
 
                     Button {
                         text: "Homepage";
-                        enabled: false;
+                        clicked => {
+                            root.play-key-sound();
+                            Platform.open-url("https://mistywork.net");
+                        }
                     }
 
                     Button {

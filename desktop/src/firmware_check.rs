@@ -46,7 +46,7 @@ impl Check {
                 match current.cmp_precedence(&required) {
                     std::cmp::Ordering::Less => ("Update required", 2),
                     std::cmp::Ordering::Equal => ("Up to date", 1),
-                    std::cmp::Ordering::Greater => ("Newer firmware", 0),
+                    std::cmp::Ordering::Greater => ("Newer firmware", 3),
                 }
             }
 

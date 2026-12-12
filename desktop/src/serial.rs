@@ -65,6 +65,9 @@ enum Event {
 }
 
 struct Session {
+    bme_poll: Option<Instant>,
+    bme_data: Option<(String, i32, u32, u32)>,
+    bme_error: bool,
     firmware: crate::firmware_check::Check,
     id: u64,
     path: String,
@@ -773,6 +776,9 @@ pub fn setup(
                             });
 
                             sessions.insert(key, Session {
+                                bme_poll: None,
+                                bme_data: None,
+                                bme_error: false,
                                 firmware: crate::firmware_check::Check::new(),
                                 id,
                                 path,
@@ -1435,6 +1441,28 @@ pub fn setup(
                         }
 
                         Event::Line(line) => {
+                            if let Some(session) = sessions.get_mut(&key) {
+                                if let Some(data) = line.strip_prefix("RX > BME DATA ") {
+                                    let values: Vec<_> = data.split_whitespace().collect();
+
+                                    if values.len() == 4 {
+                                        if let (Ok(t), Ok(h), Ok(p)) = (
+                                            values[1].parse::<i32>(),
+                                            values[2].parse::<u32>(),
+                                            values[3].parse::<u32>(),
+                                        ) {
+                                            session.bme_data = Some((
+                                                values[0].to_owned(), t, h, p
+                                            ));
+                                            session.bme_error = false;
+                                        }
+                                    }
+                                } else if line.starts_with("RX > ERR BME280") {
+                                    session.bme_data = None;
+                                    session.bme_error = true;
+                                }
+                            }
+
                             if let Some(version) =
                                 crate::firmware_check::parse_info(&line)
                             {
@@ -1569,6 +1597,20 @@ pub fn setup(
                 if session.connected && session.firmware.should_probe() {
                     if session.sender.try_send("INFO".into()).is_ok() {
                         session.firmware.probed();
+                    }
+                }
+            }
+
+            for session in sessions.values_mut() {
+                if session.connected
+                    && session.firmware.installed.as_ref()
+                        .is_some_and(|v| v >= &semver::Version::new(0, 0, 3))
+                    && session.bme_poll.is_none_or(|t| {
+                        t.elapsed() >= Duration::from_secs(60)
+                    })
+                {
+                    if session.sender.try_send("BME READ".into()).is_ok() {
+                        session.bme_poll = Some(Instant::now());
                     }
                 }
             }
@@ -2132,12 +2174,12 @@ pub fn setup(
 
                     if scripts_changed {
                         window.set_script_rf1(script_model(script_rf[..4].to_vec()));
-                        window.set_script_rf2(script_model(script_rf[4..].to_vec()));
+                        window.set_script_rf2(script_model(script_rf[4..8].to_vec()));
                         window.set_script_ir(script_model(script_ir));
                     }
                     if home_changed {
                         window.set_home_rf1(home_model(rf_rows[..4].to_vec()));
-                        window.set_home_rf2(home_model(rf_rows[4..].to_vec()));
+                        window.set_home_rf2(home_model(rf_rows[4..8].to_vec()));
                         window.set_home_ir_bindings(home_model(home_ir));
                     }
                     window.set_key_mode(key_mode.into());
