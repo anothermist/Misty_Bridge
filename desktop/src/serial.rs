@@ -54,7 +54,6 @@ enum Command {
 
 
 enum Event {
-    FirmwareRelease(Result<semver::Version, String>),
     Opened,
     Line(String),
     Closed(String),
@@ -1075,7 +1074,6 @@ pub fn setup(
                                     ));
                                 }
 
-                                _ => {}
                             }
                         }
                     }
@@ -1100,28 +1098,6 @@ pub fn setup(
                             errors.remove(&key);
                             append(&mut log, format!("[{key}] Connected"));
 
-                            let sender = event_tx.clone();
-                            let uid = key.clone();
-
-                            tokio::spawn(async move {
-                                let result = crate::firmware_check::latest().await;
-                                let _ = sender.send((
-                                    uid, id, Event::FirmwareRelease(result)
-                                )).await;
-                            });
-                        }
-
-
-                        Event::FirmwareRelease(result) => {
-                            if let Err(error) = &result {
-                                append(&mut log, format!(
-                                    "[{key}] Firmware check failed: {error}"
-                                ));
-                            }
-
-                            if let Some(session) = sessions.get_mut(&key) {
-                                session.firmware.latest = Some(result);
-                            }
                         }
 
                         Event::Line(line) => {

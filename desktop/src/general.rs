@@ -77,6 +77,7 @@ struct Preferences {
     key_sound: String,
     app_icon: String,
     custom_icon: String,
+    theme: i32,
 }
 
 impl Default for Preferences {
@@ -94,6 +95,7 @@ impl Default for Preferences {
             key_sound: "Click".into(),
             app_icon: "purple".into(),
             custom_icon: String::new(),
+            theme: 1,
         }
     }
 }
@@ -487,6 +489,7 @@ impl General {
 
     fn populate(&self, window: &SettingsWindow) {
         let p = self.get();
+        window.set_general_theme(1);
         window.set_general_autostart(p.autostart);
         window.set_general_start_minimized(p.start_minimized);
         window.set_general_minimize_to_tray(p.minimize_to_tray);
@@ -519,6 +522,7 @@ impl General {
             close_to_tray: window.get_general_close_to_tray(),
             startup_delay: window.get_general_delay().clamp(0, 300) as u32,
             custom_icon: self.get().custom_icon,
+            theme: 1,
             app_icon: ICON_STYLES
                 .get(window.get_general_app_icon() as usize)
                 .unwrap_or(&ICON_STYLES[2])

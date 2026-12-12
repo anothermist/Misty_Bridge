@@ -1,3 +1,4 @@
+import { MistyTheme, Palette } from "std-widgets.slint";
 import { ActionPicker, ActionGroup } from "action-picker.slint";
 import { HomePicker } from "home-picker.slint";
 export { ActionGroup } from "action-picker.slint";
@@ -37,6 +38,8 @@ export struct NeuronetRow {
 }
 
 export component SettingsWindow inherits Window {
+    in-out property <int> general-theme <=> MistyTheme.theme-index;
+    background: Palette.background;
     callback play-key-sound();
     callback contact-url() -> string;
     preferred-width: 1880px;
@@ -1388,84 +1391,94 @@ export component SettingsWindow inherits Window {
 
                 Text { text: "Network"; font-size: 24px; font-weight: 600; }
 
-                Text { text: "Controllers"; font-size: 20px; font-weight: 600; }
+                Text { text: "Controller"; font-size: 20px; font-weight: 600; }
 
                 HorizontalLayout {
-                    spacing: 8px;
+                    spacing: 12px;
 
-                    Text {
-                        text: root.serial-status;
+                    VerticalLayout {
                         horizontal-stretch: 1;
-                        vertical-alignment: center;
-                    }
+                        alignment: start;
+                        spacing: 6px;
 
-                    Text { text: "Connect"; vertical-alignment: center; }
+                        for item in root.firmware-rows: HorizontalLayout {
+                            height: 36px;
+                            spacing: 12px;
+                            alignment: start;
 
-                    Switch {
-                        checked <=> root.connect-enabled;
-                        toggled => {
-                            root.play-key-sound();
-                            root.set-connect-enabled(root.connect-enabled);
-                        }
-                    }
+                            Rectangle {
+                                width: 320px;
+                                height: 36px;
 
-                    Button {
-                        text: "Reset";
-                        width: 80px;
-                        enabled: root.serial-connected && root.action-uid != "";
-                        clicked => {
-                            root.play-key-sound();
-                            root.send-command(root.action-uid, "RESET");
-                        }
-                    }
-                }
+                                Button {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: item.uid;
+                                    clicked => {
+                                        root.play-key-sound();
+                                        root.select-device(item.uid);
+                                    }
+                                }
 
-                VerticalLayout {
-                    spacing: 6px;
+                                Rectangle {
+                                    border-radius: 4px;
+                                    border-width: item.uid == root.action-uid ? 2px : 0px;
+                                    border-color: #727272;
+                                }
+                            }
 
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text { text: "Controller UID"; horizontal-stretch: 1; }
-                        Text { text: "Firmware"; width: 180px; horizontal-alignment: center; }
-                        Text { text: "Latest"; width: 180px; horizontal-alignment: center; }
-                        Text { text: "Status"; width: 180px; horizontal-alignment: center; }
-                    }
+                            Text {
+                                text: "Controller Firmware: " + item.installed;
+                                width: 240px;
+                                vertical-alignment: center;
+                            }
 
-                    for item in root.firmware-rows: HorizontalLayout {
-                        height: 36px;
-                        spacing: 8px;
+                            Text {
+                                text: "Required: " + item.latest;
+                                width: 180px;
+                                vertical-alignment: center;
+                            }
 
-                        Button {
-                            text: item.uid;
-                            horizontal-stretch: 1;
-                            primary: item.uid == root.action-uid;
-                            clicked => {
-                                root.play-key-sound();
-                                root.select-device(item.uid);
+                            Text {
+                                text: item.status;
+                                width: 120px;
+                                vertical-alignment: center;
+                                color: item.level == 1 ? #33d17a :
+                                    item.level == 2 ? #ff5f56 : #9a9a9a;
                             }
                         }
+                    }
 
-                        Text {
-                            text: item.installed;
-                            width: 180px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                    VerticalLayout {
+                        alignment: start;
+                        horizontal-stretch: 0;
 
-                        Text {
-                            text: item.latest;
-                            width: 180px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                        HorizontalLayout {
+                            height: 36px;
+                            spacing: 8px;
 
-                        Text {
-                            text: item.status;
-                            width: 180px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                            color: item.level == 1 ? #33d17a :
-                                item.level == 2 ? #ff5f56 : #9a9a9a;
+                            Text {
+                                text: "Connect";
+                                vertical-alignment: center;
+                            }
+
+                            Switch {
+                                checked <=> root.connect-enabled;
+                                toggled => {
+                                    root.play-key-sound();
+                                    root.set-connect-enabled(root.connect-enabled);
+                                }
+                            }
+
+                            Button {
+                                text: "Reset";
+                                width: 80px;
+                                enabled: root.serial-connected && root.action-uid != "";
+                                clicked => {
+                                    root.play-key-sound();
+                                    root.send-command(root.action-uid, "RESET");
+                                }
+                            }
                         }
                     }
                 }

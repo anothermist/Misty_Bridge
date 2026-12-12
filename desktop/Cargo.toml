@@ -11,10 +11,13 @@ futures-util = "0.3.34"
 reqwest = { version = "0.13.5", features = ["json", "query"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1"
-slint = "1.17"
+slint = "=1.19.1"
 tokio = { version = "1.54.1", features = ["io-util", "macros", "rt-multi-thread", "sync", "time"] }
 tokio-serial = { version = "5.5.0", features = ["libudev"] }
 tokio-util = { version = "0.7.20", features = ["codec"] }
 
 [build-dependencies]
-slint-build = "1.17"
+slint-build = "=1.19.1"
+
+[patch.crates-io]
+sctk-adwaita = { path = "vendor/sctk-adwaita" }
