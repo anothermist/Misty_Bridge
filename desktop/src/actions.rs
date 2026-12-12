@@ -5,12 +5,16 @@ use std::{collections::BTreeMap, fs, path::PathBuf};
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     Disabled,
-    ToggleLight1,
-    ToggleLight2,
+    #[serde(rename = "toggle_light1")]
+    ToggleStage1,
+    #[serde(rename = "toggle_light2")]
+    ToggleStage2,
     AllOn,
     AllOff,
-    Brighter,
-    Darker,
+    #[serde(rename = "brighter")]
+    Increase,
+    #[serde(rename = "darker")]
+    Decrease,
     ToggleAll,
     Pc(crate::pc::PcAction),
     Direct,
@@ -20,13 +24,13 @@ impl Action {
     pub fn from_label(label: &str) -> Option<Self> {
         match label {
             "Disabled" => Some(Self::Disabled),
-            "Toggle light 1" => Some(Self::ToggleLight1),
-            "Toggle light 2" => Some(Self::ToggleLight2),
-            "Turn all lights on" => Some(Self::AllOn),
-            "Turn all lights off" => Some(Self::AllOff),
-            "Increase light level" => Some(Self::Brighter),
-            "Decrease light level" => Some(Self::Darker),
-            "Toggle all lights" => Some(Self::ToggleAll),
+            "Toggle stage 1" => Some(Self::ToggleStage1),
+            "Toggle stage 2" => Some(Self::ToggleStage2),
+            "Turn all devices on" => Some(Self::AllOn),
+            "Turn all devices off" => Some(Self::AllOff),
+            "Increase" => Some(Self::Increase),
+            "Decrease" => Some(Self::Decrease),
+            "Toggle all devices" => Some(Self::ToggleAll),
             _ => crate::pc::PcAction::from_label(label).map(Self::Pc),
         }
     }
@@ -34,12 +38,12 @@ impl Action {
     pub fn index(self) -> i32 {
         match self {
             Self::Disabled => 0,
-            Self::ToggleLight1 => 1,
-            Self::ToggleLight2 => 2,
+            Self::ToggleStage1 => 1,
+            Self::ToggleStage2 => 2,
             Self::AllOn => 3,
             Self::AllOff => 4,
-            Self::Brighter => 5,
-            Self::Darker => 6,
+            Self::Increase => 5,
+            Self::Decrease => 6,
             Self::ToggleAll => 7,
             Self::Pc(action) => action.index(),
             Self::Direct => -1,
@@ -188,7 +192,7 @@ impl Bindings {
         let valid_ir = input.strip_prefix("IR1 HASH ").and_then(ir_key).as_deref() == Some(input);
         if !valid_uid(uid) || !(INPUTS.contains(&input) || valid_ir)
             || matches!(action, Action::Pc(_) | Action::Direct) {
-            return Err("Invalid lighting group assignment".into());
+            return Err("Invalid control group assignment".into());
         }
         let mut next = self.assignments.clone();
         let items = next.entry(uid.to_owned()).or_default();
@@ -225,6 +229,52 @@ impl Bindings {
         self.save(&next)?;
         self.assignments = next;
         Ok(())
+    }
+
+
+    pub fn tray_sources(&self) -> (
+        Vec<(String, String)>,
+        Vec<(String, String)>,
+    ) {
+        let mut home = Vec::new();
+        let mut computer_actions = Vec::new();
+
+        for (uid, entries) in &self.assignments {
+            if !valid_uid(uid) {
+                continue;
+            }
+
+            for (key, item) in entries {
+                let computer = key.starts_with("PC:");
+                let input = key.strip_prefix("PC:").unwrap_or(key.as_str());
+                let action = item.action();
+
+                if action == Action::Disabled
+                    || matches!(action, Action::Pc(_)) != computer
+                {
+                    continue;
+                }
+
+                let label = item.note().trim();
+
+                if label.is_empty() {
+                    continue;
+                }
+
+                let source = (
+                    label.to_owned(),
+                    format!("{uid}|{input}"),
+                );
+
+                if computer {
+                    computer_actions.push(source);
+                } else {
+                    home.push(source);
+                }
+            }
+        }
+
+        (home, computer_actions)
     }
 
     pub fn ir_rows(&self, uid: &str) -> Vec<(String, String, Action)> {
@@ -299,9 +349,9 @@ mod tests {
         let input = "IR1 HASH 12345678";
         let pc = Action::Pc(crate::pc::PcAction::ToggleMode);
         b.set_pc_ir(uid, input, pc, "PC").unwrap();
-        b.set_ir(uid, input, Action::ToggleLight1, "Home").unwrap();
+        b.set_ir(uid, input, Action::ToggleStage1, "Home").unwrap();
         assert_eq!(b.get_pc(uid, input), pc);
-        assert_eq!(b.get(uid, input), Action::ToggleLight1);
+        assert_eq!(b.get(uid, input), Action::ToggleStage1);
         assert_eq!(b.ir_rows(uid).len(), 2);
         b.set_ir(uid, input, Action::Disabled, "").unwrap();
         assert_eq!(b.get_pc(uid, input), pc);
@@ -310,10 +360,10 @@ mod tests {
     }
 
     #[test]
-    fn explicit_lighting_groups_survive_serialization() {
+    fn explicit_control_groups_survive_serialization() {
         let uid = "000000000000000000000001";
         let input = "IR1 HASH 12345678";
-        let group = Assignment::Group { action: Action::Brighter, note: "Up".into(), rf2: true };
+        let group = Assignment::Group { action: Action::Increase, note: "Up".into(), rf2: true };
         let restored: Assignment = serde_json::from_str(&serde_json::to_string(&group).unwrap()).unwrap();
         assert_eq!(group, restored);
         let b = Bindings {
@@ -329,9 +379,9 @@ mod tests {
     #[test]
     fn legacy_and_direct_bindings_round_trip() {
         let legacy: Assignment = serde_json::from_str("\"toggle_light1\"").unwrap();
-        assert_eq!(legacy.action(), Action::ToggleLight1);
+        assert_eq!(legacy.action(), Action::ToggleStage1);
         let old_ir: Assignment = serde_json::from_str(r#"{"action":"brighter","note":"Up"}"#).unwrap();
-        assert_eq!(old_ir.action(), Action::Brighter);
+        assert_eq!(old_ir.action(), Action::Increase);
         let direct = Assignment::Direct {
             target: DirectBinding { server: "http://ha.local:8123".into(), entity: "switch.kitchen".into(), service: "toggle".into() },
             note: "Kitchen".into(),

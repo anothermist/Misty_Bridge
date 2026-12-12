@@ -5,6 +5,7 @@ mod home_assistant;
 mod pc;
 mod serial;
 mod scripts;
+mod tray_actions;
 
 use actions::{Action, HomeRequest};
 use home_assistant::Manager;
@@ -61,22 +62,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     serial::setup(
         &settings,
+        &tray,
         runtime.handle().clone(),
         tx.clone(),
         actions::Bindings::load()?,
         general.clone(),
         ha.clone(),
         scripts::Scripts::load()?,
-    );
-
-    let sender = tx.clone();
-    tray.on_toggle_one(move || {
-        let _ = sender.try_send(HomeRequest::Group(Action::ToggleLight1, false));
-    });
-
-    tray.on_toggle_two(move || {
-        let _ = tx.try_send(HomeRequest::Group(Action::ToggleLight2, false));
-    });
+    )?;
 
     let weak = settings.as_weak();
 
@@ -115,12 +108,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let result = match action {
                 Action::Disabled => continue,
-                Action::ToggleLight1 => connection.toggle(1).await,
-                Action::ToggleLight2 => connection.toggle(2).await,
+                Action::ToggleStage1 => connection.toggle(1).await,
+                Action::ToggleStage2 => connection.toggle(2).await,
                 Action::AllOn => connection.set_power(3, true).await,
                 Action::AllOff => connection.set_power(3, false).await,
-                Action::Brighter => connection.step_light(true).await,
-                Action::Darker => connection.step_light(false).await,
+                Action::Increase => connection.step_level(true).await,
+                Action::Decrease => connection.step_level(false).await,
                 Action::ToggleAll => connection.toggle(3).await,
                 Action::Pc(_) | Action::Direct => continue,
             };
@@ -135,7 +128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    home_assistant::attach(&settings, &tray, runtime.handle().clone(), ha);
+    home_assistant::attach(&settings, runtime.handle().clone(), ha);
 
     let _minimize_timer = general.attach(&settings, &tray)?;
     slint::run_event_loop()?;

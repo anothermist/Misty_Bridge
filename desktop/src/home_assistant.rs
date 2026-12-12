@@ -1,4 +1,4 @@
-use crate::{BridgeTray, SettingsWindow, actions::DirectBinding, ha_catalog::{self, Catalog}};
+use crate::{SettingsWindow, actions::DirectBinding, ha_catalog::{self, Catalog}};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -22,10 +22,14 @@ type Result<T> = std::result::Result<T, String>;
 struct Profile {
     url: String,
     token: String,
-    light_one: String,
-    light_two: String,
-    rf2_light_one: String,
-    rf2_light_two: String,
+    #[serde(rename = "light_one")]
+    stage_one: String,
+    #[serde(rename = "light_two")]
+    stage_two: String,
+    #[serde(rename = "rf2_light_one")]
+    rf2_stage_one: String,
+    #[serde(rename = "rf2_light_two")]
+    rf2_stage_two: String,
     enabled: bool,
 }
 
@@ -98,17 +102,17 @@ impl Manager {
                         {
                             p.enabled = false;
                         }
-                        if !valid_entity(&p.light_one) {
-                            p.light_one.clear();
+                        if !valid_entity(&p.stage_one) {
+                            p.stage_one.clear();
                         }
-                        if !valid_entity(&p.light_two) || p.light_two == p.light_one {
-                            p.light_two.clear();
+                        if !valid_entity(&p.stage_two) || p.stage_two == p.stage_one {
+                            p.stage_two.clear();
                         }
-                        if !valid_entity(&p.rf2_light_one) {
-                            p.rf2_light_one.clear();
+                        if !valid_entity(&p.rf2_stage_one) {
+                            p.rf2_stage_one.clear();
                         }
-                        if !valid_entity(&p.rf2_light_two) || p.rf2_light_two == p.rf2_light_one {
-                            p.rf2_light_two.clear();
+                        if !valid_entity(&p.rf2_stage_two) || p.rf2_stage_two == p.rf2_stage_one {
+                            p.rf2_stage_two.clear();
                         }
                         p
                     }
@@ -263,8 +267,8 @@ impl Manager {
     pub fn connection(&self, rf2: bool) -> Option<Connection> {
         let (_, mut profile) = self.snapshot();
         if rf2 {
-            profile.light_one = profile.rf2_light_one.clone();
-            profile.light_two = profile.rf2_light_two.clone();
+            profile.stage_one = profile.rf2_stage_one.clone();
+            profile.stage_two = profile.rf2_stage_two.clone();
         }
         profile.enabled.then(|| self.make_connection(profile))
     }
@@ -278,19 +282,19 @@ pub struct Connection {
 impl Connection {
     fn selected(&self, mask: u8) -> Result<Vec<&str>> {
         let mut ids = Vec::new();
-        for (i, id) in [&self.profile.light_one, &self.profile.light_two]
+        for (i, id) in [&self.profile.stage_one, &self.profile.stage_two]
             .iter()
             .enumerate()
         {
             if mask & (1 << i) != 0 {
                 if !valid_entity(id) {
-                    return Err("Assign the requested light in Home settings".into());
+                    return Err("Assign the requested device in Home settings".into());
                 }
                 ids.push(id.as_str());
             }
         }
         if ids.is_empty() {
-            return Err("No light selected".into());
+            return Err("No device selected".into());
         }
         Ok(ids)
     }
@@ -377,21 +381,21 @@ impl Connection {
         let on = match self.state(mask).await? {
             "ON" | "Mixed" => false,
             "OFF" => true,
-            _ => return Err("Light unavailable".into()),
+            _ => return Err("Device unavailable".into()),
         };
         self.set_power(mask, on).await
     }
 
-    pub async fn step_light(&self, brighter: bool) -> Result<()> {
+    pub async fn step_level(&self, increase: bool) -> Result<()> {
         self.selected(3)?;
         let (one, two) = tokio::join!(self.state(1), self.state(2));
         let level = match (one?, two?) {
             ("OFF", "OFF") => 0u8,
             ("ON", "OFF") => 1,
             ("ON", "ON") | ("OFF", "ON") => 2,
-            _ => return Err("Light unavailable".into()),
+            _ => return Err("Device unavailable".into()),
         };
-        let target = if brighter {
+        let target = if increase {
             (level + 1).min(2)
         } else {
             level.saturating_sub(1)
@@ -443,7 +447,7 @@ fn state_label(state: &str) -> &'static str {
 }
 
 fn set_entities(window: &SettingsWindow, profile: &Profile, mut ids: Vec<String>) {
-    for id in [&profile.light_one, &profile.light_two, &profile.rf2_light_one, &profile.rf2_light_two] {
+    for id in [&profile.stage_one, &profile.stage_two, &profile.rf2_stage_one, &profile.rf2_stage_two] {
         if valid_entity(id) && !ids.contains(id) {
             ids.push(id.clone());
         }
@@ -452,10 +456,10 @@ fn set_entities(window: &SettingsWindow, profile: &Profile, mut ids: Vec<String>
     ids.dedup();
     ids.insert(0, UNSELECTED.into());
     let index = |id: &str| ids.iter().position(|v| v == id).unwrap_or(0) as i32;
-    let one = index(&profile.light_one);
-    let two = index(&profile.light_two);
-    let rf2_one = index(&profile.rf2_light_one);
-    let rf2_two = index(&profile.rf2_light_two);
+    let one = index(&profile.stage_one);
+    let two = index(&profile.stage_two);
+    let rf2_one = index(&profile.rf2_stage_one);
+    let rf2_two = index(&profile.rf2_stage_two);
     if window
         .get_ha_entities()
         .iter()
@@ -467,17 +471,17 @@ fn set_entities(window: &SettingsWindow, profile: &Profile, mut ids: Vec<String>
             ids.into_iter().map(SharedString::from).collect::<Vec<_>>(),
         )));
     }
-    if window.get_ha_light_one() != one {
-        window.set_ha_light_one(one);
+    if window.get_ha_stage_one() != one {
+        window.set_ha_stage_one(one);
     }
-    if window.get_ha_light_two() != two {
-        window.set_ha_light_two(two);
+    if window.get_ha_stage_two() != two {
+        window.set_ha_stage_two(two);
     }
-    if window.get_ha_rf2_light_one() != rf2_one {
-        window.set_ha_rf2_light_one(rf2_one);
+    if window.get_ha_rf2_stage_one() != rf2_one {
+        window.set_ha_rf2_stage_one(rf2_one);
     }
-    if window.get_ha_rf2_light_two() != rf2_two {
-        window.set_ha_rf2_light_two(rf2_two);
+    if window.get_ha_rf2_stage_two() != rf2_two {
+        window.set_ha_rf2_stage_two(rf2_two);
     }
 }
 
@@ -490,7 +494,7 @@ fn current_ids(window: &SettingsWindow) -> Vec<String> {
         .collect()
 }
 
-pub fn attach(window: &SettingsWindow, tray: &BridgeTray, runtime: Handle, manager: Arc<Manager>) {
+pub fn attach(window: &SettingsWindow, runtime: Handle, manager: Arc<Manager>) {
     runtime.spawn(manager.clone().refresh_catalog());
     let (_, profile) = manager.snapshot();
     window.set_ha_url(profile.url.clone().into());
@@ -543,18 +547,18 @@ pub fn attach(window: &SettingsWindow, tray: &BridgeTray, runtime: Handle, manag
             url,
             token,
             enabled: true,
-            light_one: if same_server {
-                old.light_one
+            stage_one: if same_server {
+                old.stage_one
             } else {
                 String::new()
             },
-            light_two: if same_server {
-                old.light_two
+            stage_two: if same_server {
+                old.stage_two
             } else {
                 String::new()
             },
-            rf2_light_one: if same_server { old.rf2_light_one } else { String::new() },
-            rf2_light_two: if same_server { old.rf2_light_two } else { String::new() },
+            rf2_stage_one: if same_server { old.rf2_stage_one } else { String::new() },
+            rf2_stage_two: if same_server { old.rf2_stage_two } else { String::new() },
         };
         w.set_ha_busy(true);
         w.set_ha_message("Checking connection...".into());
@@ -635,22 +639,22 @@ pub fn attach(window: &SettingsWindow, tray: &BridgeTray, runtime: Handle, manag
             return;
         }
         let other = match slot {
-            1 => &next.light_two,
-            2 => &next.light_one,
-            3 => &next.rf2_light_two,
-            4 => &next.rf2_light_one,
+            1 => &next.stage_two,
+            2 => &next.stage_one,
+            3 => &next.rf2_stage_two,
+            4 => &next.rf2_stage_one,
             _ => return,
         };
         if !value.is_empty() && &value == other {
-            w.set_ha_message("Select a different entity for each light in this receiver".into());
+            w.set_ha_message("Select a different entity for each stage in this group".into());
             set_entities(&w, &next, ids);
             return;
         }
         match slot {
-            1 => next.light_one = value,
-            2 => next.light_two = value,
-            3 => next.rf2_light_one = value,
-            4 => next.rf2_light_two = value,
+            1 => next.stage_one = value,
+            2 => next.stage_two = value,
+            3 => next.rf2_stage_one = value,
+            4 => next.rf2_stage_two = value,
             _ => return,
         }
         match m.save(next) {
@@ -663,7 +667,6 @@ pub fn attach(window: &SettingsWindow, tray: &BridgeTray, runtime: Handle, manag
     });
 
     let weak = window.as_weak();
-    let tray_weak = tray.as_weak();
     runtime.spawn(async move {
         let mut epoch = u64::MAX;
         let mut ids = Vec::<String>::new();
@@ -675,8 +678,6 @@ pub fn attach(window: &SettingsWindow, tray: &BridgeTray, runtime: Handle, manag
                 last_discovery = None;
                 ids.clear();
             }
-            let mut one = "Offline";
-            let mut two = "Offline";
             let mut status = "Disconnected".to_owned();
             if p.enabled {
                 let c = manager.make_connection(p.clone());
@@ -688,42 +689,16 @@ pub fn attach(window: &SettingsWindow, tray: &BridgeTray, runtime: Handle, manag
                             ids = states.keys().cloned().collect();
                             last_discovery = Some(std::time::Instant::now());
                             status = "Connected".into();
-                            one = if p.light_one.is_empty() {
-                                "No selection"
-                            } else {
-                                states
-                                    .get(&p.light_one)
-                                    .map(|s| state_label(s))
-                                    .unwrap_or("Unavailable")
-                            };
-                            two = if p.light_two.is_empty() {
-                                "No selection"
-                            } else {
-                                states
-                                    .get(&p.light_two)
-                                    .map(|s| state_label(s))
-                                    .unwrap_or("Unavailable")
-                            };
                         }
                         Err(e) => {
                             status = format!("Offline: {e}");
                         }
                     }
                 } else {
-                    let (health, a, b) = tokio::join!(c.health(), c.state(1), c.state(2));
+                    let health = c.health().await;
                     match health {
                         Ok(()) => {
                             status = "Connected".into();
-                            one = if p.light_one.is_empty() {
-                                "No selection"
-                            } else {
-                                a.unwrap_or("Unavailable")
-                            };
-                            two = if p.light_two.is_empty() {
-                                "No selection"
-                            } else {
-                                b.unwrap_or("Unavailable")
-                            };
                         }
                         Err(e) => {
                             status = format!("Offline: {e}");
@@ -733,7 +708,6 @@ pub fn attach(window: &SettingsWindow, tray: &BridgeTray, runtime: Handle, manag
                 }
             }
             let m = manager.clone();
-            let tray = tray_weak.clone();
             let model_ids = ids.clone();
             if weak
                 .upgrade_in_event_loop(move |w| {
@@ -743,12 +717,6 @@ pub fn attach(window: &SettingsWindow, tray: &BridgeTray, runtime: Handle, manag
                     w.set_ha_status(status.into());
                     if p.enabled && !w.get_ha_busy() {
                         set_entities(&w, &p, model_ids);
-                    }
-                    if let Some(tray) = tray.upgrade() {
-                        tray.set_light_one_name(if p.light_one.is_empty() { "Group light 1".into() } else { p.light_one.clone().into() });
-                        tray.set_light_two_name(if p.light_two.is_empty() { "Group light 2".into() } else { p.light_two.clone().into() });
-                        tray.set_light_one(one.into());
-                        tray.set_light_two(two.into());
                     }
                 })
                 .is_err()

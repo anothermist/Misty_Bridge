@@ -114,7 +114,7 @@ pub fn config_dir() -> PathBuf {
         .join("Misty/Bridge")
 }
 
-fn atomic_write(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+pub(crate) fn atomic_write(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
     let tmp = path.with_extension("misty-tmp");
     let mut f = OpenOptions::new()
         .write(true)
@@ -360,7 +360,7 @@ impl General {
                     let _ = weak.upgrade_in_event_loop(move |window| {
                         window.set_general_status(
                             if ok {
-                                "Sound test completed"
+                                ""
                             } else {
                                 "Sound playback failed: check paplay, pw-play or aplay"
                             }
@@ -571,7 +571,7 @@ impl General {
                     index,
                     feedback: Some(w.as_weak()),
                 }) {
-                    Ok(()) => w.set_general_status("Playing sound...".into()),
+                    Ok(()) => w.set_general_status("".into()),
                     Err(e) => w.set_general_status(format!("Sound test failed: {e}").into()),
                 }
             }

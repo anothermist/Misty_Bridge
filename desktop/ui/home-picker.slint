@@ -3,6 +3,8 @@ import { ActionGroup } from "action-picker.slint";
 
 export component HomePicker inherits Rectangle {
     callback interaction-sound();
+
+    in property <length> action-width: 0px;
     in property <[string]> targets;
     in property <[ActionGroup]> action-groups;
     in property <int> saved-target: 0;
@@ -41,9 +43,10 @@ export component HomePicker inherits Rectangle {
             model: root.target-index >= 0 && root.target-index < root.action-groups.length ? root.action-groups[root.target-index].labels : ["Select device"];
             current-index <=> root.action-index;
             enabled: root.selectable && root.target-index >= 0;
-            min-width: 0px;
-            preferred-width: 0px;
-            horizontal-stretch: 1;
+            min-width: root.action-width;
+            preferred-width: root.action-width;
+            max-width: root.action-width > 0px ? root.action-width : 100000px;
+            horizontal-stretch: root.action-width > 0px ? 0 : 1;
             selected(value) => { root.interaction-sound(); if root.current-target != "" && value != "" { root.commit(root.current-target, value); } }
         }
     }

@@ -5,30 +5,19 @@ export component BridgeTray inherits SystemTrayIcon {
     icon: root.icon-style == 0 ? @image-url("assets/icons/mono-light.svg") : root.icon-style == 1 ? @image-url("assets/icons/mono-dark.svg") : root.icon-style == 3 ? @image-url("assets/icons/blue.svg") : root.icon-style == 4 ? @image-url("assets/icons/indigo.svg") : root.icon-style == 5 ? @image-url("assets/icons/cyan.svg") : root.icon-style == 6 ? @image-url("assets/icons/teal.svg") : root.icon-style == 7 ? @image-url("assets/icons/green.svg") : root.icon-style == 8 ? @image-url("assets/icons/lime.svg") : root.icon-style == 9 ? @image-url("assets/icons/yellow.svg") : root.icon-style == 10 ? @image-url("assets/icons/orange.svg") : root.icon-style == 11 ? @image-url("assets/icons/red.svg") : root.icon-style == 12 ? @image-url("assets/icons/pink.svg") : root.icon-style == 13 ? @image-url("assets/icons/brown.svg") : root.icon-style == 14 ? @image-url("assets/icons/slate.svg") : @image-url("assets/icons/purple.svg");
     tooltip: "Misty Bridge";
 
-    in property <string> light-one-name: "Group light 1";
-    in property <string> light-two-name: "Group light 2";
-    in property <string> light-one: "Connecting...";
-    in property <string> light-two: "Connecting...";
-
-    callback toggle-one();
-    callback toggle-two();
+    in property <[string]> action-labels;
+    callback activate-action(int);
     callback open-settings();
     callback quit();
 
     Menu {
-        MenuItem {
-            title: root.light-one-name + " - " + root.light-one;
-            enabled: root.light-one == "ON" || root.light-one == "OFF";
-            activated => { root.toggle-one(); }
+        for label[index] in root.action-labels: MenuItem {
+            title: label;
+            activated => { root.activate-action(index); }
         }
 
-        MenuItem {
-            title: root.light-two-name + " - " + root.light-two;
-            enabled: root.light-two == "ON" || root.light-two == "OFF";
-            activated => { root.toggle-two(); }
-        }
+        if root.action-labels.length > 0: MenuSeparator {}
 
-        MenuSeparator {}
 
         MenuItem {
             title: "Settings";

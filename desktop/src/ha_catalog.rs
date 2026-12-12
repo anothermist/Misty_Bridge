@@ -3,10 +3,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub const GROUP_LABELS: [&str; 2] = ["RF1 lighting group", "RF2 lighting group"];
+pub const GROUP_LABELS: [&str; 2] = ["RF1 control group", "RF2 control group"];
 pub const GROUP_ACTIONS: [&str; 8] = [
-    "Disabled", "Toggle light 1", "Toggle light 2", "Turn all lights on",
-    "Turn all lights off", "Increase light level", "Decrease light level", "Toggle all lights",
+    "Disabled", "Toggle stage 1", "Toggle stage 2", "Turn all devices on",
+    "Turn all devices off", "Increase", "Decrease", "Toggle all devices",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

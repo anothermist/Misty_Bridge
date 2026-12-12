@@ -34,6 +34,7 @@ enum Mode {
 }
 
 enum Command {
+    Tray(crate::tray_actions::TrayAction),
     ClearLog,
     Auto,
     Manual(String),
@@ -296,13 +297,14 @@ fn home_model(rows: Vec<HomeRow>) -> ModelRc<crate::HomeBindingRow> {
 
 pub fn setup(
     window: &SettingsWindow,
+    tray: &crate::BridgeTray,
     runtime: Handle,
     action_tx: mpsc::Sender<HomeRequest>,
     mut bindings: Bindings,
     general: crate::general::General,
     ha: Arc<Manager>,
     mut scripts: crate::scripts::Scripts,
-) {
+) -> Result<(), Box<dyn std::error::Error>> {
     let groups: Vec<(String, Vec<String>)> = crate::pc::GROUPS
         .iter()
         .map(|(name, items)| {
@@ -332,7 +334,14 @@ pub fn setup(
 
     let (tx, mut commands) = mpsc::unbounded_channel::<Command>();
 
-    // Both lighting groups have explicit target indices, before HA entities.
+    let tray_sender = tx.clone();
+    crate::tray_actions::attach(
+        window, tray, ha.clone(), general.clone(),
+        move |action| { let _ = tray_sender.send(Command::Tray(action)); },
+    )?;
+
+
+    // Both control groups have explicit target indices, before HA entities.
     window.set_home_targets(model(GROUP_LABELS.iter().map(|s| (*s).to_owned()).collect()));
     window.set_home_target_groups(ModelRc::new(VecModel::from(
         GROUP_LABELS.iter().map(|_| crate::ActionGroup {
@@ -445,6 +454,8 @@ pub fn setup(
             port_file.with_file_name("key-modes.json")
         );
         let mut previous_scripts = None::<(String, Vec<crate::scripts::Row>, Vec<crate::scripts::Row>)>;
+        let mut previous_tray_sources = None;
+        let mut previous_tray_catalog = None::<Catalog>;
         let mut previous_home = None::<(String, Catalog, Vec<HomeRow>, Vec<HomeRow>)>;
         let mut previous_ir_rows =
             None::<(String, Vec<(String, String, Action)>)>;
@@ -543,6 +554,63 @@ pub fn setup(
                     let Some(command) = command else { break; };
 
                     let new_mode = match command {
+
+                        Command::Tray(action) => {
+                            use crate::tray_actions::TrayAction;
+                            match action {
+
+                                TrayAction::Binding { uid, input, computer } => {
+                                    let action = if computer {
+                                        bindings.get_pc(&uid, &input)
+                                    } else {
+                                        bindings.get(&uid, &input)
+                                    };
+
+                                    if action == Action::Disabled
+                                        || matches!(action, Action::Pc(_)) != computer
+                                    {
+                                        append(&mut log, format!(
+                                            "[{uid}] TRAY ERROR > Action unavailable"
+                                        ));
+                                    } else if computer && !sessions.get(&uid)
+                                        .is_some_and(|session| session.connected)
+                                    {
+                                        append(&mut log, format!(
+                                            "[{uid}] TRAY ERROR > Controller not connected"
+                                        ));
+                                    } else {
+                                        dispatch(
+                                            action,
+                                            bindings.direct(&uid, &input),
+                                            bindings.group_rf2(&uid, &input),
+                                            &uid,
+                                            sessions.get(&uid),
+                                            &action_tx,
+                                            &mut key_modes,
+                                            &general,
+                                            &mut log,
+                                        );
+                                    }
+                                }
+
+                                TrayAction::Direct(binding) => {
+                                    dispatch(Action::Direct, Some(binding), false,
+                                        "TRAY", None, &action_tx,
+                                        &mut key_modes, &general, &mut log);
+                                }
+                                TrayAction::Group { .. }
+                                | TrayAction::Computer { .. } => {}
+                                TrayAction::Script { uid, input } => {
+                                    if let Some(entry) = scripts.get(&uid, &input) {
+                                        let _ = run_script(entry, &uid, &mut log, &script_reports);
+                                    } else {
+                                        append(&mut log, format!("[{uid}] TRAY ERROR > Script not found"));
+                                    }
+                                }
+                            }
+                            None
+                        }
+
                         Command::ClearLog => {
                             log.clear();
                             None
@@ -873,7 +941,25 @@ pub fn setup(
             let scripts_changed = previous_scripts.as_ref() != Some(&script_snapshot);
             if scripts_changed { previous_scripts = Some(script_snapshot); }
             let ir_rows = bindings.ir_rows(&uid);
-            let mut catalog = ha.catalog();
+
+
+            let tray_sources = bindings.tray_sources();
+            let tray_sources_changed =
+                previous_tray_sources.as_ref() != Some(&tray_sources);
+
+            if tray_sources_changed {
+                previous_tray_sources = Some(tray_sources.clone());
+            }
+
+            let tray_catalog = ha.catalog();
+            let tray_catalog_changed =
+                previous_tray_catalog.as_ref() != Some(&tray_catalog);
+
+            if tray_catalog_changed {
+                previous_tray_catalog = Some(tray_catalog.clone());
+            }
+
+            let mut catalog = tray_catalog.clone();
             // Preserve the saved entity's identity while disconnected or absent.
             // Synthetic entries are never used by Manager to resolve or execute actions.
             for input in actions::INPUTS {
@@ -951,6 +1037,51 @@ pub fn setup(
                         window.set_computer_ir_assignments(make_model(computer_rows));
                     }
 
+
+
+                    if tray_sources_changed {
+                        let (home, computer) = tray_sources;
+
+                        window.set_tray_import_home_keys(model(
+                            home.iter().map(|(_, key)| key.clone()).collect()
+                        ));
+
+                        window.set_tray_import_home_labels(model(
+                            home.into_iter().map(|(label, _)| label).collect()
+                        ));
+
+                        window.set_tray_import_computer_keys(model(
+                            computer.iter().map(|(_, key)| key.clone()).collect()
+                        ));
+
+                        window.set_tray_import_computer_labels(model(
+                            computer.into_iter().map(|(label, _)| label).collect()
+                        ));
+                    }
+
+                    if tray_catalog_changed {
+                        let targets = tray_catalog.targets.iter()
+                            .filter(|target| !target.actions.is_empty())
+                            .collect::<Vec<_>>();
+
+                        let labels = targets.iter()
+                            .map(|target| target.label.clone())
+                            .collect();
+
+                        let groups = targets.iter()
+                            .map(|target| crate::ActionGroup {
+                                labels: model(target.actions.iter()
+                                    .map(|action| action.label.clone())
+                                    .collect()),
+                            })
+                            .collect::<Vec<_>>();
+
+                        window.set_tray_home_groups(
+                            ModelRc::new(VecModel::from(groups))
+                        );
+                        window.set_tray_home_targets(model(labels));
+                    }
+
                     if catalog_changed {
                         let labels = GROUP_LABELS.iter().map(|s| (*s).to_owned()).chain(catalog.targets.iter().map(|t| t.label.clone())).collect();
                         let groups = GROUP_LABELS.iter().map(|_| crate::ActionGroup {
@@ -963,6 +1094,23 @@ pub fn setup(
                         window.set_home_catalog_error(catalog.error.into());
                     }
                     if scripts_changed {
+                        let rows = script_rf.iter().chain(script_ir.iter())
+                            .filter(|row| !row.command.trim().is_empty())
+                            .collect::<Vec<_>>();
+
+                        window.set_tray_script_inputs(model(
+                            rows.iter().map(|row| row.input.clone()).collect()
+                        ));
+                        window.set_tray_script_labels(model(
+                            rows.iter().map(|row| {
+                                if row.note.is_empty() {
+                                    row.input.clone()
+                                } else {
+                                    format!("{} / {}", row.note, row.input)
+                                }
+                            }).collect()
+                        ));
+
                         window.set_script_rf1(script_model(script_rf[..4].to_vec()));
                         window.set_script_rf2(script_model(script_rf[4..].to_vec()));
                         window.set_script_ir(script_model(script_ir));
@@ -986,4 +1134,5 @@ pub fn setup(
             }
         }
     });
+    Ok(())
 }
