@@ -3,7 +3,7 @@ name: Linux packages
 on:
   workflow_dispatch:
   push:
-    tags: ['v*']
+    tags: ['v*', '!v*-dev*', '!v*-pre-alpha*']
 
 permissions:
   contents: read
@@ -64,7 +64,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' && !contains(github.ref_name, '-dev') && !contains(github.ref_name, '-pre-alpha')
     needs: [build, firmware]
     runs-on: ubuntu-24.04
     permissions:
