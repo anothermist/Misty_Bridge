@@ -49,6 +49,11 @@ enum Command {
     SetHomeAction(String, String, String, String, String, bool),
     SetIrAction(String, String, String, String, bool, bool),
     SetScript(String, String, String, String, bool),
+    NamedScriptSubmit(String, String, String, i32),
+    MacroEdit(String, i32, i32, i32, String, String),
+    IrLinkEdit(String, String, bool, String, bool, i32),
+    IrLinkRun(String, crate::ir_links::Target),
+    RfLinkEdit(String, String, String, i32, String, bool),
     ScriptFinished(String, String),
 }
 
@@ -454,6 +459,58 @@ pub fn setup(
 
     let (tx, mut commands) = mpsc::unbounded_channel::<Command>();
 
+    let mut named_scripts = crate::scripts::NamedScripts::load()?;
+
+    let mut macro_store = crate::macros::Store::load()?;
+
+    let mut ir_links = crate::ir_links::Links::load()?;
+
+    let sender = tx.clone();
+    window.on_ir_link_edit(move |uid, code, is_macro, id, increase, op| {
+        let _ = sender.send(Command::IrLinkEdit(
+            uid.to_string(), code.to_string(), is_macro,
+            id.to_string(), increase, op,
+        ));
+    });
+
+    let sender = tx.clone();
+    window.on_rf_edit(move |uid, input, note, category, target, action, test| {
+        let command = match category {
+            0 | 1 => Command::SetHomeAction(
+                uid.to_string(), input.to_string(),
+                note.to_string(), target.to_string(),
+                action.to_string(), test,
+            ),
+            _ => Command::RfLinkEdit(
+                uid.to_string(), input.to_string(),
+                note.to_string(), category,
+                target.to_string(), test,
+            ),
+        };
+
+        let _ = sender.send(command);
+    });
+
+
+
+    let sender = tx.clone();
+    window.on_macro_command(move |id, op, step, index, value, key| {
+        let _ = sender.send(Command::MacroEdit(
+            id.to_string(), op, step, index,
+            value.to_string(), key.to_string(),
+        ));
+    });
+
+
+    let sender = tx.clone();
+    window.on_named_script_submit(move |id, name, command, operation| {
+        let _ = sender.send(Command::NamedScriptSubmit(
+            id.to_string(), name.to_string(),
+            command.to_string(), operation,
+        ));
+    });
+
+
     let tray_sender = tx.clone();
     crate::tray_actions::attach(
         window, tray, ha.clone(), general.clone(),
@@ -604,12 +661,23 @@ pub fn setup(
             port_file.with_file_name("key-modes.json")
         );
         let mut previous_scripts = None::<(String, Vec<crate::scripts::Row>, Vec<crate::scripts::Row>)>;
+        let mut previous_named_scripts = None;
+        let mut previous_macro_view = None;
+        let mut previous_rf_view = None;
+        let mut previous_rf_computer = None;
+        let mut previous_ir_links = None;
+        let mut ir_link_status = String::new();
+
+        let mut previous_macro_sources = None;
+        let mut macro_status = String::new();
+
         let mut previous_tray_sources = None;
         let mut previous_tray_catalog = None::<Catalog>;
         let mut previous_home = None::<(String, Catalog, Vec<HomeRow>, Vec<HomeRow>)>;
         let mut previous_ir_rows =
             None::<(String, Vec<(String, String, Action)>)>;
 
+        let mut last_rf = BTreeMap::<String, String>::new();
         let mut ir_seen = BTreeMap::<String, (String, Instant)>::new();
         let mut ir_verify = BTreeMap::<String, (String, u8)>::new();
         let mut action_status = "".to_owned();
@@ -766,6 +834,19 @@ pub fn setup(
                                 }
                                 TrayAction::Group { .. }
                                 | TrayAction::Computer { .. } => {}
+                                TrayAction::NamedScript { id } => {
+                                    if let Some(entry) = named_scripts.get(&id) {
+                                        let _ = run_script(
+                                            entry, &format!("Script / {}", entry.note),
+                                            &mut log, &script_reports
+                                        );
+                                    } else {
+                                        append(&mut log,
+                                            "[TRAY] Script not found".into()
+                                        );
+                                    }
+                                }
+
                                 TrayAction::Script { uid, input } => {
                                     if let Some(entry) = scripts.get(&uid, &input) {
                                         let _ = run_script(entry, &uid, &mut log, &script_reports);
@@ -974,6 +1055,259 @@ pub fn setup(
                             None
                         }
 
+                        Command::NamedScriptSubmit(id, name, command, operation) => {
+                            let result = (|| -> Result<(), String> {
+                                match operation {
+                                    0 => named_scripts.put(
+                                        &id,
+                                        crate::scripts::NamedScripts::entry(
+                                            &name, &command
+                                        )?
+                                    ),
+                                    1 => {
+                                        let entry = crate::scripts::NamedScripts::entry(
+                                            &name, &command
+                                        )?;
+                                        run_script(
+                                            &entry, &format!("Script / {}", entry.note),
+                                            &mut log, &script_reports
+                                        )
+                                    }
+                                    2 => named_scripts.remove(&id),
+                                    _ => Err("Invalid script operation".into()),
+                                }
+                            })();
+
+                            if result.is_ok() && operation == 0 && id.is_empty() {
+                                let _ = weak.upgrade_in_event_loop(move |window| {
+                                    if window.get_new_script_name().as_str() == name.as_str()
+                                        && window.get_new_script_command().as_str() == command.as_str()
+                                    {
+                                        window.set_new_script_name("".into());
+                                        window.set_new_script_command("".into());
+                                    }
+                                });
+                            }
+
+                            action_status = result.err().unwrap_or_default();
+                            None
+                        }
+
+                        Command::MacroEdit(id, op, step, index, value, key) => {
+                            let sources = crate::macros::sources(
+                                &bindings, &named_scripts
+                            );
+
+                            match macro_store.edit_row(&id, op, step, index, &value, &key, &sources) {
+                                Ok(actions) => {
+                                    macro_status.clear();
+
+                                    if op == 0 {
+                                        let _ = weak.upgrade_in_event_loop(
+                                            move |window| {
+                                                if window.get_macro_name().as_str()
+                                                    == value.as_str()
+                                                {
+                                                    window.set_macro_name("".into());
+                                                    window.set_macro_create_reset(
+                                                        window.get_macro_create_reset()
+                                                            .wrapping_add(1)
+                                                    );
+
+                                                }
+                                            }
+                                        );
+                                    }
+
+                                    if !actions.is_empty() {
+                                        append(&mut log, format!(
+                                            "[Macro] Queued {} actions",
+                                            actions.len()
+                                        ));
+                                    }
+
+                                    for action in actions {
+                                        let _ = script_reports.send(
+                                            Command::Tray(action)
+                                        );
+                                    }
+                                }
+                                Err(e) => macro_status = e,
+                            }
+
+                            None
+                        }
+
+                        Command::RfLinkEdit(uid, input, note, category, id, test) => {
+                            let result = (|| -> Result<(), String> {
+                                if !sessions.get(&uid)
+                                    .is_some_and(|s| s.connected)
+                                    || !actions::INPUTS.contains(&input.as_str())
+                                {
+                                    return Err("Invalid RF input or controller".into());
+                                }
+
+                                let target = match category {
+                                    2 => {
+                                        named_scripts.get(&id)
+                                            .ok_or("Script not found")?;
+                                        crate::ir_links::Target::Script(id)
+                                    }
+                                    3 => {
+                                        if !macro_store.choices().iter()
+                                            .any(|(key, _)| key == &id)
+                                        {
+                                            return Err("Macro not found".into());
+                                        }
+
+                                        crate::ir_links::Target::Macro {
+                                            id, increase: true,
+                                        }
+                                    }
+                                    4 => {
+                                        if !bindings.tray_sources().1.iter()
+                                            .any(|(_, key)| key == &id)
+                                        {
+                                            return Err("Computer action not found".into());
+                                        }
+
+                                        crate::ir_links::Target::Computer(id)
+                                    }
+                                    _ => return Err("Invalid category".into()),
+                                };
+
+                                if test {
+                                    for action in target.resolve(
+                                        &bindings, &named_scripts, &mut macro_store
+                                    )? {
+                                        let _ = script_reports.send(
+                                            Command::Tray(action)
+                                        );
+                                    }
+                                } else {
+                                    bindings.set_rf_link(
+                                        &uid, &input, target, &note
+                                    )?;
+                                }
+
+                                Ok(())
+                            })();
+
+                            action_status = result.err().unwrap_or_default();
+                            None
+                        }
+
+                        Command::IrLinkRun(uid, target) => {
+                            match target.resolve(
+                                &bindings, &named_scripts, &mut macro_store
+                            ) {
+                                Ok(actions) => {
+                                    for action in actions {
+                                        let _ = script_reports.send(
+                                            Command::Tray(action)
+                                        );
+                                    }
+                                }
+                                Err(e) => append(&mut log, format!(
+                                    "[{uid}] IR ACTION ERROR > {e}"
+                                )),
+                            }
+                            None
+                        }
+
+                        Command::IrLinkEdit(uid, code, is_macro, id, increase, op) => {
+                            let result = (|| -> Result<(), String> {
+                                let target = if is_macro {
+                                    crate::ir_links::Target::Macro { id, increase }
+                                } else {
+                                    crate::ir_links::Target::Script(id)
+                                };
+
+                                match op {
+                                    0 => {
+                                        if !sessions.get(&uid)
+                                            .is_some_and(|s| s.connected)
+                                        {
+                                            return Err("Controller not connected".into());
+                                        }
+
+                                        if !ir_verify.get(&uid).is_some_and(
+                                            |(seen, count)| *count == 3
+                                                && actions::ir_key(seen)
+                                                    == actions::ir_key(&code)
+                                        ) {
+                                            return Err("Confirm IR code three times".into());
+                                        }
+
+                                        match &target {
+                                            crate::ir_links::Target::Computer(_) => {
+                                                return Err("Invalid IR target".into());
+                                            }
+                                            crate::ir_links::Target::Script(id) => {
+                                                named_scripts.get(id)
+                                                    .ok_or("Script not found")?;
+                                            }
+                                            crate::ir_links::Target::Macro { id, .. } => {
+                                                if !macro_store.choices().iter()
+                                                    .any(|(key, _)| key == id)
+                                                {
+                                                    return Err("Macro not found".into());
+                                                }
+                                            }
+                                        }
+
+                                        ir_links.set(
+                                            &uid, &code, is_macro, Some(target)
+                                        )?;
+                                    }
+
+                                    1 | 3 => {
+                                        let target = if op == 3 {
+                                            ir_links.targets(&uid, &code)
+                                                .into_iter()
+                                                .find(|t| t.is_macro() == is_macro)
+                                                .ok_or("Assignment not found")?
+                                        } else {
+                                            target
+                                        };
+
+                                        for action in target.resolve(
+                                            &bindings, &named_scripts, &mut macro_store
+                                        )? {
+                                            let _ = script_reports.send(
+                                                Command::Tray(action)
+                                            );
+                                        }
+                                    }
+
+                                    2 => ir_links.set(
+                                        &uid, &code, is_macro, None
+                                    )?,
+
+                                    _ => return Err("Invalid operation".into()),
+                                }
+
+                                Ok(())
+                            })();
+
+                            if op == 0 && result.is_ok() {
+                                ir_verify.remove(&uid);
+
+                                let _ = weak.upgrade_in_event_loop(move |window| {
+                                    if window.get_action_uid().as_str() == uid.as_str() {
+                                        window.set_ir_link_index(0);
+                                        window.set_ir_last_code("".into());
+                                        window.set_ir_confirmations(0);
+                                        window.set_ir_progress("0/3".into());
+
+                                    }
+                                });
+                            }
+
+                            ir_link_status = result.err().unwrap_or_default();
+                            None
+                        }
+
                         Command::ScriptFinished(uid, message) => {
                             if message.starts_with("Script completed: ") {
                                 general.play_action();
@@ -1149,7 +1483,13 @@ pub fn setup(
                                             let home = bindings.get(&key, &input);
                                             let pc = bindings.get_pc(&key, &input);
                                             let script = scripts.get(&key, &input);
-                                            if home != Action::Disabled || pc != Action::Disabled || script.is_some() {
+                                            let linked = ir_links.targets(&key, &code);
+
+                                            if home != Action::Disabled
+                                                || pc != Action::Disabled
+                                                || script.is_some()
+                                                || !linked.is_empty()
+                                            {
                                                 if let Some(session) = sessions.get(&key) {
                                                     let _ = session.sender.try_send(format!("IR KNOWN {code}"));
                                                 }
@@ -1160,19 +1500,47 @@ pub fn setup(
                                                         }
                                                     }
                                                     if let Some(entry) = script { let _ = run_script(entry, &key, &mut log, &script_reports); }
+                                                    for target in linked {
+                                                        let _ = script_reports.send(
+                                                            Command::IrLinkRun(
+                                                                key.clone(), target
+                                                            )
+                                                        );
+                                                    }
                                                 }
                                             }
                                         }
                                     }
 
                                     if actions::INPUTS.contains(&input) {
+                                        last_rf.insert(
+                                            key.clone(), input.to_owned()
+                                        );
+
                                         general.play_key();
-                                        for action in [bindings.get(&key, input), bindings.get_pc(&key, input)] {
+
+                                        if let Some(target) =
+                                            bindings.rf_link(&key, input)
+                                        {
+                                            let _ = script_reports.send(
+                                                Command::IrLinkRun(
+                                                    key.clone(), target.clone()
+                                                )
+                                            );
+                                        } else {
+                                            let action = bindings.get(&key, input);
+
                                             if action != Action::Disabled {
-                                                dispatch(action, bindings.direct(&key, input), bindings.group_rf2(&key, input), &key, sessions.get(&key), &action_tx, &mut key_modes, &general, &mut log);
+                                                dispatch(
+                                                    action,
+                                                    bindings.direct(&key, input),
+                                                    bindings.group_rf2(&key, input),
+                                                    &key, sessions.get(&key),
+                                                    &action_tx, &mut key_modes,
+                                                    &general, &mut log,
+                                                );
                                             }
                                         }
-                                        if let Some(entry) = scripts.get(&key, input) { let _ = run_script(entry, &key, &mut log, &script_reports); }
                                     }
                                 }
                             }
@@ -1299,10 +1667,61 @@ pub fn setup(
                 .cloned()
                 .unwrap_or_default();
 
+            let last_rf_input = last_rf.get(&uid)
+                .cloned().unwrap_or_default();
+
             let (ir_code, ir_count) = ir_verify.get(&uid)
                 .map(|(code, count)| (code.clone(), *count as i32))
                 .unwrap_or_default();
             let ir_progress = format!("{ir_count}/3");
+
+            let macro_sources = crate::macros::sources(
+                &bindings, &named_scripts
+            );
+
+            let macro_view = macro_store.view(
+                &macro_sources, &macro_status
+            );
+
+            let macro_sources_changed =
+                previous_macro_sources.as_ref() != Some(&macro_sources);
+
+            let macro_view_changed =
+                previous_macro_view.as_ref() != Some(&macro_view);
+
+            if macro_sources_changed {
+                previous_macro_sources = Some(macro_sources.clone());
+            }
+
+            if macro_view_changed {
+                previous_macro_view = Some(macro_view.clone());
+            }
+
+            let named_rows = named_scripts.rows();
+
+            let ir_snapshot = (
+                named_rows.iter().map(|row|
+                    (row.input.clone(), row.note.clone())
+                ).collect::<Vec<_>>(),
+                macro_store.choices(),
+                ir_links.rows(&uid, &named_scripts, &macro_store, false),
+                ir_links.rows(&uid, &named_scripts, &macro_store, true),
+                ir_link_status.clone(),
+            );
+
+            let ir_links_changed =
+                previous_ir_links.as_ref() != Some(&ir_snapshot);
+
+            if ir_links_changed {
+                previous_ir_links = Some(ir_snapshot.clone());
+            }
+
+            let named_changed =
+                previous_named_scripts.as_ref() != Some(&named_rows);
+
+            if named_changed {
+                previous_named_scripts = Some(named_rows.clone());
+            }
 
             let (script_rf, script_ir) = scripts.rows(&uid);
             let script_snapshot = (uid.clone(), script_rf.clone(), script_ir.clone());
@@ -1344,6 +1763,66 @@ pub fn setup(
             let home_ir = ir_rows.iter().filter(|(_, _, action)| !matches!(action, Action::Pc(_)))
                 .map(|(code, note, _)| home_row(&bindings, &uid, &format!("IR1 HASH {code}"), code, note, &catalog))
                 .collect::<Vec<_>>();
+            let computer_choices = bindings.tray_sources().1;
+
+            let rf_computer_changed =
+                previous_rf_computer.as_ref() != Some(&computer_choices);
+
+            if rf_computer_changed {
+                previous_rf_computer = Some(computer_choices.clone());
+            }
+
+            let macro_choices = macro_store.choices();
+
+            let rf_view = rf_rows.iter().map(|row| {
+                let (category, target, action) =
+                    match bindings.rf_link(&uid, &row.input) {
+                        Some(crate::ir_links::Target::Computer(id)) => (
+                            4,
+                            computer_choices.iter()
+                                .position(|(_, key)| key == id)
+                                .map(|i| i as i32 + 1).unwrap_or(0),
+                            0,
+                        ),
+
+                        Some(crate::ir_links::Target::Script(id)) => (
+                            2,
+                            named_rows.iter().position(|r| &r.input == id)
+                                .map(|i| i as i32 + 1).unwrap_or(0),
+                            0,
+                        ),
+
+                        Some(crate::ir_links::Target::Macro { id, .. }) => (
+                            3,
+                            macro_choices.iter().position(|(key, _)| key == id)
+                                .map(|i| i as i32 + 1).unwrap_or(0),
+                            0,
+                        ),
+
+                        None if bindings.get(&uid, &row.input)
+                            == Action::Disabled => (0, 0, 0),
+
+                        None => (
+                            1,
+                            if row.target_index >= 2 {
+                                row.target_index - 1
+                            } else { -1 },
+                            if row.target_index >= 2 {
+                                row.action_index
+                            } else { -1 },
+                        ),
+                    };
+
+                (row.clone(), category, target, action)
+            }).collect::<Vec<_>>();
+
+            let rf_view_changed =
+                previous_rf_view.as_ref() != Some(&rf_view);
+
+            if rf_view_changed {
+                previous_rf_view = Some(rf_view.clone());
+            }
+
             let home_snapshot = (uid.clone(), catalog.clone(), rf_rows.clone(), home_ir.clone());
             let home_changed = previous_home.as_ref() != Some(&home_snapshot);
             let catalog_changed = previous_home.as_ref().is_none_or(|(_, old, _, _)| old != &catalog);
@@ -1406,6 +1885,7 @@ pub fn setup(
                         window.set_script_edit_note("".into());
                         window.set_script_edit_command("".into());
                     }
+                    window.set_last_rf_input(last_rf_input.into());
                     window.set_ir_last_code(ir_code.into());
                     window.set_ir_progress(ir_progress.into());
                     window.set_ir_confirmations(ir_count);
@@ -1503,24 +1983,154 @@ pub fn setup(
                         window.set_home_targets(model(labels));
                         window.set_home_catalog_error(catalog.error.into());
                     }
-                    if scripts_changed {
-                        let rows = script_rf.iter().chain(script_ir.iter())
-                            .filter(|row| !row.command.trim().is_empty())
+                    if named_changed || scripts_changed {
+                        let mut keys = named_rows.iter()
+                            .map(|row| format!("named|{}", row.input))
                             .collect::<Vec<_>>();
 
-                        window.set_tray_script_inputs(model(
-                            rows.iter().map(|row| row.input.clone()).collect()
-                        ));
-                        window.set_tray_script_labels(model(
-                            rows.iter().map(|row| {
-                                if row.note.is_empty() {
+                        let mut labels = named_rows.iter()
+                            .map(|row| row.note.clone())
+                            .collect::<Vec<_>>();
+
+                        for row in script_rf.iter().chain(script_ir.iter()) {
+                            if !row.command.trim().is_empty() {
+                                keys.push(format!("{uid}|{}", row.input));
+                                labels.push(if row.note.is_empty() {
                                     row.input.clone()
                                 } else {
-                                    format!("{} / {}", row.note, row.input)
+                                    row.note.clone()
+                                });
+                            }
+                        }
+
+                        window.set_tray_script_inputs(model(keys));
+                        window.set_tray_script_labels(model(labels));
+                    }
+
+                    if macro_sources_changed {
+                        let groups = |keys: bool| {
+                            ModelRc::new(VecModel::from(
+                                ["home|", "computer|", "script|"]
+                                    .iter()
+                                    .map(|prefix| crate::ActionGroup {
+                                        labels: model(
+                                            macro_sources.iter()
+                                                .filter(|(key, _)|
+                                                    key.starts_with(*prefix)
+                                                )
+                                                .map(|(key, label)| {
+                                                    if keys {
+                                                        key.clone()
+                                                    } else {
+                                                        label.split_once(" / ")
+                                                            .map_or(label.as_str(), |(_, name)| name)
+                                                            .to_owned()
+                                                    }
+                                                })
+                                                .collect()
+                                        ),
+                                    })
+                                    .collect::<Vec<_>>()
+                            ))
+                        };
+
+                        window.set_macro_action_key_groups(groups(true));
+                        window.set_macro_action_label_groups(groups(false));
+                    }
+
+                    if macro_view_changed {
+                        let rows = macro_view.rows.into_iter().map(|row| {
+                            let height = 56 + row.steps.iter().map(|step| {
+                                40 + if step.len() > 1 {
+                                    40 * step.len()
+                                } else {
+                                    0
                                 }
-                            }).collect()
+                            }).sum::<usize>();
+
+                            let steps = row.steps.into_iter().map(|actions| {
+                                crate::MacroStepRow {
+                                    actions: model(actions),
+                                }
+                            }).collect::<Vec<_>>();
+
+                            crate::MacroEditorRow {
+                                id: row.id.into(),
+                                name: row.name.into(),
+                                cycle: row.cycle,
+                                position: row.position.into(),
+                                height_px: height as i32,
+                                steps: ModelRc::new(VecModel::from(steps)),
+                            }
+                        }).collect::<Vec<_>>();
+
+                        window.set_macro_rows(
+                            ModelRc::new(VecModel::from(rows))
+                        );
+
+                        window.set_macro_status(macro_view.status.into());
+                    }
+
+                    if ir_links_changed {
+                        let (scripts, macros, script_rows, macro_rows, status) =
+                            ir_snapshot;
+
+                        window.set_ir_script_keys(model(
+                            scripts.iter().map(|(key, _)| key.clone()).collect()
+                        ));
+                        window.set_ir_script_labels(model(
+                            std::iter::once("Select script".to_owned())
+                                .chain(scripts.into_iter().map(|(_, label)| label)).collect()
                         ));
 
+                        window.set_ir_macro_keys(model(
+                            macros.iter().map(|(key, _)| key.clone()).collect()
+                        ));
+                        window.set_ir_macro_labels(model(
+                            std::iter::once("Select macro".to_owned())
+                                .chain(macros.into_iter().map(|(_, label)| label)).collect()
+                        ));
+
+                        window.set_ir_script_links(script_model(script_rows));
+                        window.set_ir_macro_links(script_model(macro_rows));
+                        window.set_ir_link_status(status.into());
+                    }
+
+                    if rf_computer_changed {
+                        window.set_rf_computer_keys(model(
+                            computer_choices.iter()
+                                .map(|(_, key)| key.clone()).collect()
+                        ));
+
+                        window.set_rf_computer_labels(model(
+                            std::iter::once("Select action".to_owned())
+                                .chain(computer_choices.iter()
+                                    .map(|(name, _)| name.clone()))
+                                .collect()
+                        ));
+                    }
+
+                    if rf_view_changed {
+                        window.set_rf_rows(ModelRc::new(VecModel::from(
+                            rf_view.into_iter().map(
+                                |(row, category, target, action)| {
+                                    crate::RfBindingRow {
+                                        input: row.input.into(),
+                                        note: row.note.into(),
+                                        category,
+                                        target_index: target,
+                                        action_index: action,
+                                    }
+                                }
+                            ).collect::<Vec<_>>()
+                        )));
+                    }
+
+                    if named_changed {
+                        window.set_named_script_rows(script_model(named_rows));
+                    }
+
+                    if scripts_changed {
                         window.set_script_rf1(script_model(script_rf[..4].to_vec()));
                         window.set_script_rf2(script_model(script_rf[4..].to_vec()));
                         window.set_script_ir(script_model(script_ir));

@@ -37,6 +37,214 @@ export struct NeuronetRow {
     endpoint: string,
 }
 
+export struct MacroStepRow {
+    actions: [string],
+}
+
+export struct MacroEditorRow {
+    id: string,
+    name: string,
+    cycle: bool,
+    position: string,
+    steps: [MacroStepRow],
+    height-px: int,
+}
+
+component MacroActionPicker inherits Rectangle {
+    in property <[ActionGroup]> key-groups;
+    in property <[ActionGroup]> label-groups;
+
+    in property <int> reset-token: 0;
+    property <int> category: 0;
+
+    changed reset-token => {
+        root.category = 0;
+        root.action-index = 0;
+    }
+    property <int> action-index: 0;
+
+    out property <string> current-key:
+        root.category > 0
+        && root.category - 1 < root.key-groups.length
+        && root.action-index >= 0
+        && root.action-index
+            < root.key-groups[root.category - 1].labels.length
+        ? root.key-groups[root.category - 1].labels[root.action-index]
+        : "";
+
+    min-width: 430px;
+    horizontal-stretch: 1;
+    height: 36px;
+
+    changed category => {
+        root.action-index = 0;
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+
+        ComboBox {
+            width: 180px;
+            model: ["Category", "Assistant", "Computer", "Scripts"];
+            current-index <=> root.category;
+        }
+
+        ComboBox {
+            horizontal-stretch: 1;
+            model: root.category > 0
+                && root.category - 1 < root.label-groups.length
+                ? root.label-groups[root.category - 1].labels : ["Action"];
+            current-index <=> root.action-index;
+        }
+    }
+}
+
+export struct RfBindingRow {
+    input: string,
+    note: string,
+    category: int,
+    target-index: int,
+    action-index: int,
+}
+
+component RfActionPicker inherits Rectangle {
+    in property <RfBindingRow> saved;
+    in property <bool> selectable;
+    in property <[string]> home-targets;
+    in property <[ActionGroup]> home-groups;
+    in property <[string]> script-labels;
+    in property <[string]> script-keys;
+    in property <[string]> macro-labels;
+    in property <[string]> macro-keys;
+    in property <[string]> computer-labels;
+    in property <[string]> computer-keys;
+
+    callback commit(int, string, string);
+
+    property <int> category-index: root.saved.category;
+    property <int> target-index: root.saved.target-index;
+    property <int> action-index: root.saved.action-index;
+
+    out property <int> current-category: root.category-index;
+
+    property <[string]> target-model:
+        root.category-index == 1 ? root.home-targets :
+        root.category-index == 2 ? root.script-labels :
+        root.category-index == 3 ? root.macro-labels :
+        root.category-index == 4 ? root.computer-labels :
+        ["Unassigned"];
+
+    property <[string]> action-model:
+        root.category-index == 0 ? ["Disabled"] :
+        root.category-index == 1
+            && root.target-index >= 0
+            && root.target-index < root.home-groups.length
+            ? root.home-groups[root.target-index].labels :
+        root.category-index > 1 && root.target-index > 0
+            ? ["Run"] : ["Select target"];
+
+    out property <string> current-target:
+        root.category-index == 0 ? "Unassigned" :
+        root.category-index == 1
+            && root.target-index >= 0
+            && root.target-index < root.home-targets.length
+            ? root.home-targets[root.target-index] :
+        root.category-index == 2
+            && root.target-index > 0
+            && root.target-index <= root.script-keys.length
+            ? root.script-keys[root.target-index - 1] :
+        root.category-index == 3
+            && root.target-index > 0
+            && root.target-index <= root.macro-keys.length
+            ? root.macro-keys[root.target-index - 1] :
+        root.category-index == 4
+            && root.target-index > 0
+            && root.target-index <= root.computer-keys.length
+            ? root.computer-keys[root.target-index - 1] : "";
+
+    out property <string> current-action:
+        root.category-index == 0 ? "Disabled" :
+        root.category-index > 1 && root.current-target != "" ? "Run" :
+        root.category-index == 1
+            && root.action-index >= 0
+            && root.action-index < root.action-model.length
+            ? root.action-model[root.action-index] : "";
+
+    changed saved => {
+        root.category-index = root.saved.category;
+        root.target-index = root.saved.target-index;
+        root.action-index = root.saved.action-index;
+    }
+
+    height: 36px;
+    horizontal-stretch: 1;
+
+    HorizontalLayout {
+        spacing: 8px;
+
+        ComboBox {
+            width: 160px;
+            model: ["Unassigned", "Assistant", "Scripts", "Macros", "Computer"];
+            current-index <=> root.category-index;
+            enabled: root.selectable;
+
+            selected(value) => {
+                root.target-index = 0;
+                root.action-index = root.category-index == 0 ? 0 : -1;
+
+                if root.category-index == 0 {
+                    root.commit(0, "Unassigned", "Disabled");
+                }
+            }
+        }
+
+        ComboBox {
+            model: root.target-model;
+            current-index <=> root.target-index;
+            horizontal-stretch: 1;
+            enabled: root.selectable && root.category-index > 0;
+
+            selected(value) => {
+                root.action-index = -1;
+
+                if root.category-index == 1 && root.target-index == 0 {
+                    root.category-index = 0;
+                    root.action-index = 0;
+                    root.commit(0, "Unassigned", "Disabled");
+                } else if root.category-index > 1
+                    && root.current-target != "" {
+                    root.action-index = 0;
+                    root.commit(
+                        root.category-index,
+                        root.current-target,
+                        "Run"
+                    );
+                }
+            }
+        }
+
+        ComboBox {
+            width: 180px;
+            model: root.action-model;
+            current-index <=> root.action-index;
+
+            enabled: root.selectable
+                && root.category-index == 1
+                && root.target-index > 0;
+
+            selected(value) => {
+                if root.current-target != "" {
+                    root.commit(
+                        root.category-index,
+                        root.current-target,
+                        value
+                    );
+                }
+            }
+        }
+    }
+}
+
 export component SettingsWindow inherits Window {
     in-out property <int> general-theme <=> MistyTheme.theme-index;
     background: Palette.background;
@@ -76,6 +284,22 @@ export component SettingsWindow inherits Window {
 
     in property <string> action-uid;
     in property <string> action-status;
+
+    in property <[string]> ir-script-keys;
+    in property <[string]> ir-script-labels;
+    in property <[string]> ir-macro-keys;
+    in property <[string]> ir-macro-labels;
+    in property <[ScriptBindingRow]> ir-script-links;
+    in property <[ScriptBindingRow]> ir-macro-links;
+    in property <string> ir-link-status;
+
+    callback ir-link-edit(string, string, bool, string, bool, int);
+
+    in property <string> last-rf-input;
+    in property <[RfBindingRow]> rf-rows;
+    in property <[string]> rf-computer-labels;
+    in property <[string]> rf-computer-keys;
+    callback rf-edit(string, string, string, int, string, string, bool);
 
     in property <string> ir-last-code;
     in property <string> ir-progress: "0/3";
@@ -180,10 +404,15 @@ export component SettingsWindow inherits Window {
     callback test-sound(bool);
     callback minimize-general();
 
-    in property <[string]> macro-names;
     in-out property <string> macro-name;
+    in-out property <int> macro-create-reset: 0;
     in property <string> macro-status;
-    callback macro-add(string);
+
+    in property <[MacroEditorRow]> macro-rows;
+    in property <[ActionGroup]> macro-action-key-groups;
+    in property <[ActionGroup]> macro-action-label-groups;
+
+    callback macro-command(string, int, int, int, string, string);
 
     in-out property <string> api-name;
     in-out property <string> api-host: "127.0.0.1";
@@ -204,6 +433,12 @@ export component SettingsWindow inherits Window {
     in property <[string]> script-catalog-labels;
     in property <[string]> script-catalog-keys;
     in property <[ScriptBindingRow]> script-catalog-rows;
+    in property <[ScriptBindingRow]> named-script-rows;
+    in-out property <string> new-script-name;
+    in-out property <string> new-script-command;
+
+    callback named-script-submit(string, string, string, int);
+
 
     property <int> script-catalog-index: -1;
 
@@ -215,6 +450,12 @@ export component SettingsWindow inherits Window {
     callback script-catalog-update(string, string, int);
 
     property <int> ir-view: 0;
+    in-out property <int> ir-link-index: 0;
+
+    changed ir-view => {
+        root.ir-link-index = 0;
+    }
+
     in property <[string]> receiver-targets;
     in property <[ActionGroup]> receiver-groups;
 
@@ -530,8 +771,7 @@ export component SettingsWindow inherits Window {
                         Button {
                             text: "Test";
                             width: 72px;
-                            enabled: root.action-uid != ""
-                                && root.tray-script-index >= 0
+                            enabled: root.tray-script-index >= 0
                                 && root.tray-script-index < root.tray-script-inputs.length;
                             clicked => {
                                 root.tray-test-script(root.tray-script-index);
@@ -541,8 +781,7 @@ export component SettingsWindow inherits Window {
                         Button {
                             text: "Add";
                             width: 72px;
-                            enabled: root.action-uid != ""
-                                && root.tray-script-index >= 0
+                            enabled: root.tray-script-index >= 0
                                 && root.tray-script-index < root.tray-script-inputs.length;
                             clicked => {
                                 root.play-key-sound();
@@ -769,39 +1008,54 @@ export component SettingsWindow inherits Window {
                 }
 
                 HorizontalLayout {
+                    height: 36px;
                     spacing: 8px;
 
-                    ComboBox {
-                        model: root.script-catalog-labels;
-                        current-index <=> root.script-catalog-index;
+                    script-name := LineEdit {
+                        text <=> root.new-script-name;
+                        width: 260px;
+                        placeholder-text: "Name";
+                    }
+
+                    script-command := LineEdit {
+                        text <=> root.new-script-command;
                         horizontal-stretch: 1;
+                        placeholder-text: "Shell command";
+                    }
+
+                    Button {
+                        text: "Test";
+                        width: 72px;
+                        enabled: script-command.text != ""
+                            && script-name.text != "";
+                        clicked => {
+                            root.play-key-sound();
+                            root.named-script-submit(
+                                "", script-name.text,
+                                script-command.text, 1
+                            );
+                        }
                     }
 
                     Button {
                         text: "Add";
                         width: 72px;
-                        enabled: root.script-catalog-index >= 0
-                            && root.script-catalog-index < root.script-catalog-keys.length;
+                        enabled: script-command.text != ""
+                            && script-name.text != "";
                         clicked => {
                             root.play-key-sound();
-                            root.script-catalog-add(
-                                root.script-catalog-keys[root.script-catalog-index]
+                            root.named-script-submit(
+                                "", script-name.text,
+                                script-command.text, 0
                             );
                         }
                     }
                 }
 
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text { text: "Name"; width: 260px; }
-                    Text { text: "Shell command"; horizontal-stretch: 1; }
-                    Rectangle { width: 168px; }
-                }
-
                 ListView {
                     vertical-stretch: 1;
 
-                    for item in root.script-catalog-rows: Rectangle {
+                    for item in root.named-script-rows: Rectangle {
                         height: 44px;
 
                         HorizontalLayout {
@@ -810,30 +1064,36 @@ export component SettingsWindow inherits Window {
                             height: 36px;
                             spacing: 8px;
 
-                            LineEdit {
+                            saved-name := LineEdit {
                                 text: item.note;
-                                read-only: true;
                                 width: 260px;
                             }
 
-                            catalog-command := LineEdit {
+                            saved-command := LineEdit {
                                 text: item.command;
-                                placeholder-text: "Shell command";
                                 horizontal-stretch: 1;
-
-                                accepted(value) => {
-                                    root.script-catalog-update(item.input, value, 0);
-                                }
                             }
 
                             Button {
                                 text: "Test";
                                 width: 72px;
-                                enabled: catalog-command.text != "";
                                 clicked => {
                                     root.play-key-sound();
-                                    root.script-catalog-update(
-                                        item.input, catalog-command.text, 1
+                                    root.named-script-submit(
+                                        item.input, saved-name.text,
+                                        saved-command.text, 1
+                                    );
+                                }
+                            }
+
+                            Button {
+                                text: "Save";
+                                width: 72px;
+                                clicked => {
+                                    root.play-key-sound();
+                                    root.named-script-submit(
+                                        item.input, saved-name.text,
+                                        saved-command.text, 0
                                     );
                                 }
                             }
@@ -843,7 +1103,9 @@ export component SettingsWindow inherits Window {
                                 width: 88px;
                                 clicked => {
                                     root.play-key-sound();
-                                    root.script-catalog-update(item.input, "", 2);
+                                    root.named-script-submit(
+                                        item.input, "", "", 2
+                                    );
                                 }
                             }
                         }
@@ -890,58 +1152,78 @@ export component SettingsWindow inherits Window {
 
                     HorizontalLayout {
                         spacing: 8px;
-                        Rectangle { width: 112px; }
+                        Rectangle { width: 60px; }
                         Text { text: "Name"; width: 260px; horizontal-alignment: center; }
-                        Text { text: "Device"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; horizontal-alignment: center; }
+                        Text { text: "Category"; width: 160px; horizontal-alignment: center; }
+                        Text { text: "Target"; horizontal-stretch: 1; horizontal-alignment: center; }
                         Text { text: "Action"; width: 180px; horizontal-alignment: center; }
                         Rectangle { width: 72px; }
                     }
 
-                    for item[index] in root.home-rf1: HorizontalLayout {
+                    for item[index] in root.rf-rows: HorizontalLayout {
                         height: 36px;
                         spacing: 8px;
 
                         Text {
-                            text: index == 0 ? "RF1" : index == 1 ? "RF2" : index == 2 ? "RF3" : "RF4";
-                            width: 112px;
+                            text: "RF" + (index + 1);
+                            width: 36px;
                             vertical-alignment: center;
                         }
 
-                        home-rf1-note := LineEdit {
+                        Rectangle {
+                            width: 16px;
+
+                            Rectangle {
+                                width: 12px;
+                                height: 12px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 6px;
+                                border-width: 1px;
+                                background: root.last-rf-input == item.input
+                                    ? #33d17a : #202020;
+                                border-color: root.last-rf-input == item.input
+                                    ? #33d17a : #414141;
+                            }
+                        }
+
+                        rf-note := LineEdit {
                             text: item.note;
                             placeholder-text: "Name";
                             width: 260px;
                             enabled: root.action-uid != "";
 
                             accepted(value) => {
-                                if home-rf1-picker.current-target != "" && home-rf1-picker.current-action != "" {
-                                    root.set-home-action(root.action-uid, item.input, value,
-                                        home-rf1-picker.current-target, home-rf1-picker.current-action);
+                                if rf-picker.current-action != "" {
+                                    root.rf-edit(
+                                        root.action-uid, item.input, value,
+                                        rf-picker.current-category,
+                                        rf-picker.current-target,
+                                        rf-picker.current-action, false
+                                    );
                                 }
                             }
                         }
 
-                        home-rf1-picker := HomePicker {
-                            targets: root.receiver-targets;
-                            action-groups: root.receiver-groups;
-                            saved-target: item.target-index >= 2
-        ? item.target-index - 1
-        : item.action-index == 0 ? 0 : -1;
-                            saved-action: item.target-index < 2
-        && item.action-index > 0 ? -1 : item.action-index;
-    legacy-active: item.target-index >= 0
-        && item.target-index < 2 && item.action-index > 0;
+                        rf-picker := RfActionPicker {
+                            saved: item;
                             selectable: root.action-uid != "";
-                            action-width: 180px;
-                            min-width: 0px;
-                            preferred-width: 0px;
-                            horizontal-stretch: 1;
+                            home-targets: root.receiver-targets;
+                            home-groups: root.receiver-groups;
+                            script-labels: root.ir-script-labels;
+                            script-keys: root.ir-script-keys;
+                            macro-labels: root.ir-macro-labels;
+                            macro-keys: root.ir-macro-keys;
+                            computer-labels: root.rf-computer-labels;
+                            computer-keys: root.rf-computer-keys;
 
-                            interaction-sound => { root.play-key-sound(); }
-
-                            commit(target, action) => {
-                                root.set-home-action(root.action-uid, item.input,
-                                    home-rf1-note.text, target, action);
+                            commit(category, target, action) => {
+                                root.play-key-sound();
+                                root.rf-edit(
+                                    root.action-uid, item.input,
+                                    rf-note.text, category,
+                                    target, action, false
+                                );
                             }
                         }
 
@@ -949,84 +1231,27 @@ export component SettingsWindow inherits Window {
                             text: "Test";
                             width: 72px;
                             enabled: root.action-uid != ""
-                                && home-rf1-picker.current-target != ""
-                                && home-rf1-picker.current-action != ""
-                                && home-rf1-picker.current-action != "Disabled";
+                                && rf-picker.current-target != ""
+                                && rf-picker.current-action != ""
+                                && rf-picker.current-action != "Disabled";
 
                             clicked => {
                                 root.play-key-sound();
-                                root.test-home-action(root.action-uid, item.input,
-                                    home-rf1-note.text, home-rf1-picker.current-target,
-                                    home-rf1-picker.current-action);
+                                root.rf-edit(
+                                    root.action-uid, item.input,
+                                    rf-note.text,
+                                    rf-picker.current-category,
+                                    rf-picker.current-target,
+                                    rf-picker.current-action, true
+                                );
                             }
                         }
-
                     }
 
-                    for item[index] in root.home-rf2: HorizontalLayout {
-                        height: 36px;
-                        spacing: 8px;
-
-                        Text {
-                            text: index == 0 ? "RF5" : index == 1 ? "RF6" : index == 2 ? "RF7" : "RF8";
-                            width: 112px;
-                            vertical-alignment: center;
-                        }
-
-                        home-rf2-note := LineEdit {
-                            text: item.note;
-                            placeholder-text: "Name";
-                            width: 260px;
-                            enabled: root.action-uid != "";
-
-                            accepted(value) => {
-                                if home-rf2-picker.current-target != "" && home-rf2-picker.current-action != "" {
-                                    root.set-home-action(root.action-uid, item.input, value,
-                                        home-rf2-picker.current-target, home-rf2-picker.current-action);
-                                }
-                            }
-                        }
-
-                        home-rf2-picker := HomePicker {
-                            targets: root.receiver-targets;
-                            action-groups: root.receiver-groups;
-                            saved-target: item.target-index >= 2
-        ? item.target-index - 1
-        : item.action-index == 0 ? 0 : -1;
-                            saved-action: item.target-index < 2
-        && item.action-index > 0 ? -1 : item.action-index;
-    legacy-active: item.target-index >= 0
-        && item.target-index < 2 && item.action-index > 0;
-                            selectable: root.action-uid != "";
-                            action-width: 180px;
-                            min-width: 0px;
-                            preferred-width: 0px;
-                            horizontal-stretch: 1;
-
-                            interaction-sound => { root.play-key-sound(); }
-
-                            commit(target, action) => {
-                                root.set-home-action(root.action-uid, item.input,
-                                    home-rf2-note.text, target, action);
-                            }
-                        }
-
-                        Button {
-                            text: "Test";
-                            width: 72px;
-                            enabled: root.action-uid != ""
-                                && home-rf2-picker.current-target != ""
-                                && home-rf2-picker.current-action != ""
-                                && home-rf2-picker.current-action != "Disabled";
-
-                            clicked => {
-                                root.play-key-sound();
-                                root.test-home-action(root.action-uid, item.input,
-                                    home-rf2-note.text, home-rf2-picker.current-target,
-                                    home-rf2-picker.current-action);
-                            }
-                        }
-
+                    Text {
+                        text: root.action-status;
+                        visible: root.action-status != "";
+                        color: #ff5f56;
                     }
                 }
 
@@ -1067,7 +1292,166 @@ export component SettingsWindow inherits Window {
                         clicked => { root.play-key-sound(); root.ir-view = 1; }
                     }
 
+                    Button {
+                        text: "Scripts";
+                        width: 160px;
+                        primary: root.ir-view == 2;
+                        clicked => {
+                            root.play-key-sound();
+                            root.ir-view = 2;
+                        }
+                    }
+
+                    Button {
+                        text: "Macros";
+                        width: 160px;
+                        primary: root.ir-view == 3;
+                        clicked => {
+                            root.play-key-sound();
+                            root.ir-view = 3;
+                        }
+                    }
+
                     Rectangle { horizontal-stretch: 1; }
+                }
+
+                if root.ir-view == 2 || root.ir-view == 3: VerticalLayout {
+                    spacing: 8px;
+                    vertical-stretch: 1;
+
+                    HorizontalLayout {
+                        height: 36px;
+                        spacing: 8px;
+
+                        linked-code := LineEdit {
+                            text: root.ir-confirmations == 3
+                                ? root.ir-last-code
+                                : "Waiting for IR code... | Test " + root.ir-progress;
+                            read-only: true;
+                            width: 300px;
+                        }
+
+                        Button {
+                            text: "Copy";
+                            width: 72px;
+                            enabled: root.ir-confirmations == 3;
+                            clicked => {
+                                linked-code.select-all();
+                                linked-code.copy();
+                            }
+                        }
+
+                        linked-action := ComboBox {
+                            current-index <=> root.ir-link-index;
+                            model: root.ir-view == 3
+                                ? root.ir-macro-labels
+                                : root.ir-script-labels;
+                            horizontal-stretch: 1;
+                        }
+
+
+                        Button {
+                            text: "Test";
+                            width: 72px;
+                            enabled: root.action-uid != ""
+                                && root.ir-confirmations == 3
+                                && linked-action.current-index > 0
+                                && linked-action.current-index
+                                    < linked-action.model.length;
+                            clicked => {
+                                root.play-key-sound();
+                                root.ir-link-edit(
+                                    root.action-uid, root.ir-last-code,
+                                    root.ir-view == 3,
+                                    root.ir-view == 3
+                                        ? root.ir-macro-keys[linked-action.current-index - 1]
+                                        : root.ir-script-keys[linked-action.current-index - 1],
+                                    true, 1
+                                );
+                            }
+                        }
+
+                        Button {
+                            text: "Add";
+                            width: 80px;
+                            enabled: root.action-uid != ""
+                                && root.ir-confirmations == 3
+                                && linked-action.current-index > 0
+                                && linked-action.current-index
+                                    < linked-action.model.length;
+                            clicked => {
+                                root.play-key-sound();
+                                root.ir-link-edit(
+                                    root.action-uid, root.ir-last-code,
+                                    root.ir-view == 3,
+                                    root.ir-view == 3
+                                        ? root.ir-macro-keys[linked-action.current-index - 1]
+                                        : root.ir-script-keys[linked-action.current-index - 1],
+                                    true, 0
+                                );
+                            }
+                        }
+                    }
+
+                    ListView {
+                        vertical-stretch: 1;
+
+                        for item in (root.ir-view == 3
+                            ? root.ir-macro-links
+                            : root.ir-script-links): Rectangle {
+                            height: 44px;
+
+                            HorizontalLayout {
+                                y: 4px;
+                                width: parent.width;
+                                height: 36px;
+                                spacing: 8px;
+
+                                LineEdit {
+                                    text: item.code;
+                                    width: 112px;
+                                    read-only: true;
+                                }
+
+                                LineEdit {
+                                    text: item.note;
+                                    horizontal-stretch: 1;
+                                    read-only: true;
+                                }
+
+
+                                Button {
+                                    text: "Test";
+                                    width: 72px;
+                                    clicked => {
+                                        root.play-key-sound();
+                                        root.ir-link-edit(
+                                            root.action-uid, item.code,
+                                            root.ir-view == 3, "", true, 3
+                                        );
+                                    }
+                                }
+
+                                Button {
+                                    text: "Remove";
+                                    width: 80px;
+                                    clicked => {
+                                        root.play-key-sound();
+                                        root.ir-link-edit(
+                                            root.action-uid, item.code,
+                                            root.ir-view == 3, "", true, 2
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.ir-link-status;
+                        visible: root.ir-link-status != "";
+                        color: #ff5f56;
+                    }
                 }
 
                 if root.ir-view == 0: VerticalLayout {
@@ -1756,24 +2140,46 @@ export component SettingsWindow inherits Window {
                 }
 
                 HorizontalLayout {
+                    height: 36px;
                     spacing: 8px;
 
                     LineEdit {
+                        width: 260px;
                         text <=> root.macro-name;
                         placeholder-text: "Name";
-                        horizontal-stretch: 1;
-                        accepted(value) => {
-                            root.macro-add(value);
+                    }
+
+                    new-action := MacroActionPicker {
+                        reset-token: root.macro-create-reset;
+                        key-groups: root.macro-action-key-groups;
+                        label-groups: root.macro-action-label-groups;
+                    }
+
+                    Button {
+                        text: "Test";
+                        width: 72px;
+                        enabled: new-action.current-key != "";
+                        clicked => {
+                            root.play-key-sound();
+                            root.macro-command(
+                                "", 14, 0, 0, "",
+                                new-action.current-key
+                            );
                         }
                     }
 
                     Button {
-                        text: "Add";
-                        width: 72px;
-                        enabled: root.macro-name != "";
+                        text: "Add macro";
+                        width: 120px;
+                        enabled: root.macro-name != ""
+                            && new-action.current-key != "";
                         clicked => {
                             root.play-key-sound();
-                            root.macro-add(root.macro-name);
+                            root.macro-command(
+                                "", 0, 0, 0,
+                                root.macro-name,
+                                new-action.current-key
+                            );
                         }
                     }
                 }
@@ -1781,15 +2187,206 @@ export component SettingsWindow inherits Window {
                 ListView {
                     vertical-stretch: 1;
 
-                    for name in root.macro-names: Rectangle {
-                        height: 44px;
+                    for item in root.macro-rows: Rectangle {
+                        height: item.height-px * 1px;
+                        border-width: 1px;
+                        border-color: #353535;
+                        border-radius: 4px;
 
-                        LineEdit {
-                            text: name;
-                            read-only: true;
-                            width: parent.width;
-                            height: 36px;
-                            y: 4px;
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 4px;
+                            alignment: start;
+
+                            HorizontalLayout {
+                                height: 36px;
+                                spacing: 8px;
+
+                                Text {
+                                    text: item.name;
+                                    font-size: 18px;
+                                    font-weight: 600;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    text: item.position;
+                                    color: #33d17a;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    text: "Cycle";
+                                    vertical-alignment: center;
+                                }
+
+                                Switch {
+                                    checked: item.cycle;
+                                    toggled => {
+                                        root.macro-command(
+                                            item.id, 7, 0,
+                                            self.checked ? 1 : 0,
+                                            "", ""
+                                        );
+                                    }
+                                }
+
+
+                                Button {
+                                    text: "Run";
+                                    enabled: item.steps.length > 0;
+                                    clicked => {
+                                        root.macro-command(
+                                            item.id, 9, 0, 0, "", ""
+                                        );
+                                    }
+                                }
+
+                                Button {
+                                    text: "Add step";
+                                    clicked => {
+                                        root.macro-command(
+                                            item.id, 3, 0, 0, "", ""
+                                        );
+                                    }
+                                }
+
+                                Button {
+                                    text: "Remove";
+                                    clicked => {
+                                        root.macro-command(
+                                            item.id, 11, 0, 0, "", ""
+                                        );
+                                    }
+                                }
+                            }
+
+                            for stage[si] in item.steps: VerticalLayout {
+                                spacing: 4px;
+                                height: 36px + (
+                                    stage.actions.length > 1
+                                    ? stage.actions.length * 40px
+                                    : 0px
+                                );
+
+                                HorizontalLayout {
+                                    height: 36px;
+                                    spacing: 8px;
+
+                                    Text {
+                                        text: "Step " + (si + 1);
+                                        width: 68px;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Text {
+                                        text: stage.actions.length == 0
+                                            ? "No actions"
+                                            : stage.actions.length == 1
+                                                ? stage.actions[0]
+                                                : stage.actions.length + " actions";
+                                        width: 240px;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+
+                                    if stage.actions.length == 1: Button {
+                                        text: "Remove action";
+                                        clicked => {
+                                            root.macro-command(
+                                                item.id, 6, si, 0, "", ""
+                                            );
+                                        }
+                                    }
+
+                                    step-action := MacroActionPicker {
+                                        key-groups: root.macro-action-key-groups;
+                                        label-groups: root.macro-action-label-groups;
+                                    }
+
+                                    Button {
+                                        text: "Add action";
+                                        enabled: step-action.current-key != "";
+                                        clicked => {
+                                            root.macro-command(
+                                                item.id, 5, si, 0, "",
+                                                step-action.current-key
+                                            );
+                                        }
+                                    }
+
+                                    Button {
+                                        text: "Test";
+                                        width: 72px;
+                                        enabled: stage.actions.length > 0;
+                                        clicked => {
+                                            root.play-key-sound();
+                                            root.macro-command(
+                                                item.id, 8, si, 0, "", ""
+                                            );
+                                        }
+                                    }
+
+                                    Button {
+                                        text: "Remove step";
+                                        clicked => {
+                                            root.macro-command(
+                                                item.id, 4, si, 0, "", ""
+                                            );
+                                        }
+                                    }
+                                }
+
+                                if stage.actions.length > 1: VerticalLayout {
+                                    spacing: 4px;
+
+                                    for action[ai] in stage.actions: HorizontalLayout {
+                                        height: 36px;
+                                        spacing: 8px;
+
+                                        Rectangle { width: 68px; }
+
+                                        Button {
+                                            text: "↑";
+                                            width: 36px;
+                                            enabled: ai > 0;
+                                            clicked => {
+                                                root.macro-command(
+                                                    item.id, 12, si, ai, "", ""
+                                                );
+                                            }
+                                        }
+
+                                        Button {
+                                            text: "↓";
+                                            width: 36px;
+                                            enabled: ai + 1
+                                                < stage.actions.length;
+                                            clicked => {
+                                                root.macro-command(
+                                                    item.id, 13, si, ai, "", ""
+                                                );
+                                            }
+                                        }
+
+                                        LineEdit {
+                                            text: action;
+                                            read-only: true;
+                                            horizontal-stretch: 1;
+                                        }
+
+                                        Button {
+                                            text: "Remove action";
+                                            clicked => {
+                                                root.macro-command(
+                                                    item.id, 6, si, ai, "", ""
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1924,7 +2521,7 @@ export component SettingsWindow inherits Window {
                 Rectangle { vertical-stretch: 1; }
 
                 Text {
-                    text: "Built with love and Rust. Designed by Misty.";
+                    text: "Built with love and Rust. Designed by Misty ©";
                     horizontal-alignment: center;
                 }
             }

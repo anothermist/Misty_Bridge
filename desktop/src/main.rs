@@ -1,6 +1,7 @@
 mod firmware_check;
 mod neuronet;
 mod macros;
+mod ir_links;
 mod actions;
 mod general;
 mod ha_catalog;
@@ -34,7 +35,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tray = BridgeTray::new()?;
     let settings = SettingsWindow::new()?;
     neuronet::attach(&settings)?;
-    macros::attach(&settings)?;
 
     settings.on_contact_url(|| {
         let encoded: [u8; 21] = [

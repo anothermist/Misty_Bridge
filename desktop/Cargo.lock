@@ -1058,7 +1058,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.0.2-pre-alpha"
+version = "0.0.2-alpha"
 dependencies = [
  "dirs",
  "futures-util",

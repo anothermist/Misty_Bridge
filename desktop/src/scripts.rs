@@ -75,3 +75,96 @@ pub fn execute(entry: &Entry, report: impl FnOnce(String) + Send + 'static) -> R
     if let Err(e) = result { RUNNING.fetch_sub(1, Ordering::AcqRel); return Err(e.to_string()); }
     Ok(())
 }
+
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct NamedData {
+    next_id: u64,
+    entries: BTreeMap<String, Entry>,
+}
+
+pub struct NamedScripts {
+    path: PathBuf,
+    data: NamedData,
+}
+
+impl NamedScripts {
+    pub fn load() -> Result<Self, Box<dyn std::error::Error>> {
+        let path = crate::general::config_dir().join("named-scripts.json");
+        let data = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound =>
+                NamedData::default(),
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Self { path, data })
+    }
+
+    pub fn entry(name: &str, command: &str) -> Result<Entry, String> {
+        if name.trim().is_empty() {
+            return Err("Enter a name".into());
+        }
+        if command.trim().is_empty() {
+            return Err("Enter a shell command".into());
+        }
+        if command.len() > 16384 || command.contains('\0') {
+            return Err("Invalid command".into());
+        }
+        Ok(Entry {
+            note: name.trim().into(),
+            command: command.into(),
+        })
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Entry> {
+        self.data.entries.get(id)
+    }
+
+    pub fn rows(&self) -> Vec<Row> {
+        self.data.entries.iter().map(|(id, entry)| Row {
+            input: id.clone(),
+            code: String::new(),
+            note: entry.note.clone(),
+            command: entry.command.clone(),
+        }).collect()
+    }
+
+    fn save(&mut self, next: NamedData) -> Result<(), String> {
+        let data = serde_json::to_vec_pretty(&next)
+            .map_err(|e| e.to_string())?;
+        crate::general::atomic_write(&self.path, &data, 0o600)
+            .map_err(|e| format!("Save failed: {e}"))?;
+        self.data = next;
+        Ok(())
+    }
+
+    pub fn put(&mut self, id: &str, entry: Entry) -> Result<(), String> {
+        if self.data.entries.iter().any(|(key, item)|
+            key != id && item.note == entry.note
+        ) {
+            return Err("Script name already exists".into());
+        }
+
+        let mut next = self.data.clone();
+
+        let key = if id.is_empty() {
+            next.next_id = next.next_id.checked_add(1)
+                .ok_or("Script ID limit reached")?;
+            next.next_id.to_string()
+        } else {
+            if !next.entries.contains_key(id) {
+                return Err("Script not found".into());
+            }
+            id.to_owned()
+        };
+
+        next.entries.insert(key, entry);
+        self.save(next)
+    }
+
+    pub fn remove(&mut self, id: &str) -> Result<(), String> {
+        let mut next = self.data.clone();
+        next.entries.remove(id).ok_or("Script not found")?;
+        self.save(next)
+    }
+}

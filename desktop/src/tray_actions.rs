@@ -17,6 +17,7 @@ pub enum TrayAction {
     Binding { uid: String, input: String, computer: bool },
     Computer { uid: String, action: Action },
     Script { uid: String, input: String },
+    NamedScript { id: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -98,13 +99,11 @@ fn home_item(ha: &Manager, target: &str, action: &str) -> Result<Item, String> {
 }
 
 fn script_item(window: &SettingsWindow, index: i32) -> Result<Item, String> {
-    let uid = window.get_action_uid().to_string();
-
-    if !valid_uid(&uid) || index < 0 {
+    if index < 0 {
         return Err("Select a script".into());
     }
 
-    let input = window.get_tray_script_inputs()
+    let key = window.get_tray_script_inputs()
         .row_data(index as usize)
         .ok_or("Script not found")?;
 
@@ -112,16 +111,26 @@ fn script_item(window: &SettingsWindow, index: i32) -> Result<Item, String> {
         .row_data(index as usize)
         .ok_or("Script not found")?;
 
+    let action = if let Some(id) = key.strip_prefix("named|") {
+        TrayAction::NamedScript { id: id.into() }
+    } else {
+        let (uid, input) = key.split_once('|')
+            .ok_or("Invalid script source")?;
+        if !valid_uid(uid) {
+            return Err("Invalid controller".into());
+        }
+        TrayAction::Script {
+            uid: uid.into(),
+            input: input.into(),
+        }
+    };
+
     Ok(Item {
-        label: format!("Script / {label}"),
+        label: label.to_string(),
         alias: String::new(),
-        action: TrayAction::Script {
-            uid,
-            input: input.to_string(),
-        },
+        action,
     })
 }
-
 
 fn binding_item(
     window: &SettingsWindow,
@@ -190,6 +199,7 @@ pub fn attach(
         &item.action,
         TrayAction::Direct(_)
             | TrayAction::Script { .. }
+            | TrayAction::NamedScript { .. }
             | TrayAction::Binding { .. }
     ));
 

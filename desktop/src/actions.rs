@@ -88,6 +88,7 @@ enum Assignment {
     Group { action: Action, note: String, rf2: bool },
     Named { action: Action, note: String },
     Direct { target: DirectBinding, note: String },
+    RfLink { rf_target: crate::ir_links::Target, note: String },
 }
 
 impl Assignment {
@@ -96,13 +97,14 @@ impl Assignment {
             Self::Legacy(action) => *action,
             Self::Named { action, .. } | Self::Group { action, .. } => *action,
             Self::Direct { .. } => Action::Direct,
+            Self::RfLink { .. } => Action::Disabled,
         }
     }
 
     fn note(&self) -> &str {
         match self {
             Self::Legacy(_) => "",
-            Self::Named { note, .. } | Self::Group { note, .. } | Self::Direct { note, .. } => note,
+            Self::Named { note, .. } | Self::Group { note, .. } | Self::Direct { note, .. } | Self::RfLink { note, .. } => note,
         }
     }
 }
@@ -239,6 +241,41 @@ impl Bindings {
         Ok(())
     }
 
+
+    pub fn rf_link(
+        &self, uid: &str, input: &str,
+    ) -> Option<&crate::ir_links::Target> {
+        match self.assignments.get(uid)?.get(input)? {
+            Assignment::RfLink { rf_target, .. } => Some(rf_target),
+            _ => None,
+        }
+    }
+
+    pub fn set_rf_link(
+        &mut self,
+        uid: &str,
+        input: &str,
+        target: crate::ir_links::Target,
+        note: &str,
+    ) -> Result<(), String> {
+        if !valid_uid(uid) || !INPUTS.contains(&input) {
+            return Err("Invalid RF input".into());
+        }
+
+        let mut next = self.assignments.clone();
+
+        next.entry(uid.to_owned()).or_default().insert(
+            input.to_owned(),
+            Assignment::RfLink {
+                rf_target: target,
+                note: note.trim().to_owned(),
+            },
+        );
+
+        self.save(&next).map_err(|e| e.to_string())?;
+        self.assignments = next;
+        Ok(())
+    }
 
     pub fn tray_sources(&self) -> (
         Vec<(String, String)>,
