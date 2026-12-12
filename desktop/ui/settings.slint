@@ -482,7 +482,7 @@ export component SettingsWindow inherits Window {
         tabs := HorizontalLayout {
             spacing: 8px;
             height: 40px;
-            for label[index] in ["General", "Console", "Network", "IR Receiver", "RF 315/433", "Scripts", "Macros", "About"]: Button {
+            for label[index] in ["General", "Console", "Network", "IR Receiver", "RF 315/433", "Scripts", "Macros", "Schedule", "Peripherals", "Information"]: Button {
                 text: label;
                 preferred-width: 120px;
                 min-width: 90px;
@@ -2404,6 +2404,42 @@ export component SettingsWindow inherits Window {
             height: parent.height;
 
             VerticalLayout {
+                padding: 24px;
+                spacing: 8px;
+                alignment: start;
+
+                Text {
+                    text: "Schedule";
+                    font-size: 24px;
+                    font-weight: 600;
+                }
+            }
+        }
+
+        Rectangle {
+            visible: root.active-page == 8;
+            width: parent.width;
+            height: parent.height;
+
+            VerticalLayout {
+                padding: 24px;
+                spacing: 8px;
+                alignment: start;
+
+                Text {
+                    text: "Peripherals";
+                    font-size: 24px;
+                    font-weight: 600;
+                }
+            }
+        }
+
+        Rectangle {
+            visible: root.active-page == 9;
+            width: parent.width;
+            height: parent.height;
+
+            VerticalLayout {
                 width: parent.width;
                 height: parent.height;
                 padding: 32px;
@@ -2423,52 +2459,12 @@ export component SettingsWindow inherits Window {
                 }
 
                 Text {
-                    text: "Project";
-                    font-size: 22px;
-                    font-weight: 600;
-                 horizontal-alignment: center; }
-
-                HorizontalLayout {
-                    spacing: 8px;
-
-                    Button {
-                        text: "Homepage";
-                        enabled: false;
-                    }
-
-                    Button {
-                        text: "Email";
-                        clicked => { root.play-key-sound();
-                            Platform.open-url(root.contact-url());
-                        }
-                    }
-
-                    Button {
-                        text: "GitHub";
-                        clicked => { root.play-key-sound();
-                            Platform.open-url("https://github.com/anothermist/Misty_Bridge");
-                        }
-                    }
-
-                    Button {
-                        text: "Report an issue";
-                        clicked => { root.play-key-sound();
-                            Platform.open-url("https://github.com/anothermist/Misty_Bridge/issues");
-                        }
-                    }
+                    text: "Technologies: Rust / Slint / Tokio / Embassy / STM32 / USB CDC / USB HID / RF / IR / I2C / Home Assistant";
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
                 }
 
-                Text {
-                    text: "Technologies";
-                    font-size: 22px;
-                    font-weight: 600;
-                 horizontal-alignment: center; }
-
-                Text { text: "Rust / Slint / Tokio / Embassy";  horizontal-alignment: center; }
-                Text { text: "STM32 / USB CDC / USB HID / RF / IR";  horizontal-alignment: center; }
-                Text { text: "Home Assistant integration";  horizontal-alignment: center; }
-
-                Rectangle { height: 32px; }
+                Rectangle { vertical-stretch: 1; }
 
                 Text {
                     text: "Support development";
@@ -2518,12 +2514,43 @@ export component SettingsWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                 }
 
-                Rectangle { vertical-stretch: 1; }
+                Rectangle { height: 24px; }
 
                 Text {
                     text: "Built with love and Rust. Designed by Misty ©";
                     horizontal-alignment: center;
                 }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Button {
+                        text: "Homepage";
+                        enabled: false;
+                    }
+
+                    Button {
+                        text: "Email";
+                        clicked => { root.play-key-sound();
+                            Platform.open-url(root.contact-url());
+                        }
+                    }
+
+                    Button {
+                        text: "GitHub";
+                        clicked => { root.play-key-sound();
+                            Platform.open-url("https://github.com/anothermist/Misty_Bridge");
+                        }
+                    }
+
+                    Button {
+                        text: "Report an issue";
+                        clicked => { root.play-key-sound();
+                            Platform.open-url("https://github.com/anothermist/Misty_Bridge/issues");
+                        }
+                    }
+                }
+
             }
         }
 

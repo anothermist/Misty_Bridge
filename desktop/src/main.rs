@@ -53,6 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         env!("CARGO_PKG_VERSION")
             .replace("-pre-alpha", " Pre-Alpha")
             .replace("-alpha", " Alpha")
+            .replace("-dev", " Dev")
             .into(),
     );
     settings.set_app_license(

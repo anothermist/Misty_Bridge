@@ -1,38 +1,66 @@
 use core::cell::Cell;
-use embassy_stm32::{exti::ExtiInput, mode::Async};
+use embassy_stm32::gpio::Input;
 use embassy_sync::{blocking_mutex::raw::NoopRawMutex, channel::Channel};
-use embassy_time::{Duration, Instant};
+use embassy_time::{Duration, Instant, Timer};
 use embassy_usb::class::cdc_acm::ControlChanged;
+
+use crate::radio_filter::*;
 
 pub type Events = Channel<NoopRawMutex, &'static [u8], 32>;
 
 pub async fn monitor(
-    mut input: ExtiInput<'_, Async>,
-    bit: u16,
-    pressed: &'static [u8],
-    released: &'static [u8],
-    active: &Cell<u16>,
+    inputs: [(Input<'_>, &'static [u8], &'static [u8]); 18],
+    active: &Cell<u32>,
     activity: &Cell<Instant>,
     events: &Events,
     control: &ControlChanged<'_>,
 ) {
+    let mut filters = [Filter::new(0); 18];
+    let mut connected_at = None;
+
     loop {
-        input.wait_for_high().await;
+        let now = Instant::now().as_millis() as u32;
 
-        active.set(active.get() | bit);
-        activity.set(Instant::now() + Duration::from_millis(750));
+        if !control.dtr() {
+            connected_at = None;
+            active.set(0);
+            filters = [Filter::new(now); 18];
 
-        if control.dtr() {
-            let _ = events.try_send(pressed);
+            Timer::after_millis(POLL_MS).await;
+            continue;
         }
 
-        input.wait_for_low().await;
+        let started = *connected_at.get_or_insert(now);
 
-        active.set(active.get() & !bit);
-        activity.set(Instant::now() + Duration::from_millis(750));
+        if now.wrapping_sub(started) < STARTUP_MS {
+            filters = [Filter::new(now); 18];
+            active.set(0);
 
-        if control.dtr() {
-            let _ = events.try_send(released);
+            Timer::after_millis(POLL_MS).await;
+            continue;
         }
+
+        let mut mask = active.get();
+
+        for (index, (input, pressed, released)) in inputs.iter().enumerate() {
+            if let Some(high) = filters[index].update(now, input.is_high()) {
+                let bit = 1u32 << index;
+
+                if high {
+                    mask |= bit;
+                } else {
+                    mask &= !bit;
+                }
+
+                activity.set(Instant::now() + Duration::from_millis(750));
+
+                if control.dtr() {
+                    let _ = events.try_send(if high { *pressed } else { *released });
+                }
+            }
+        }
+
+        active.set(mask);
+        Timer::after_millis(POLL_MS).await;
     }
 }

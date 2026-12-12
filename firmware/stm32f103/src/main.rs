@@ -7,14 +7,15 @@ use embedded_io_async::{Read, Write};
 mod hid;
 mod ir;
 mod radio;
+mod radio_filter;
 
 use core::cell::Cell;
-use embassy_futures::join::{join, join4, join5};
+use embassy_futures::join::{join, join4};
 use embassy_futures::select::{Either, select};
 use embassy_stm32::gpio::Pull;
 use embassy_stm32::{
     Config, bind_interrupts,
-    gpio::{Level, Output, Speed},
+    gpio::{Input, Level, Output, Speed, SwjCfg},
     peripherals,
     rcc::*,
     time::Hertz,
@@ -35,18 +36,13 @@ use panic_halt as _;
 bind_interrupts!(struct Irqs {
     USART1 => usart::BufferedInterruptHandler<peripherals::USART1>;
     USB_LP_CAN1_RX0 => usb::InterruptHandler<peripherals::USB>;
-    EXTI15_10 => exti::InterruptHandler<typelevel::EXTI15_10>;
-    EXTI0 => exti::InterruptHandler<typelevel::EXTI0>;
-    EXTI1 => exti::InterruptHandler<typelevel::EXTI1>;
-    EXTI2 => exti::InterruptHandler<typelevel::EXTI2>;
-    EXTI3 => exti::InterruptHandler<typelevel::EXTI3>;
-    EXTI4 => exti::InterruptHandler<typelevel::EXTI4>;
     EXTI9_5 => exti::InterruptHandler<typelevel::EXTI9_5>;
 });
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
     let mut config = Config::default();
+    config.swj = SwjCfg::SwdOnly;
 
     config.rcc.hse = Some(Hse {
         freq: Hertz(8_000_000),
@@ -66,6 +62,11 @@ async fn main(_spawner: Spawner) {
 
     let mut p = embassy_stm32::init(config);
 
+    let mut i2c_config = embassy_stm32::i2c::Config::default();
+    i2c_config.frequency = Hertz(100_000);
+
+    let _i2c = embassy_stm32::i2c::I2c::new_blocking(p.I2C1, p.PB6, p.PB7, i2c_config);
+
     let mut uart_config = usart::Config::default();
     uart_config.baudrate = 115_200;
     uart_config.rx_pull = Pull::Up;
@@ -81,12 +82,12 @@ async fn main(_spawner: Spawner) {
         &mut uart_rx_buffer,
         Irqs,
         uart_config,
-    ).unwrap();
+    )
+    .unwrap();
 
     let (mut uart_tx, mut uart_rx) = uart.split();
 
-    let uart_events =
-        Channel::<NoopRawMutex, ([u8; 137], usize), 4>::new();
+    let uart_events = Channel::<NoopRawMutex, ([u8; 137], usize), 4>::new();
 
     let mut led = Output::new(p.PC13, Level::High, Speed::Low);
 
@@ -142,24 +143,105 @@ async fn main(_spawner: Spawner) {
 
     let hid_events = Channel::<NoopRawMutex, hid::Report, 8>::new();
 
-    let d0 = ExtiInput::new(p.PB12, p.EXTI12, Pull::Down, Irqs);
-    let d1 = ExtiInput::new(p.PB13, p.EXTI13, Pull::Down, Irqs);
-    let d2 = ExtiInput::new(p.PB14, p.EXTI14, Pull::Down, Irqs);
-    let d3 = ExtiInput::new(p.PB15, p.EXTI15, Pull::Down, Irqs);
-    let vt = ExtiInput::new(p.PA0, p.EXTI0, Pull::Down, Irqs);
+    let rf_inputs: [(Input<'_>, &'static [u8], &'static [u8]); 18] = [
+        (
+            Input::new(p.PB12, Pull::Down),
+            b"RF1 D0 PRESS\n",
+            b"RF1 D0 RELEASE\n",
+        ),
+        (
+            Input::new(p.PB13, Pull::Down),
+            b"RF1 D1 PRESS\n",
+            b"RF1 D1 RELEASE\n",
+        ),
+        (
+            Input::new(p.PB14, Pull::Down),
+            b"RF1 D2 PRESS\n",
+            b"RF1 D2 RELEASE\n",
+        ),
+        (
+            Input::new(p.PB15, Pull::Down),
+            b"RF1 D3 PRESS\n",
+            b"RF1 D3 RELEASE\n",
+        ),
+        (
+            Input::new(p.PA1, Pull::Down),
+            b"RF2 D0 PRESS\n",
+            b"RF2 D0 RELEASE\n",
+        ),
+        (
+            Input::new(p.PA2, Pull::Down),
+            b"RF2 D1 PRESS\n",
+            b"RF2 D1 RELEASE\n",
+        ),
+        (
+            Input::new(p.PA3, Pull::Down),
+            b"RF2 D2 PRESS\n",
+            b"RF2 D2 RELEASE\n",
+        ),
+        (
+            Input::new(p.PA4, Pull::Down),
+            b"RF2 D3 PRESS\n",
+            b"RF2 D3 RELEASE\n",
+        ),
+        (
+            Input::new(p.PB0, Pull::Down),
+            b"RF3 D0 PRESS\n",
+            b"RF3 D0 RELEASE\n",
+        ),
+        (
+            Input::new(p.PB1, Pull::Down),
+            b"RF3 D1 PRESS\n",
+            b"RF3 D1 RELEASE\n",
+        ),
+        (
+            Input::new(p.PB10, Pull::Down),
+            b"RF3 D2 PRESS\n",
+            b"RF3 D2 RELEASE\n",
+        ),
+        (
+            Input::new(p.PB11, Pull::Down),
+            b"RF3 D3 PRESS\n",
+            b"RF3 D3 RELEASE\n",
+        ),
+        (
+            Input::new(p.PA15, Pull::Down),
+            b"RF4 D0 PRESS\n",
+            b"RF4 D0 RELEASE\n",
+        ),
+        (
+            Input::new(p.PB3, Pull::Down),
+            b"RF4 D1 PRESS\n",
+            b"RF4 D1 RELEASE\n",
+        ),
+        (
+            Input::new(p.PB4, Pull::Down),
+            b"RF4 D2 PRESS\n",
+            b"RF4 D2 RELEASE\n",
+        ),
+        (
+            Input::new(p.PB5, Pull::Down),
+            b"RF4 D3 PRESS\n",
+            b"RF4 D3 RELEASE\n",
+        ),
+        (
+            Input::new(p.PA0, Pull::Down),
+            b"RF1 VT ON\n",
+            b"RF1 VT OFF\n",
+        ),
+        (
+            Input::new(p.PA6, Pull::Down),
+            b"RF2 VT ON\n",
+            b"RF2 VT OFF\n",
+        ),
+    ];
 
-    let rf2_d0 = ExtiInput::new(p.PA1, p.EXTI1, Pull::Down, Irqs);
-    let rf2_d1 = ExtiInput::new(p.PA2, p.EXTI2, Pull::Down, Irqs);
-    let rf2_d2 = ExtiInput::new(p.PA3, p.EXTI3, Pull::Down, Irqs);
-    let rf2_d3 = ExtiInput::new(p.PA4, p.EXTI4, Pull::Down, Irqs);
-    let rf2_vt = ExtiInput::new(p.PA6, p.EXTI6, Pull::Down, Irqs);
-
-    let ir_input = ExtiInput::new(p.PB5, p.EXTI5, Pull::Up, Irqs);
+    let ir_input = ExtiInput::new(p.PA8, p.EXTI8, Pull::Up, Irqs);
 
     let (mut tx, mut rx, control) = serial.split_with_control();
 
     let events = radio::Events::new();
-    let active = Cell::new(0u16);
+    let active = Cell::new(0u32);
     let activity = Cell::new(Instant::now());
 
     let ir_events = ir::Events::new();
@@ -176,111 +258,7 @@ async fn main(_spawner: Spawner) {
         &control,
     );
 
-    let receiver = join5(
-        radio::monitor(
-            d0,
-            1,
-            b"RF1 D0 PRESS\n",
-            b"RF1 D0 RELEASE\n",
-            &active,
-            &activity,
-            &events,
-            &control,
-        ),
-        radio::monitor(
-            d1,
-            2,
-            b"RF1 D1 PRESS\n",
-            b"RF1 D1 RELEASE\n",
-            &active,
-            &activity,
-            &events,
-            &control,
-        ),
-        radio::monitor(
-            d2,
-            4,
-            b"RF1 D2 PRESS\n",
-            b"RF1 D2 RELEASE\n",
-            &active,
-            &activity,
-            &events,
-            &control,
-        ),
-        radio::monitor(
-            d3,
-            8,
-            b"RF1 D3 PRESS\n",
-            b"RF1 D3 RELEASE\n",
-            &active,
-            &activity,
-            &events,
-            &control,
-        ),
-        radio::monitor(
-            vt,
-            16,
-            b"RF1 VT ON\n",
-            b"RF1 VT OFF\n",
-            &active,
-            &activity,
-            &events,
-            &control,
-        ),
-    );
-
-    let receiver2 = join5(
-        radio::monitor(
-            rf2_d0,
-            32,
-            b"RF2 D0 PRESS\n",
-            b"RF2 D0 RELEASE\n",
-            &active,
-            &activity,
-            &events,
-            &control,
-        ),
-        radio::monitor(
-            rf2_d1,
-            64,
-            b"RF2 D1 PRESS\n",
-            b"RF2 D1 RELEASE\n",
-            &active,
-            &activity,
-            &events,
-            &control,
-        ),
-        radio::monitor(
-            rf2_d2,
-            128,
-            b"RF2 D2 PRESS\n",
-            b"RF2 D2 RELEASE\n",
-            &active,
-            &activity,
-            &events,
-            &control,
-        ),
-        radio::monitor(
-            rf2_d3,
-            256,
-            b"RF2 D3 PRESS\n",
-            b"RF2 D3 RELEASE\n",
-            &active,
-            &activity,
-            &events,
-            &control,
-        ),
-        radio::monitor(
-            rf2_vt,
-            512,
-            b"RF2 VT ON\n",
-            b"RF2 VT OFF\n",
-            &active,
-            &activity,
-            &events,
-            &control,
-        ),
-    );
+    let receiver = radio::monitor(rf_inputs, &active, &activity, &events, &control);
 
     let status = async {
         loop {
@@ -307,7 +285,6 @@ async fn main(_spawner: Spawner) {
         }
     };
 
-
     let uart_receiver = async {
         let mut chunk = [0u8; 64];
         let mut line = [0u8; 128];
@@ -333,27 +310,18 @@ async fn main(_spawner: Spawner) {
                 if byte == b'\n' {
                     if control.dtr() {
                         if overflow {
-                            let _ = events.try_send(
-                                b"ERR UART LINE TOO LONG\n"
-                            );
+                            let _ = events.try_send(b"ERR UART LINE TOO LONG\n");
                         } else if core::str::from_utf8(&line[..length]).is_err() {
-                            let _ = events.try_send(
-                                b"ERR UART INVALID UTF8\n"
-                            );
+                            let _ = events.try_send(b"ERR UART INVALID UTF8\n");
                         } else if length != 0 {
                             let mut frame = [0u8; 137];
 
                             frame[..8].copy_from_slice(b"UART RX ");
-                            frame[8..8 + length]
-                                .copy_from_slice(&line[..length]);
+                            frame[8..8 + length].copy_from_slice(&line[..length]);
                             frame[8 + length] = b'\n';
 
-                            if uart_events.try_send(
-                                (frame, length + 9)
-                            ).is_err() {
-                                let _ = events.try_send(
-                                    b"ERR UART RX QUEUE FULL\n"
-                                );
+                            if uart_events.try_send((frame, length + 9)).is_err() {
+                                let _ = events.try_send(b"ERR UART RX QUEUE FULL\n");
                             }
                         }
                     }
@@ -375,7 +343,9 @@ async fn main(_spawner: Spawner) {
             match select(
                 select(events.receive(), ir_events.receive()),
                 uart_events.receive(),
-            ).await {
+            )
+            .await
+            {
                 Either::First(Either::First(message)) => {
                     if control.dtr() {
                         let _ = tx.write_packet(message).await;
@@ -474,6 +444,7 @@ async fn main(_spawner: Spawner) {
                                     cortex_m::peripheral::SCB::sys_reset();
                                 }
                                 b"PING" => b"PONG\n",
+                                b"I2C INFO" => b"I2C1 PB6 PB7 100000\n",
 
                                 command if command.starts_with(b"UART TX ") => {
                                     let result = embassy_time::with_timeout(
@@ -482,8 +453,9 @@ async fn main(_spawner: Spawner) {
                                             uart_tx.write_all(&command[8..]).await?;
                                             uart_tx.write_all(b"\n").await?;
                                             uart_tx.flush().await
-                                        }
-                                    ).await;
+                                        },
+                                    )
+                                    .await;
 
                                     match result {
                                         Ok(Ok(())) => b"OK UART TX\n",
@@ -520,7 +492,12 @@ async fn main(_spawner: Spawner) {
                                         b"ERR IR CODE\n"
                                     }
                                 }
-                                b"INFO" => concat!("Misty Bridge STM32F103 v", env!("CARGO_PKG_VERSION"), "\n").as_bytes(),
+                                b"INFO" => concat!(
+                                    "Misty Bridge STM32F103 v",
+                                    env!("CARGO_PKG_VERSION"),
+                                    "\n"
+                                )
+                                .as_bytes(),
                                 _ => b"ERR UNKNOWN COMMAND\n",
                             }
                         };
@@ -545,7 +522,7 @@ async fn main(_spawner: Spawner) {
         writer,
         join(
             uart_receiver,
-            join(receiver, join(receiver2, join(status, join(infrared, hid_task)))),
+            join(receiver, join(status, join(infrared, hid_task))),
         ),
     )
     .await;
