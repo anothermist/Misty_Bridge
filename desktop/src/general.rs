@@ -19,7 +19,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const APP_ID: &str = "net.mistyhome.Bridge";
-const ICON_STYLES: [&str; 15] = [
+const ICON_STYLES: [&str; 16] = [
     "mono-light",
     "mono-dark",
     "purple",
@@ -35,6 +35,7 @@ const ICON_STYLES: [&str; 15] = [
     "pink",
     "brown",
     "slate",
+    "custom",
 ];
 const ICON_SVGS: [&[u8]; 15] = [
     include_bytes!("../ui/assets/icons/mono-light.svg"),
@@ -75,6 +76,7 @@ struct Preferences {
     enable_key_sounds: bool,
     key_sound: String,
     app_icon: String,
+    custom_icon: String,
 }
 
 impl Default for Preferences {
@@ -91,6 +93,7 @@ impl Default for Preferences {
             enable_key_sounds: true,
             key_sound: "Click".into(),
             app_icon: "purple".into(),
+            custom_icon: String::new(),
         }
     }
 }
@@ -169,17 +172,77 @@ fn icon_name(p: &Preferences) -> String {
     format!("{APP_ID}-{}", ICON_STYLES[icon_index(&p.app_icon)])
 }
 
+fn launcher_icon_path(p: &Preferences) -> Result<PathBuf> {
+    if p.app_icon == "custom" {
+        return Ok(PathBuf::from(&p.custom_icon));
+    }
+
+    Ok(dirs::data_dir()
+        .ok_or("Data directory not found")?
+        .join("icons/hicolor/scalable/apps")
+        .join(format!("{}.svg", icon_name(p))))
+}
+
+fn custom_image(p: &Preferences) -> slint::Image {
+    slint::Image::load_from_path(Path::new(&p.custom_icon))
+        .unwrap_or_default()
+}
+
+fn apply_tray_icon(tray: &BridgeTray, p: &Preferences) {
+    if p.app_icon == "custom" {
+        tray.set_custom_icon(custom_image(p));
+    }
+
+    tray.set_icon_style(tray_index(p) as i32);
+}
+
+fn import_custom_icon(source: &Path) -> Result<PathBuf> {
+    use std::hash::{Hash, Hasher};
+
+    let ext = source.extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if ext != "png" && ext != "svg" {
+        return Err("Select a PNG or SVG image".into());
+    }
+
+    if fs::metadata(source)?.len() > 8 * 1024 * 1024 {
+        return Err("Icon exceeds 8 MiB".into());
+    }
+
+    slint::Image::load_from_path(source)
+        .map_err(|_| "Invalid image")?;
+
+    let bytes = fs::read(source)?;
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hash);
+
+    let dir = config_dir().join("custom-icons");
+    fs::create_dir_all(&dir)?;
+
+    let dest = dir.join(format!("{:016x}.{ext}", hash.finish()));
+
+    atomic_write(&dest, &bytes, 0o644)?;
+    Ok(dest)
+}
+
 fn sync_launcher(p: &Preferences) -> Result<()> {
     let data = dirs::data_dir().ok_or("Data directory not found")?;
-    let icons = data.join("icons/hicolor/scalable/apps");
-    fs::create_dir_all(&icons)?;
-    let name = icon_name(p);
-    let dest = icons.join(format!("{name}.svg"));
-    let icon = dest.display();
-    let svg = ICON_SVGS[icon_index(&p.app_icon)];
-    if fs::read(&dest).ok().as_deref() != Some(svg) {
-        atomic_write(&dest, svg, 0o644)?;
+    let dest = launcher_icon_path(p)?;
+
+    if p.app_icon != "custom" {
+        fs::create_dir_all(dest.parent().ok_or("Invalid icon path")?)?;
+
+        let svg = ICON_SVGS[icon_index(&p.app_icon)];
+
+        if fs::read(&dest).ok().as_deref() != Some(svg) {
+            atomic_write(&dest, svg, 0o644)?;
+        }
     }
+
+    let icon = dest.display();
     let applications = data.join("applications");
     fs::create_dir_all(&applications)?;
     let path = applications.join(format!("{APP_ID}.desktop"));
@@ -232,10 +295,7 @@ fn sync_autostart(p: &Preferences) -> Result<()> {
         return Ok(());
     }
     let quoted = quoted_executable()?;
-    let icon_path = dirs::data_dir()
-        .ok_or("Data directory not found")?
-        .join("icons/hicolor/scalable/apps")
-        .join(format!("{}.svg", icon_name(p)));
+    let icon_path = launcher_icon_path(p)?;
     let icon = icon_path.display();
     let entry = format!(
         "[Desktop Entry]\nType=Application\nName=Misty Bridge\nExec=\"{quoted}\" --autostart\nIcon={icon}\nTerminal=false\nStartupNotify=false\nX-GNOME-Autostart-enabled=true\n"
@@ -323,7 +383,10 @@ impl General {
         if !SOUNDS.contains(&config.key_sound.as_str()) {
             config.key_sound = "Click".into();
         }
-        if !ICON_STYLES.contains(&config.app_icon.as_str()) {
+        if !ICON_STYLES.contains(&config.app_icon.as_str())
+            || (config.app_icon == "custom"
+                && !Path::new(&config.custom_icon).is_file())
+        {
             config.app_icon = "purple".into();
         }
 
@@ -403,7 +466,10 @@ impl General {
             &serde_json::to_vec_pretty(&next)?,
             0o600,
         )?;
-        if next.autostart != previous.autostart || next.app_icon != previous.app_icon {
+        if next.autostart != previous.autostart
+            || next.app_icon != previous.app_icon
+            || next.custom_icon != previous.custom_icon
+        {
             if let Err(e) = sync_launcher(&next).and_then(|_| sync_autostart(&next)) {
                 let _ = sync_launcher(&previous);
                 let _ = sync_autostart(&previous);
@@ -427,6 +493,9 @@ impl General {
         window.set_general_close_to_tray(p.close_to_tray);
         window.set_general_delay(p.startup_delay as i32);
         window.set_general_delay_text(p.startup_delay.to_string().into());
+        if p.app_icon == "custom" {
+            window.set_general_custom_icon(custom_image(&p));
+        }
         window.set_general_app_icon(icon_index(&p.app_icon) as i32);
         window.set_general_key_sounds(p.enable_key_sounds);
         window.set_general_key_sound(
@@ -449,6 +518,7 @@ impl General {
             minimize_to_tray: window.get_general_minimize_to_tray(),
             close_to_tray: window.get_general_close_to_tray(),
             startup_delay: window.get_general_delay().clamp(0, 300) as u32,
+            custom_icon: self.get().custom_icon,
             app_icon: ICON_STYLES
                 .get(window.get_general_app_icon() as usize)
                 .unwrap_or(&ICON_STYLES[2])
@@ -517,8 +587,50 @@ impl General {
         let sound_general = self.clone();
         window.on_play_key_sound(move || sound_general.play_key());
         self.populate(window);
-        tray.set_icon_style(tray_index(&self.get()) as i32);
+        apply_tray_icon(tray, &self.get());
         window.set_general_status("".into());
+
+        let g = self.clone();
+        let weak = window.as_weak();
+        let icon_tray = tray.as_weak();
+
+        window.on_choose_custom_icon(move || {
+            let Some(w) = weak.upgrade() else { return; };
+
+            let selected = rfd::FileDialog::new()
+                .set_title("Select custom icon")
+                .add_filter("Images", &["png", "svg"])
+                .pick_file();
+
+            let Some(source) = selected else {
+                g.populate(&w);
+                return;
+            };
+
+            let result = (|| -> Result<()> {
+                let dest = import_custom_icon(&source)?;
+                let mut next = g.get();
+
+                next.app_icon = "custom".into();
+                next.custom_icon = dest.to_string_lossy().into_owned();
+
+                g.save(next)
+            })();
+
+            g.populate(&w);
+
+            match result {
+                Ok(()) => {
+                    if let Some(t) = icon_tray.upgrade() {
+                        apply_tray_icon(&t, &g.get());
+                    }
+                    w.set_general_status("".into());
+                }
+                Err(e) => {
+                    w.set_general_status(format!("Icon error: {e}").into());
+                }
+            }
+        });
 
         let g = self.clone();
         let weak = window.as_weak();
@@ -527,7 +639,7 @@ impl General {
             if let Some(w) = weak.upgrade() {
                 g.save_ui(&w, false);
                 if let Some(t) = icon_tray.upgrade() {
-                    t.set_icon_style(tray_index(&g.get()) as i32);
+                    apply_tray_icon(&t, &g.get());
                 }
             }
         });

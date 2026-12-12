@@ -45,9 +45,10 @@ export component ActionPicker inherits Rectangle {
             model: root.action-groups[root.category-index].labels;
             current-index <=> root.choice-index;
             enabled: root.selectable;
-            min-width: 0px;
-            preferred-width: 0px;
-            horizontal-stretch: 2;
+            min-width: 180px;
+            preferred-width: 180px;
+            max-width: 180px;
+            horizontal-stretch: 0;
             selected(value) => { root.interaction-sound(); if value != "" { root.commit(value); } }
         }
     }

@@ -2,6 +2,8 @@
 #![no_main]
 
 use embassy_executor::Spawner;
+use embassy_stm32::usart;
+use embedded_io_async::{Read, Write};
 mod hid;
 mod ir;
 mod radio;
@@ -31,6 +33,7 @@ use embassy_usb::{
 use panic_halt as _;
 
 bind_interrupts!(struct Irqs {
+    USART1 => usart::BufferedInterruptHandler<peripherals::USART1>;
     USB_LP_CAN1_RX0 => usb::InterruptHandler<peripherals::USB>;
     EXTI15_10 => exti::InterruptHandler<typelevel::EXTI15_10>;
     EXTI0 => exti::InterruptHandler<typelevel::EXTI0>;
@@ -62,6 +65,28 @@ async fn main(_spawner: Spawner) {
     config.rcc.apb2_pre = APBPrescaler::DIV1;
 
     let mut p = embassy_stm32::init(config);
+
+    let mut uart_config = usart::Config::default();
+    uart_config.baudrate = 115_200;
+    uart_config.rx_pull = Pull::Up;
+
+    let mut uart_tx_buffer = [0u8; 256];
+    let mut uart_rx_buffer = [0u8; 256];
+
+    let uart = usart::BufferedUart::new(
+        p.USART1,
+        p.PA10,
+        p.PA9,
+        &mut uart_tx_buffer,
+        &mut uart_rx_buffer,
+        Irqs,
+        uart_config,
+    ).unwrap();
+
+    let (mut uart_tx, mut uart_rx) = uart.split();
+
+    let uart_events =
+        Channel::<NoopRawMutex, ([u8; 137], usize), 4>::new();
 
     let mut led = Output::new(p.PC13, Level::High, Speed::Low);
 
@@ -282,15 +307,81 @@ async fn main(_spawner: Spawner) {
         }
     };
 
+
+    let uart_receiver = async {
+        let mut chunk = [0u8; 64];
+        let mut line = [0u8; 128];
+        let mut length = 0usize;
+        let mut overflow = false;
+
+        loop {
+            let count = match uart_rx.read(&mut chunk).await {
+                Ok(count) => count,
+                Err(_) => {
+                    length = 0;
+                    overflow = false;
+                    Timer::after_millis(1).await;
+                    continue;
+                }
+            };
+
+            for &byte in &chunk[..count] {
+                if byte == b'\r' {
+                    continue;
+                }
+
+                if byte == b'\n' {
+                    if control.dtr() {
+                        if overflow {
+                            let _ = events.try_send(
+                                b"ERR UART LINE TOO LONG\n"
+                            );
+                        } else if core::str::from_utf8(&line[..length]).is_err() {
+                            let _ = events.try_send(
+                                b"ERR UART INVALID UTF8\n"
+                            );
+                        } else if length != 0 {
+                            let mut frame = [0u8; 137];
+
+                            frame[..8].copy_from_slice(b"UART RX ");
+                            frame[8..8 + length]
+                                .copy_from_slice(&line[..length]);
+                            frame[8 + length] = b'\n';
+
+                            if uart_events.try_send(
+                                (frame, length + 9)
+                            ).is_err() {
+                                let _ = events.try_send(
+                                    b"ERR UART RX QUEUE FULL\n"
+                                );
+                            }
+                        }
+                    }
+
+                    length = 0;
+                    overflow = false;
+                } else if length < line.len() {
+                    line[length] = byte;
+                    length += 1;
+                } else {
+                    overflow = true;
+                }
+            }
+        }
+    };
+
     let writer = async {
         loop {
-            match select(events.receive(), ir_events.receive()).await {
-                Either::First(message) => {
+            match select(
+                select(events.receive(), ir_events.receive()),
+                uart_events.receive(),
+            ).await {
+                Either::First(Either::First(message)) => {
                     if control.dtr() {
                         let _ = tx.write_packet(message).await;
                     }
                 }
-                Either::Second(code) => {
+                Either::First(Either::Second(code)) => {
                     let mut packet = *b"IR1 HASH 00000000 PRESS\n";
                     let hex = b"0123456789ABCDEF";
 
@@ -300,6 +391,22 @@ async fn main(_spawner: Spawner) {
 
                     if control.dtr() {
                         let _ = tx.write_packet(&packet).await;
+                    }
+                }
+                Either::Second((frame, length)) => {
+                    if control.dtr() {
+                        let mut sent = true;
+
+                        for packet in frame[..length].chunks(64) {
+                            if tx.write_packet(packet).await.is_err() {
+                                sent = false;
+                                break;
+                            }
+                        }
+
+                        if sent && length % 64 == 0 {
+                            let _ = tx.write_packet(&[]).await;
+                        }
                     }
                 }
             }
@@ -367,6 +474,22 @@ async fn main(_spawner: Spawner) {
                                     cortex_m::peripheral::SCB::sys_reset();
                                 }
                                 b"PING" => b"PONG\n",
+
+                                command if command.starts_with(b"UART TX ") => {
+                                    let result = embassy_time::with_timeout(
+                                        Duration::from_millis(250),
+                                        async {
+                                            uart_tx.write_all(&command[8..]).await?;
+                                            uart_tx.write_all(b"\n").await?;
+                                            uart_tx.flush().await
+                                        }
+                                    ).await;
+
+                                    match result {
+                                        Ok(Ok(())) => b"OK UART TX\n",
+                                        _ => b"ERR UART TX\n",
+                                    }
+                                }
                                 command if command.starts_with(b"HID ") => {
                                     match hid::Report::parse(command) {
                                         Some(report) => {
@@ -420,7 +543,10 @@ async fn main(_spawner: Spawner) {
         device.run(),
         commands,
         writer,
-        join(receiver, join(receiver2, join(status, join(infrared, hid_task)))),
+        join(
+            uart_receiver,
+            join(receiver, join(receiver2, join(status, join(infrared, hid_task)))),
+        ),
     )
     .await;
 }

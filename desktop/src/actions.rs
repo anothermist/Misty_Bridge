@@ -158,6 +158,14 @@ impl Bindings {
             .unwrap_or(Action::Disabled)
     }
 
+
+    pub fn note(&self, uid: &str, input: &str) -> &str {
+        self.assignments.get(uid)
+            .and_then(|items| items.get(input))
+            .map(Assignment::note)
+            .unwrap_or("")
+    }
+
     pub fn get_pc(&self, uid: &str, input: &str) -> Action {
         self.get(uid, &format!("PC:{input}"))
     }

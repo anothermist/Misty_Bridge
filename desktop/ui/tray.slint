@@ -1,8 +1,9 @@
-export { SettingsWindow, IrAssignment, HomeBindingRow, ScriptBindingRow, ActionGroup } from "settings.slint";
+export { NeuronetRow, FirmwareRow, SettingsWindow, IrAssignment, HomeBindingRow, ScriptBindingRow, ActionGroup } from "settings.slint";
 
 export component BridgeTray inherits SystemTrayIcon {
     in property <int> icon-style: 2;
-    icon: root.icon-style == 0 ? @image-url("assets/icons/mono-light.svg") : root.icon-style == 1 ? @image-url("assets/icons/mono-dark.svg") : root.icon-style == 3 ? @image-url("assets/icons/blue.svg") : root.icon-style == 4 ? @image-url("assets/icons/indigo.svg") : root.icon-style == 5 ? @image-url("assets/icons/cyan.svg") : root.icon-style == 6 ? @image-url("assets/icons/teal.svg") : root.icon-style == 7 ? @image-url("assets/icons/green.svg") : root.icon-style == 8 ? @image-url("assets/icons/lime.svg") : root.icon-style == 9 ? @image-url("assets/icons/yellow.svg") : root.icon-style == 10 ? @image-url("assets/icons/orange.svg") : root.icon-style == 11 ? @image-url("assets/icons/red.svg") : root.icon-style == 12 ? @image-url("assets/icons/pink.svg") : root.icon-style == 13 ? @image-url("assets/icons/brown.svg") : root.icon-style == 14 ? @image-url("assets/icons/slate.svg") : @image-url("assets/icons/purple.svg");
+    in property <image> custom-icon;
+    icon: root.icon-style == 15 ? root.custom-icon : root.icon-style == 0 ? @image-url("assets/icons/mono-light.svg") : root.icon-style == 1 ? @image-url("assets/icons/mono-dark.svg") : root.icon-style == 3 ? @image-url("assets/icons/blue.svg") : root.icon-style == 4 ? @image-url("assets/icons/indigo.svg") : root.icon-style == 5 ? @image-url("assets/icons/cyan.svg") : root.icon-style == 6 ? @image-url("assets/icons/teal.svg") : root.icon-style == 7 ? @image-url("assets/icons/green.svg") : root.icon-style == 8 ? @image-url("assets/icons/lime.svg") : root.icon-style == 9 ? @image-url("assets/icons/yellow.svg") : root.icon-style == 10 ? @image-url("assets/icons/orange.svg") : root.icon-style == 11 ? @image-url("assets/icons/red.svg") : root.icon-style == 12 ? @image-url("assets/icons/pink.svg") : root.icon-style == 13 ? @image-url("assets/icons/brown.svg") : root.icon-style == 14 ? @image-url("assets/icons/slate.svg") : @image-url("assets/icons/purple.svg");
     tooltip: "Misty Bridge";
 
     in property <[string]> action-labels;

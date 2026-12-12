@@ -83,6 +83,9 @@ jobs:
           sha256sum -- *.deb *.pkg.tar.zst *.elf > SHA256SUMS
           flags=()
           if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+          title=${TAG#v}
+          title=${title/-pre-alpha/ Pre-Alpha}
+          title=${title/-alpha/ Alpha}
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Misty Bridge ${TAG#v}" --generate-notes "${flags[@]}" \
+            --title "Misty Bridge ${title}" --generate-notes "${flags[@]}" \
             *.deb *.pkg.tar.zst *.elf SHA256SUMS

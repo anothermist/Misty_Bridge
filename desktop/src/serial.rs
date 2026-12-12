@@ -34,6 +34,9 @@ enum Mode {
 }
 
 enum Command {
+    MonitorConnect(String, u32),
+    MonitorDisconnect,
+    MonitorSend(String),
     Tray(crate::tray_actions::TrayAction),
     ClearLog,
     Auto,
@@ -48,13 +51,16 @@ enum Command {
     ScriptFinished(String, String),
 }
 
+
 enum Event {
+    FirmwareRelease(Result<semver::Version, String>),
     Opened,
     Line(String),
     Closed(String),
 }
 
 struct Session {
+    firmware: crate::firmware_check::Check,
     id: u64,
     path: String,
     connected: bool,
@@ -186,15 +192,19 @@ async fn run_port(
     path: &str,
     key: &str,
     id: u64,
+    baud: u32,
+    controller: bool,
     mut commands: mpsc::Receiver<String>,
     events: &mpsc::Sender<(String, u64, Event)>,
 ) -> String {
-    let mut port = match tokio_serial::new(path, BAUD).open_native_async() {
+    let mut port = match tokio_serial::new(path, baud).open_native_async() {
         Ok(port) => port,
         Err(e) => return format!("Connection failed: {e}"),
     };
 
-    let _ = port.write_data_terminal_ready(true);
+    if controller {
+        let _ = port.write_data_terminal_ready(true);
+    }
 
     let (reader, mut writer) = io::split(port);
     let mut reader = FramedRead::new(reader, LinesCodec::new_with_max_length(1024));
@@ -437,6 +447,23 @@ pub fn setup(
         ));
     });
 
+    let sender = tx.clone();
+    window.on_monitor_connect(move |path, baud| {
+        if let Ok(baud) = baud.parse::<u32>() {
+            let _ = sender.send(Command::MonitorConnect(path.to_string(), baud));
+        }
+    });
+
+    let sender = tx.clone();
+    window.on_monitor_disconnect(move || {
+        let _ = sender.send(Command::MonitorDisconnect);
+    });
+
+    let sender = tx.clone();
+    window.on_monitor_send(move |command| {
+        let _ = sender.send(Command::MonitorSend(command.to_string()));
+    });
+
     let script_reports = tx.clone();
     window.on_send_command(move |uid, command| {
         let _ = tx.send(Command::Send(uid.to_string(), command.to_string()));
@@ -469,6 +496,8 @@ pub fn setup(
 
         let mut ports = Vec::<String>::new();
         let mut previous_ports = Vec::<String>::new();
+
+        let mut previous_firmware_rows = None;
         let mut previous_devices = Vec::<String>::new();
         let mut previous_index = -2;
 
@@ -477,6 +506,17 @@ pub fn setup(
         let mut next_id = 0u64;
 
         let (event_tx, mut events) = mpsc::channel::<(String, u64, Event)>(128);
+
+        let mut monitor = None::<(
+            String, u64, mpsc::Sender<String>, JoinHandle<()>
+        )>;
+
+        let mut monitor_id = 0u64;
+        let mut monitor_connected = false;
+        let mut monitor_status = "Disconnected".to_owned();
+
+        let (monitor_events_tx, mut monitor_events) =
+            mpsc::channel::<(String, u64, Event)>(128);
 
         let mut ticker = interval(Duration::from_secs(2));
 
@@ -528,6 +568,8 @@ pub fn setup(
                                     &worker_path,
                                     &worker_key,
                                     id,
+                                    BAUD,
+                                    true,
                                     receiver,
                                     &event_tx,
                                 ).await;
@@ -540,6 +582,7 @@ pub fn setup(
                             });
 
                             sessions.insert(key, Session {
+                                firmware: crate::firmware_check::Check::new(),
                                 id,
                                 path,
                                 connected: false,
@@ -611,6 +654,96 @@ pub fn setup(
                             None
                         }
 
+                        Command::MonitorConnect(path, baud) => {
+                            if monitor.is_none() {
+                                use std::os::unix::fs::FileTypeExt;
+
+                                let resolved = std::fs::canonicalize(&path).ok();
+
+                                let allowed = resolved.as_ref().is_some_and(|device| {
+                                    device.starts_with("/dev")
+                                        && std::fs::metadata(device)
+                                            .is_ok_and(|m| m.file_type().is_char_device())
+                                        && tokio_serial::available_ports()
+                                            .is_ok_and(|ports| !ports.iter().any(|port| {
+                                                std::fs::canonicalize(&port.port_name)
+                                                    .ok().as_ref() == Some(device)
+                                                    && matches!(
+                                                        &port.port_type,
+                                                        SerialPortType::UsbPort(info)
+                                                            if info.vid == VID && info.pid == PID
+                                                    )
+                                            }))
+                                        && !sessions.values().any(|s| {
+                                            std::fs::canonicalize(&s.path)
+                                                .ok().as_ref() == Some(device)
+                                        })
+                                });
+
+                                if !allowed || baud == 0 {
+                                    monitor_status =
+                                        "Port unavailable or reserved".into();
+                                } else {
+                                    monitor_id = monitor_id.wrapping_add(1);
+
+                                    let id = monitor_id;
+                                    let worker_path = path.clone();
+                                    let event_tx = monitor_events_tx.clone();
+                                    let (sender, receiver) = mpsc::channel(32);
+
+                                    monitor_status = "Connecting...".into();
+
+                                    let task = tokio::spawn(async move {
+                                        let result = run_port(
+                                            &worker_path, &worker_path,
+                                            id, baud, false, receiver, &event_tx
+                                        ).await;
+
+                                        let _ = event_tx.send((
+                                            worker_path, id, Event::Closed(result)
+                                        )).await;
+                                    });
+
+                                    monitor = Some((path, id, sender, task));
+                                }
+                            }
+                            None
+                        }
+
+                        Command::MonitorDisconnect => {
+                            if let Some((path, _, _, task)) = monitor.take() {
+                                task.abort();
+                                append(&mut log, format!(
+                                    "[Serial {path}] Disconnected"
+                                ));
+                            }
+
+                            monitor_connected = false;
+                            monitor_status = "Disconnected".into();
+                            None
+                        }
+
+                        Command::MonitorSend(command) => {
+                            let result = match &monitor {
+                                Some((_, _, sender, _)) if monitor_connected =>
+                                    sender.try_send(command.clone())
+                                        .map_err(|e| e.to_string()),
+                                _ => Err("Serial port not connected".into()),
+                            };
+
+                            let _ = weak.upgrade_in_event_loop(move |window| {
+                                match result {
+                                    Ok(()) => {
+                                        window.set_command_text("".into());
+                                        window.set_command_error("".into());
+                                    }
+                                    Err(e) => window.set_command_error(e.into()),
+                                }
+                            });
+
+                            None
+                        }
+
                         Command::ClearLog => {
                             log.clear();
                             None
@@ -675,7 +808,12 @@ pub fn setup(
                                     });
                                     if !confirmed { return Err("Confirm this IR code three times".into()); }
                                 }
-                                if let Some(group) = GROUP_LABELS.iter().position(|label| *label == target.as_str()) {
+                                if target == "Unassigned" && label == "Disabled" {
+                                    let rf2 = bindings.group_rf2(&uid, &input);
+                                    bindings.set_group(
+                                        &uid, &input, Action::Disabled, &note, rf2
+                                    ).map_err(|e| e.to_string())
+                                } else if let Some(group) = GROUP_LABELS.iter().position(|label| *label == target.as_str()) {
                                     let action = Action::from_label(&label)
                                         .filter(|a| !matches!(a, Action::Pc(_) | Action::Direct))
                                         .ok_or_else(|| "Invalid group action".to_owned())?;
@@ -734,6 +872,8 @@ pub fn setup(
                                     Ok(()) => {
                                         if window.get_command_text().as_str()
                                             == command.as_str()
+                                            || command.strip_prefix("UART TX ")
+                                                == Some(window.get_command_text().as_str())
                                         {
                                             window.set_command_text("".into());
                                         }
@@ -761,6 +901,39 @@ pub fn setup(
                     }
                 }
 
+                event = monitor_events.recv() => {
+                    if let Some((path, id, event)) = event {
+                        if monitor.as_ref().is_some_and(|m| m.1 == id) {
+                            match event {
+                                Event::Opened => {
+                                    monitor_connected = true;
+                                    monitor_status = "Connected".into();
+                                    append(&mut log, format!(
+                                        "[Serial {path}] Connected"
+                                    ));
+                                }
+
+                                Event::Line(line) => {
+                                    append(&mut log, format!(
+                                        "[Serial {path}] {line}"
+                                    ));
+                                }
+
+                                Event::Closed(reason) => {
+                                    monitor.take();
+                                    monitor_connected = false;
+                                    monitor_status = reason.clone();
+                                    append(&mut log, format!(
+                                        "[Serial {path}] {reason}"
+                                    ));
+                                }
+
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+
                 event = events.recv() => {
                     let Some((key, id, event)) = event else { break; };
 
@@ -772,15 +945,47 @@ pub fn setup(
                         Event::Opened => {
                             if let Some(session) = sessions.get_mut(&key) {
                                 session.connected = true;
+                                session.firmware = crate::firmware_check::Check::new();
                             }
 
                             ir_seen.remove(&key);
                             ir_verify.remove(&key);
                             errors.remove(&key);
                             append(&mut log, format!("[{key}] Connected"));
+
+                            let sender = event_tx.clone();
+                            let uid = key.clone();
+
+                            tokio::spawn(async move {
+                                let result = crate::firmware_check::latest().await;
+                                let _ = sender.send((
+                                    uid, id, Event::FirmwareRelease(result)
+                                )).await;
+                            });
+                        }
+
+
+                        Event::FirmwareRelease(result) => {
+                            if let Err(error) = &result {
+                                append(&mut log, format!(
+                                    "[{key}] Firmware check failed: {error}"
+                                ));
+                            }
+
+                            if let Some(session) = sessions.get_mut(&key) {
+                                session.firmware.latest = Some(result);
+                            }
                         }
 
                         Event::Line(line) => {
+                            if let Some(version) =
+                                crate::firmware_check::parse_info(&line)
+                            {
+                                if let Some(session) = sessions.get_mut(&key) {
+                                    session.firmware.installed = Some(version);
+                                }
+                            }
+
                             append(&mut log, format!("[{key}] {line}"));
 
                             if mode == Mode::Auto {
@@ -868,6 +1073,32 @@ pub fn setup(
                 }
             }
 
+
+            for session in sessions.values_mut() {
+                if session.connected && session.firmware.should_probe() {
+                    if session.sender.try_send("INFO".into()).is_ok() {
+                        session.firmware.probed();
+                    }
+                }
+            }
+
+            let firmware_rows = sessions.iter()
+                .filter(|(_, session)| session.connected)
+                .map(|(uid, session)| {
+                    let (installed, latest, status, level) =
+                        session.firmware.display();
+
+                    (uid.clone(), installed, latest, status, level)
+                })
+                .collect::<Vec<_>>();
+
+            let firmware_changed =
+                previous_firmware_rows.as_ref() != Some(&firmware_rows);
+
+            if firmware_changed {
+                previous_firmware_rows = Some(firmware_rows.clone());
+            }
+
             let devices: Vec<String> = sessions
                 .iter()
                 .filter(|(_, s)| s.connected)
@@ -898,23 +1129,10 @@ pub fn setup(
                 status
             };
 
-            let log_uids = log.iter().filter_map(|line| {
-                let (uid, _) = line.strip_prefix('[')?.split_once("] ")?;
-                actions::valid_uid(uid).then_some(uid)
-            }).collect::<std::collections::BTreeSet<_>>();
-            let show_uid = devices.len() > 1 || log_uids.len() > 1;
-            let text = log.iter().map(|line| {
-                if !show_uid {
-                    if let Some((uid, message)) = line.strip_prefix('[')
-                        .and_then(|line| line.split_once("] "))
-                    {
-                        if actions::valid_uid(uid) {
-                            return message;
-                        }
-                    }
-                }
-                line.as_str()
-            }).collect::<Vec<_>>().join("\n");
+            let text = log.iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("\n");
 
             let ports_changed = ports != previous_ports;
             let devices_changed = devices != previous_devices;
@@ -972,7 +1190,7 @@ pub fn setup(
                     retain_unavailable(&mut catalog, binding);
                 }
             }
-            let rf_rows = actions::INPUTS.iter().map(|input| home_row(&bindings, &uid, input, input, "", &catalog)).collect::<Vec<_>>();
+            let rf_rows = actions::INPUTS.iter().map(|input| home_row(&bindings, &uid, input, input, bindings.note(&uid, input), &catalog)).collect::<Vec<_>>();
             let home_ir = ir_rows.iter().filter(|(_, _, action)| !matches!(action, Action::Pc(_)))
                 .map(|(code, note, _)| home_row(&bindings, &uid, &format!("IR1 HASH {code}"), code, note, &catalog))
                 .collect::<Vec<_>>();
@@ -994,11 +1212,31 @@ pub fn setup(
             };
 
             let assignment_status = action_status.clone();
+            let monitor_active = monitor.is_some();
+            let monitor_status_ui = monitor_status.clone();
+
 
             if weak
                 .upgrade_in_event_loop(move |window| {
                     if ports_changed {
                         window.set_serial_ports(model(names));
+                    }
+
+
+                    if firmware_changed {
+                        window.set_firmware_rows(ModelRc::new(VecModel::from(
+                            firmware_rows.into_iter().map(
+                                |(uid, installed, latest, status, level)| {
+                                    crate::FirmwareRow {
+                                        uid: uid.into(),
+                                        installed: installed.into(),
+                                        latest: latest.into(),
+                                        status: status.into(),
+                                        level,
+                                    }
+                                }
+                            ).collect::<Vec<_>>()
+                        )));
                     }
 
                     if devices_changed {
@@ -1083,6 +1321,28 @@ pub fn setup(
                     }
 
                     if catalog_changed {
+                        let receiver_labels = std::iter::once(
+                            "Unassigned".to_owned()
+                        ).chain(
+                            catalog.targets.iter().map(|t| t.label.clone())
+                        ).collect();
+
+                        let receiver_groups = std::iter::once(
+                            crate::ActionGroup {
+                                labels: model(vec!["Disabled".to_owned()]),
+                            }
+                        ).chain(
+                            catalog.targets.iter().map(|t| crate::ActionGroup {
+                                labels: model(t.actions.iter()
+                                    .map(|a| a.label.clone()).collect()),
+                            })
+                        ).collect::<Vec<_>>();
+
+                        window.set_receiver_groups(
+                            ModelRc::new(VecModel::from(receiver_groups))
+                        );
+                        window.set_receiver_targets(model(receiver_labels));
+
                         let labels = GROUP_LABELS.iter().map(|s| (*s).to_owned()).chain(catalog.targets.iter().map(|t| t.label.clone())).collect();
                         let groups = GROUP_LABELS.iter().map(|_| crate::ActionGroup {
                             labels: model(GROUP_ACTIONS.iter().map(|s| (*s).to_owned()).collect()),
@@ -1126,6 +1386,10 @@ pub fn setup(
 
                     window.set_serial_connected(index >= 0);
                     window.set_serial_status(status.into());
+                    window.set_monitor_active(monitor_active);
+                    window.set_monitor_connected(monitor_connected);
+                    window.set_monitor_status(monitor_status_ui.into());
+
                     window.set_serial_log(text.into());
                 })
                 .is_err()

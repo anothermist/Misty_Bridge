@@ -1,3 +1,6 @@
+mod firmware_check;
+mod neuronet;
+mod macros;
 mod actions;
 mod general;
 mod ha_catalog;
@@ -30,6 +33,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     slint::set_xdg_app_id("net.mistyhome.Bridge")?;
     let tray = BridgeTray::new()?;
     let settings = SettingsWindow::new()?;
+    neuronet::attach(&settings)?;
+    macros::attach(&settings)?;
 
     settings.on_contact_url(|| {
         let encoded: [u8; 21] = [
@@ -46,6 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     settings.set_app_version(
         env!("CARGO_PKG_VERSION")
+            .replace("-pre-alpha", " Pre-Alpha")
             .replace("-alpha", " Alpha")
             .into(),
     );

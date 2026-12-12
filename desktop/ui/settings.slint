@@ -21,15 +21,32 @@ export struct HomeBindingRow {
 
 export struct ScriptBindingRow { input: string, code: string, note: string, command: string, }
 
+
+export struct FirmwareRow {
+    uid: string,
+    installed: string,
+    latest: string,
+    status: string,
+    level: int,
+}
+
+export struct NeuronetRow {
+    kind: string,
+    name: string,
+    endpoint: string,
+}
+
 export component SettingsWindow inherits Window {
     callback play-key-sound();
     callback contact-url() -> string;
     preferred-width: 1880px;
     preferred-height: 980px;
     title: "Misty Bridge - Settings";
-    icon: root.general-app-icon == 0 ? @image-url("assets/icons/mono-light.svg") : root.general-app-icon == 1 ? @image-url("assets/icons/mono-dark.svg") : root.general-app-icon == 3 ? @image-url("assets/icons/blue.svg") : root.general-app-icon == 4 ? @image-url("assets/icons/indigo.svg") : root.general-app-icon == 5 ? @image-url("assets/icons/cyan.svg") : root.general-app-icon == 6 ? @image-url("assets/icons/teal.svg") : root.general-app-icon == 7 ? @image-url("assets/icons/green.svg") : root.general-app-icon == 8 ? @image-url("assets/icons/lime.svg") : root.general-app-icon == 9 ? @image-url("assets/icons/yellow.svg") : root.general-app-icon == 10 ? @image-url("assets/icons/orange.svg") : root.general-app-icon == 11 ? @image-url("assets/icons/red.svg") : root.general-app-icon == 12 ? @image-url("assets/icons/pink.svg") : root.general-app-icon == 13 ? @image-url("assets/icons/brown.svg") : root.general-app-icon == 14 ? @image-url("assets/icons/slate.svg") : @image-url("assets/icons/purple.svg");
+    icon: root.general-app-icon == 15 ? root.general-custom-icon : root.general-app-icon == 0 ? @image-url("assets/icons/mono-light.svg") : root.general-app-icon == 1 ? @image-url("assets/icons/mono-dark.svg") : root.general-app-icon == 3 ? @image-url("assets/icons/blue.svg") : root.general-app-icon == 4 ? @image-url("assets/icons/indigo.svg") : root.general-app-icon == 5 ? @image-url("assets/icons/cyan.svg") : root.general-app-icon == 6 ? @image-url("assets/icons/teal.svg") : root.general-app-icon == 7 ? @image-url("assets/icons/green.svg") : root.general-app-icon == 8 ? @image-url("assets/icons/lime.svg") : root.general-app-icon == 9 ? @image-url("assets/icons/yellow.svg") : root.general-app-icon == 10 ? @image-url("assets/icons/orange.svg") : root.general-app-icon == 11 ? @image-url("assets/icons/red.svg") : root.general-app-icon == 12 ? @image-url("assets/icons/pink.svg") : root.general-app-icon == 13 ? @image-url("assets/icons/brown.svg") : root.general-app-icon == 14 ? @image-url("assets/icons/slate.svg") : @image-url("assets/icons/purple.svg");
 
     in property <[string]> serial-ports;
+
+    in property <[FirmwareRow]> firmware-rows;
     in property <[string]> active-devices;
     in-out property <int> active-device-index: -1;
     in-out property <string> serial-path;
@@ -56,8 +73,6 @@ export component SettingsWindow inherits Window {
 
     in property <string> action-uid;
     in property <string> action-status;
-
-
 
     in property <string> ir-last-code;
     in property <string> ir-progress: "0/3";
@@ -111,6 +126,8 @@ export component SettingsWindow inherits Window {
     in-out property <int> general-key-sound: 1;
     in-out property <int> general-sound: 0;
     in-out property <int> general-app-icon: 2;
+    in property <image> general-custom-icon;
+    callback choose-custom-icon();
     in property <string> general-status;
 
     in property <[string]> tray-items;
@@ -160,6 +177,56 @@ export component SettingsWindow inherits Window {
     callback test-sound(bool);
     callback minimize-general();
 
+    in property <[string]> macro-names;
+    in-out property <string> macro-name;
+    in property <string> macro-status;
+    callback macro-add(string);
+
+    in-out property <string> api-name;
+    in-out property <string> api-host: "127.0.0.1";
+    in-out property <string> api-port: "8765";
+    in-out property <string> api-path: "/command";
+
+    in-out property <string> serial-name;
+    in-out property <int> neuronet-port-index: -1;
+    in-out property <int> neuronet-baud-index: 16;
+    in property <[string]> neuronet-baud-options;
+    in property <[NeuronetRow]> neuronet-rows;
+    in property <string> neuronet-status;
+
+    callback neuronet-submit(bool, bool);
+    callback neuronet-row(int, bool);
+
+
+    in property <[string]> script-catalog-labels;
+    in property <[string]> script-catalog-keys;
+    in property <[ScriptBindingRow]> script-catalog-rows;
+
+    property <int> script-catalog-index: -1;
+
+    changed script-catalog-labels => {
+        root.script-catalog-index = -1;
+    }
+
+    callback script-catalog-add(string);
+    callback script-catalog-update(string, string, int);
+
+    property <int> ir-view: 0;
+    in property <[string]> receiver-targets;
+    in property <[ActionGroup]> receiver-groups;
+
+    in-out property <bool> monitor-active;
+    in property <bool> monitor-connected;
+    in property <string> monitor-status: "Disconnected";
+
+    property <int> console-transport: 0;
+    property <bool> console-ready: root.console-transport == 1
+        ? root.monitor-connected : root.serial-connected;
+
+    callback monitor-connect(string, string);
+    callback monitor-disconnect();
+    callback monitor-send(string);
+
     in-out property <int> active-page: 0;
 
     VerticalLayout {
@@ -168,7 +235,7 @@ export component SettingsWindow inherits Window {
         tabs := HorizontalLayout {
             spacing: 8px;
             height: 40px;
-            for label[index] in ["General", "Controller", "Computer", "Home", "Scripts", "Network", "Neuro", "About"]: Button {
+            for label[index] in ["General", "Console", "Network", "IR Receiver", "RF 315/433", "Scripts", "Macros", "About"]: Button {
                 text: label;
                 preferred-width: 120px;
                 min-width: 90px;
@@ -262,13 +329,30 @@ export component SettingsWindow inherits Window {
                     Text { text: "Appearance"; font-size: 18px; font-weight: 600; }
                     HorizontalLayout {
                         spacing: 8px;
-                        Text { text: "Icon style"; vertical-alignment: center; horizontal-stretch: 1; }
-                        Image { width: 28px; height: 28px; source: root.general-app-icon == 0 ? @image-url("assets/icons/mono-light.svg") : root.general-app-icon == 1 ? @image-url("assets/icons/mono-dark.svg") : root.general-app-icon == 3 ? @image-url("assets/icons/blue.svg") : root.general-app-icon == 4 ? @image-url("assets/icons/indigo.svg") : root.general-app-icon == 5 ? @image-url("assets/icons/cyan.svg") : root.general-app-icon == 6 ? @image-url("assets/icons/teal.svg") : root.general-app-icon == 7 ? @image-url("assets/icons/green.svg") : root.general-app-icon == 8 ? @image-url("assets/icons/lime.svg") : root.general-app-icon == 9 ? @image-url("assets/icons/yellow.svg") : root.general-app-icon == 10 ? @image-url("assets/icons/orange.svg") : root.general-app-icon == 11 ? @image-url("assets/icons/red.svg") : root.general-app-icon == 12 ? @image-url("assets/icons/pink.svg") : root.general-app-icon == 13 ? @image-url("assets/icons/brown.svg") : root.general-app-icon == 14 ? @image-url("assets/icons/slate.svg") : @image-url("assets/icons/purple.svg"); }
+                        Text { text: "Icon style"; width: 96px; vertical-alignment: center; }
+                        Image { width: 28px; height: 28px; source: root.icon; }
                         ComboBox {
-                            width: 165px;
-                            model: ["Monochrome Light", "Monochrome Dark", "Purple", "Blue", "Indigo", "Cyan", "Teal", "Green", "Lime", "Yellow", "Orange", "Red", "Pink", "Brown", "Slate"];
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            horizontal-stretch: 1;
+                            model: ["Monochrome Light", "Monochrome Dark", "Purple", "Blue", "Indigo", "Cyan", "Teal", "Green", "Lime", "Yellow", "Orange", "Red", "Pink", "Brown", "Slate", "Custom"];
                             current-index <=> root.general-app-icon;
-                            selected(value) => { root.play-key-sound(); root.save-general(); }
+                            selected(value) => {
+                                root.play-key-sound();
+                                if root.general-app-icon == 15 {
+                                    root.choose-custom-icon();
+                                } else {
+                                    root.save-general();
+                                }
+                            }
+                        }
+                    }
+                    if root.general-app-icon == 15: HorizontalLayout {
+                        alignment: end;
+                        Button {
+                            text: "Browse";
+                            width: 88px;
+                            clicked => { root.choose-custom-icon(); }
                         }
                     }
                     Text { text: root.general-status; visible: root.general-status != ""; wrap: word-wrap; }
@@ -291,7 +375,7 @@ export component SettingsWindow inherits Window {
 
                     HorizontalLayout {
                         spacing: 8px;
-                        Text { text: "Home"; width: 150px; vertical-alignment: center; }
+                        Text { text: "Assistant"; width: 150px; vertical-alignment: center; }
 
                         tray-home := HomePicker {
                             action-width: 180px;
@@ -338,7 +422,7 @@ export component SettingsWindow inherits Window {
                         spacing: 8px;
 
                         Text {
-                            text: "Home actions";
+                            text: "Assistant actions";
                             width: 150px;
                             vertical-alignment: center;
                         }
@@ -573,61 +657,11 @@ export component SettingsWindow inherits Window {
                 padding: 20px;
                 spacing: 10px;
 
-                HorizontalLayout {
-                    spacing: 12px;
-                    Text {
-                        text: root.active-devices.length > 1 ? "USB Controllers" :
-                            root.action-uid != "" ? "USB Controller: " + root.action-uid : "USB Controller";
-                        width: 440px;
-                        font-size: 18px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                    Text {
-                        text: root.serial-connected ? "Connected" : "Disconnected";
-                        font-size: 20px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                        color: root.serial-connected ? #33d17a : #ff5f56;
-                    }
-                    HorizontalLayout {
-                        width: 440px;
-                        alignment: end;
-                        spacing: 12px;
-                        Text {
-                            text: "Connect";
-                            vertical-alignment: center;
-                        }
-                        Switch {
-                            checked <=> root.connect-enabled;
-                            toggled => { root.play-key-sound();
-                                root.set-connect-enabled(root.connect-enabled);
-                            }
-                        }
-
-                        Button {
-                            text: "Reset";
-                            enabled: root.serial-connected
-                                && root.action-uid != "";
-                            clicked => { root.play-key-sound();
-                                root.send-command(root.action-uid, "RESET");
-                            }
-                        }
-                    }
+                Text {
+                    text: "Console";
+                    font-size: 24px;
+                    font-weight: 600;
                 }
-
-                if root.active-devices.length > 1: ComboBox {
-                    model: root.active-devices;
-                    current-index <=> root.active-device-index;
-
-                    selected(value) => { root.play-key-sound();
-                        root.select-device(value);
-                    }
-                }
-
-
 
                 TextEdit {
                     text: root.serial-log;
@@ -638,27 +672,49 @@ export component SettingsWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
 
+                    ComboBox {
+                        model: ["Controller", "Serial", "UART"];
+                        current-index <=> root.console-transport;
+                        width: 160px;
+                    }
+
                     LineEdit {
                         text <=> root.command-text;
                         placeholder-text: "Enter command";
                         enabled: true;
 
                         accepted(value) => { root.play-key-sound();
-                            if value != "" && root.serial-connected {
-                                root.send-command(root.action-uid, value);
+                            if value != "" && root.console-ready {
+                                if root.console-transport == 1 {
+                                    root.monitor-send(value);
+                                } else {
+                                    root.send-command(
+                                        root.action-uid,
+                                        root.console-transport == 2
+                                            ? "UART TX " + value
+                                            : value
+                                    );
+                                }
                             }
                         }
                     }
 
-
-
                     Button {
                         text: "Send";
-                        enabled: root.serial-connected
+                        enabled: root.console-ready
                             && root.command-text != "";
 
                         clicked => { root.play-key-sound();
-                            root.send-command(root.action-uid, root.command-text);
+                            if root.console-transport == 1 {
+                                    root.monitor-send(root.command-text);
+                                } else {
+                                    root.send-command(
+                                        root.action-uid,
+                                        root.console-transport == 2
+                                            ? "UART TX " + root.command-text
+                                            : root.command-text
+                                    );
+                                }
                         }
                     }
 
@@ -677,9 +733,10 @@ export component SettingsWindow inherits Window {
         }
 
         Rectangle {
-            visible: root.active-page == 2;
+            visible: root.active-page == 5;
             width: parent.width;
             height: parent.height;
+
             VerticalLayout {
                 width: parent.width;
                 height: parent.height;
@@ -687,43 +744,344 @@ export component SettingsWindow inherits Window {
                 spacing: 8px;
 
                 Text {
-                    text: "Computer IR control";
+                    text: "Scripts";
                     font-size: 24px;
                     font-weight: 600;
                 }
 
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    ComboBox {
+                        model: root.script-catalog-labels;
+                        current-index <=> root.script-catalog-index;
+                        horizontal-stretch: 1;
+                    }
+
+                    Button {
+                        text: "Add";
+                        width: 72px;
+                        enabled: root.script-catalog-index >= 0
+                            && root.script-catalog-index < root.script-catalog-keys.length;
+                        clicked => {
+                            root.play-key-sound();
+                            root.script-catalog-add(
+                                root.script-catalog-keys[root.script-catalog-index]
+                            );
+                        }
+                    }
+                }
 
                 HorizontalLayout {
-                    spacing: 12px;
+                    spacing: 8px;
+                    Text { text: "Name"; width: 260px; }
+                    Text { text: "Shell command"; horizontal-stretch: 1; }
+                    Rectangle { width: 168px; }
+                }
+
+                ListView {
+                    vertical-stretch: 1;
+
+                    for item in root.script-catalog-rows: Rectangle {
+                        height: 44px;
+
+                        HorizontalLayout {
+                            y: 4px;
+                            width: parent.width;
+                            height: 36px;
+                            spacing: 8px;
+
+                            LineEdit {
+                                text: item.note;
+                                read-only: true;
+                                width: 260px;
+                            }
+
+                            catalog-command := LineEdit {
+                                text: item.command;
+                                placeholder-text: "Shell command";
+                                horizontal-stretch: 1;
+
+                                accepted(value) => {
+                                    root.script-catalog-update(item.input, value, 0);
+                                }
+                            }
+
+                            Button {
+                                text: "Test";
+                                width: 72px;
+                                enabled: catalog-command.text != "";
+                                clicked => {
+                                    root.play-key-sound();
+                                    root.script-catalog-update(
+                                        item.input, catalog-command.text, 1
+                                    );
+                                }
+                            }
+
+                            Button {
+                                text: "Remove";
+                                width: 88px;
+                                clicked => {
+                                    root.play-key-sound();
+                                    root.script-catalog-update(item.input, "", 2);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.action-status;
+                    visible: root.action-status != "";
+                    color: #ff5f56;
+                }
+            }
+        }
+
+        Rectangle {
+            visible: root.active-page == 4;
+            width: parent.width;
+            height: parent.height;
+
+            VerticalLayout {
+                    alignment: start;
+                width: parent.width;
+                height: parent.height;
+                padding: 24px;
+                spacing: 8px;
+
+                Text {
+                    text: "RF Receiver 315/433 MHz";
+                    font-size: 24px;
+                    font-weight: 600;
+                }
+
+                Text {
+                    text: root.home-catalog-error;
+                    visible: root.home-catalog-error != "";
+                    color: #ff5f56;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle { width: 112px; }
+                        Text { text: "Name"; width: 260px; horizontal-alignment: center; }
+                        Text { text: "Device"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; horizontal-alignment: center; }
+                        Text { text: "Action"; width: 180px; horizontal-alignment: center; }
+                        Rectangle { width: 72px; }
+                    }
+
+                    for item[index] in root.home-rf1: HorizontalLayout {
+                        height: 36px;
+                        spacing: 8px;
+
+                        Text {
+                            text: index == 0 ? "RF1" : index == 1 ? "RF2" : index == 2 ? "RF3" : "RF4";
+                            width: 112px;
+                            vertical-alignment: center;
+                        }
+
+                        home-rf1-note := LineEdit {
+                            text: item.note;
+                            placeholder-text: "Name";
+                            width: 260px;
+                            enabled: root.action-uid != "";
+
+                            accepted(value) => {
+                                if home-rf1-picker.current-target != "" && home-rf1-picker.current-action != "" {
+                                    root.set-home-action(root.action-uid, item.input, value,
+                                        home-rf1-picker.current-target, home-rf1-picker.current-action);
+                                }
+                            }
+                        }
+
+                        home-rf1-picker := HomePicker {
+                            targets: root.receiver-targets;
+                            action-groups: root.receiver-groups;
+                            saved-target: item.target-index >= 2
+        ? item.target-index - 1
+        : item.action-index == 0 ? 0 : -1;
+                            saved-action: item.target-index < 2
+        && item.action-index > 0 ? -1 : item.action-index;
+    legacy-active: item.target-index >= 0
+        && item.target-index < 2 && item.action-index > 0;
+                            selectable: root.action-uid != "";
+                            action-width: 180px;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            horizontal-stretch: 1;
+
+                            interaction-sound => { root.play-key-sound(); }
+
+                            commit(target, action) => {
+                                root.set-home-action(root.action-uid, item.input,
+                                    home-rf1-note.text, target, action);
+                            }
+                        }
+
+                        Button {
+                            text: "Test";
+                            width: 72px;
+                            enabled: root.action-uid != ""
+                                && home-rf1-picker.current-target != ""
+                                && home-rf1-picker.current-action != ""
+                                && home-rf1-picker.current-action != "Disabled";
+
+                            clicked => {
+                                root.play-key-sound();
+                                root.test-home-action(root.action-uid, item.input,
+                                    home-rf1-note.text, home-rf1-picker.current-target,
+                                    home-rf1-picker.current-action);
+                            }
+                        }
+
+                    }
+
+                    for item[index] in root.home-rf2: HorizontalLayout {
+                        height: 36px;
+                        spacing: 8px;
+
+                        Text {
+                            text: index == 0 ? "RF5" : index == 1 ? "RF6" : index == 2 ? "RF7" : "RF8";
+                            width: 112px;
+                            vertical-alignment: center;
+                        }
+
+                        home-rf2-note := LineEdit {
+                            text: item.note;
+                            placeholder-text: "Name";
+                            width: 260px;
+                            enabled: root.action-uid != "";
+
+                            accepted(value) => {
+                                if home-rf2-picker.current-target != "" && home-rf2-picker.current-action != "" {
+                                    root.set-home-action(root.action-uid, item.input, value,
+                                        home-rf2-picker.current-target, home-rf2-picker.current-action);
+                                }
+                            }
+                        }
+
+                        home-rf2-picker := HomePicker {
+                            targets: root.receiver-targets;
+                            action-groups: root.receiver-groups;
+                            saved-target: item.target-index >= 2
+        ? item.target-index - 1
+        : item.action-index == 0 ? 0 : -1;
+                            saved-action: item.target-index < 2
+        && item.action-index > 0 ? -1 : item.action-index;
+    legacy-active: item.target-index >= 0
+        && item.target-index < 2 && item.action-index > 0;
+                            selectable: root.action-uid != "";
+                            action-width: 180px;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            horizontal-stretch: 1;
+
+                            interaction-sound => { root.play-key-sound(); }
+
+                            commit(target, action) => {
+                                root.set-home-action(root.action-uid, item.input,
+                                    home-rf2-note.text, target, action);
+                            }
+                        }
+
+                        Button {
+                            text: "Test";
+                            width: 72px;
+                            enabled: root.action-uid != ""
+                                && home-rf2-picker.current-target != ""
+                                && home-rf2-picker.current-action != ""
+                                && home-rf2-picker.current-action != "Disabled";
+
+                            clicked => {
+                                root.play-key-sound();
+                                root.test-home-action(root.action-uid, item.input,
+                                    home-rf2-note.text, home-rf2-picker.current-target,
+                                    home-rf2-picker.current-action);
+                            }
+                        }
+
+                    }
+                }
+
+            }
+        }
+
+        Rectangle {
+            visible: root.active-page == 3;
+            width: parent.width;
+            height: parent.height;
+
+            VerticalLayout {
+                width: parent.width;
+                height: parent.height;
+                padding: 24px;
+                spacing: 8px;
+
+                Text {
+                    text: "IR Receiver";
+                    font-size: 24px;
+                    font-weight: 600;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Button {
+                        text: "Computer";
+                        width: 160px;
+                        primary: root.ir-view == 0;
+                        clicked => { root.play-key-sound(); root.ir-view = 0; }
+                    }
+
+                    Button {
+                        text: "Assistant";
+                        width: 160px;
+                        primary: root.ir-view == 1;
+                        clicked => { root.play-key-sound(); root.ir-view = 1; }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                if root.ir-view == 0: VerticalLayout {
+                    spacing: 8px;
+                    vertical-stretch: 1;
+
+                HorizontalLayout {
+                    spacing: 8px;
 
                     compact-computer-code := LineEdit {
-                        text: root.ir-last-code;
+                        text: root.ir-confirmations == 3
+                            ? root.ir-last-code
+                            : "Waiting for IR code... | Test " + root.ir-progress;
                         read-only: true;
-                        placeholder-text: "Waiting for IR code...";
-                        width: 180px;
+                        width: 300px;
                     }
 
                     Button {
                         text: "Copy";
                         enabled: root.ir-confirmations == 3 && root.ir-last-code != "";
-                        width: 70px;
+                        width: 72px;
                         clicked => { root.play-key-sound();
                             compact-computer-code.select-all();
                             compact-computer-code.copy();
                         }
                     }
 
-                    Text {
-                        text: root.ir-progress;
-                        width: 64px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
+
 
                     LineEdit {
                         text <=> root.computer-edit-note;
                         accepted(value) => { root.play-key-sound(); if root.ir-confirmations == 3 && root.action-uid != "" && ir-action.current-value != "" && ir-action.current-value != "Disabled" { root.set-ir-action(root.action-uid, root.ir-last-code, ir-action.current-value, value, true); } }
-                        placeholder-text: "Button name / Note";
+                        placeholder-text: "Name";
                         min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
                     }
 
@@ -738,7 +1096,7 @@ export component SettingsWindow inherits Window {
 
                     Button {
                         text: "Test";
-                        width: 70px;
+                        width: 72px;
                         enabled: root.action-uid != ""
                             && root.ir-confirmations == 3
                             && root.ir-last-code != ""
@@ -761,15 +1119,15 @@ export component SettingsWindow inherits Window {
 
 
                 HorizontalLayout {
-                    spacing: 12px;
+                    spacing: 8px;
 
                     Text {
                         text: "IR code"; horizontal-alignment: center;
-                        width: 180px;
+                        width: 112px;
                     }
 
                     Text {
-                        text: "Button name / Note"; min-width: 0px; preferred-width: 0px;  horizontal-alignment: center;
+                        text: "Name"; min-width: 0px; preferred-width: 0px;  horizontal-alignment: center;
                         horizontal-stretch: 1;
                     }
 
@@ -778,7 +1136,7 @@ export component SettingsWindow inherits Window {
                         horizontal-stretch: 3;
                     }
 
-                    Rectangle { width: 162px; }
+                    Rectangle { width: 160px; }
                 }
 
                 ListView {
@@ -792,18 +1150,18 @@ export component SettingsWindow inherits Window {
                             width: parent.width;
                             height: 36px;
                             y: 4px;
-                            spacing: 12px;
+                            spacing: 8px;
 
                             LineEdit {
                                 text: item.code;
                                 read-only: true;
-                                width: 180px;
+                                width: 112px;
                             }
 
                             row-note := LineEdit {
                                 accepted(value) => { root.play-key-sound(); if row-action.current-value != "" { root.set-ir-action(root.action-uid, item.code, row-action.current-value, value, true); } }
                                 text: item.note;
-                                placeholder-text: "Button name";
+                                placeholder-text: "Name";
                                 min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
                             }
 
@@ -819,7 +1177,7 @@ export component SettingsWindow inherits Window {
 
                             Button {
                                 text: "Test";
-                                width: 70px;
+                                width: 72px;
                                 enabled: root.action-uid != ""
                                     && row-action.current-value != "";
 
@@ -849,192 +1207,54 @@ export component SettingsWindow inherits Window {
                         }
                     }
                 }
-            }
-        }
-
-        Rectangle {
-            visible: root.active-page == 3;
-            width: parent.width;
-            height: parent.height;
-            VerticalLayout {
-                width: parent.width;
-                height: parent.height;
-                padding: 24px;
-                spacing: 8px;
-
-
-
-
-
-                Text {
-                    text: "Home Assistant RF control";
-                    font-size: 24px;
-                    font-weight: 600;
                 }
 
-                Text {
-                    text: root.home-catalog-error;
-                    visible: root.home-catalog-error != "";
-                    color: #ff5f56;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                }
+                if root.ir-view == 1: VerticalLayout {
+                    spacing: 8px;
+                    vertical-stretch: 1;
 
                 HorizontalLayout {
-                    spacing: 32px;
-                    VerticalLayout {
-                        min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-                        spacing: 8px;
-                        Text { text: "RF receiver 1"; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Rectangle { width: 90px; }
-                            Text { text: "Device"; min-width: 0px; preferred-width: 0px; horizontal-alignment: center; horizontal-stretch: 2; }
-                            Text { text: "Action"; min-width: 0px; preferred-width: 0px; horizontal-alignment: center; horizontal-stretch: 1; }
-                            Rectangle { width: 70px; }
-                        }
-                        for item in root.home-rf1: HorizontalLayout {
-                            spacing: 8px; height: 36px;
-                            Text { text: item.code; width: 90px; vertical-alignment: center; }
-                            rf1-picker := HomePicker {
-                        interaction-sound => { root.play-key-sound(); }
-                                targets: root.home-targets;
-                                action-groups: root.home-target-groups;
-                                saved-target: item.target-index;
-                                saved-action: item.action-index;
-                                selectable: root.action-uid != "";
-                                min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-                                commit(target, action) => { root.set-home-action(root.action-uid, item.input, item.note, target, action); }
-                            }
-                            Button {
-                                text: "Test"; width: 70px;
-                                enabled: root.action-uid != "" && rf1-picker.current-target != "" && rf1-picker.current-action != "" && rf1-picker.current-action != "Disabled";
-                                clicked => { root.play-key-sound(); root.test-home-action(root.action-uid, item.input, item.note, rf1-picker.current-target, rf1-picker.current-action); }
-                            }
-                        }
-                        Text { text: "RF1 control group - Increase / Decrease"; horizontal-alignment: center; font-weight: 600; }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text { text: "Stage 1"; width: 60px; vertical-alignment: center; }
-                            ComboBox {
-                                model: root.ha-entities; current-index <=> root.ha-stage-one;
-                                enabled: root.ha-active && !root.ha-busy;
-                                min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-                                selected(value) => { root.play-key-sound(); root.ha-select(1, value); }
-                            }
-                            Text { text: "Stage 2"; width: 60px; vertical-alignment: center; }
-                            ComboBox {
-                                model: root.ha-entities; current-index <=> root.ha-stage-two;
-                                enabled: root.ha-active && !root.ha-busy;
-                                min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-                                selected(value) => { root.play-key-sound(); root.ha-select(2, value); }
-                            }
-                        }
-                    }
-                    VerticalLayout {
-                        min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-                        spacing: 8px;
-                        Text { text: "RF receiver 2"; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Rectangle { width: 90px; }
-                            Text { text: "Device"; min-width: 0px; preferred-width: 0px; horizontal-alignment: center; horizontal-stretch: 2; }
-                            Text { text: "Action"; min-width: 0px; preferred-width: 0px; horizontal-alignment: center; horizontal-stretch: 1; }
-                            Rectangle { width: 70px; }
-                        }
-                        for item in root.home-rf2: HorizontalLayout {
-                            spacing: 8px; height: 36px;
-                            Text { text: item.code; width: 90px; vertical-alignment: center; }
-                            rf2-picker := HomePicker {
-                        interaction-sound => { root.play-key-sound(); }
-                                targets: root.home-targets;
-                                action-groups: root.home-target-groups;
-                                saved-target: item.target-index;
-                                saved-action: item.action-index;
-                                selectable: root.action-uid != "";
-                                min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-                                commit(target, action) => { root.set-home-action(root.action-uid, item.input, item.note, target, action); }
-                            }
-                            Button {
-                                text: "Test"; width: 70px;
-                                enabled: root.action-uid != "" && rf2-picker.current-target != "" && rf2-picker.current-action != "" && rf2-picker.current-action != "Disabled";
-                                clicked => { root.play-key-sound(); root.test-home-action(root.action-uid, item.input, item.note, rf2-picker.current-target, rf2-picker.current-action); }
-                            }
-                        }
-                        Text { text: "RF2 control group - Increase / Decrease"; horizontal-alignment: center; font-weight: 600; }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text { text: "Stage 1"; width: 60px; vertical-alignment: center; }
-                            ComboBox {
-                                model: root.ha-entities; current-index <=> root.ha-rf2-stage-one;
-                                enabled: root.ha-active && !root.ha-busy;
-                                min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-                                selected(value) => { root.play-key-sound(); root.ha-select(3, value); }
-                            }
-                            Text { text: "Stage 2"; width: 60px; vertical-alignment: center; }
-                            ComboBox {
-                                model: root.ha-entities; current-index <=> root.ha-rf2-stage-two;
-                                enabled: root.ha-active && !root.ha-busy;
-                                min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-                                selected(value) => { root.play-key-sound(); root.ha-select(4, value); }
-                            }
-                        }
-                    }
-                }
-
-                Text {
-                    text: "Home Assistant IR control";
-                    font-size: 24px;
-                    font-weight: 600;
-                }
-
-
-                HorizontalLayout {
-                    spacing: 12px;
+                    spacing: 8px;
 
                     compact-home-code := LineEdit {
-                        text: root.ir-last-code;
+                        text: root.ir-confirmations == 3
+                            ? root.ir-last-code
+                            : "Waiting for IR code... | Test " + root.ir-progress;
                         read-only: true;
-                        placeholder-text: "Waiting for IR code...";
-                        width: 180px;
+                        width: 300px;
                     }
 
                     Button {
                         text: "Copy";
                         enabled: root.ir-confirmations == 3 && root.ir-last-code != "";
-                        width: 70px;
+                        width: 72px;
                         clicked => { root.play-key-sound();
                             compact-home-code.select-all();
                             compact-home-code.copy();
                         }
                     }
 
-                    Text {
-                        text: root.ir-progress;
-                        width: 64px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
+
 
                     LineEdit {
                         text <=> root.ir-edit-note;
                         accepted(value) => { root.play-key-sound(); if root.ir-confirmations == 3 && root.action-uid != "" && home-ir-action.current-target != "" && home-ir-action.current-action != "" && home-ir-action.current-action != "Disabled" { root.set-home-action(root.action-uid, "IR1 HASH " + root.ir-last-code, value, home-ir-action.current-target, home-ir-action.current-action); } }
-                        placeholder-text: "Button name / Note";
+                        placeholder-text: "Name";
                         min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
                     }
 
                     home-ir-action := HomePicker {
                         interaction-sound => { root.play-key-sound(); }
                         commit(target, action) => { if root.ir-confirmations == 3 && root.action-uid != "" && root.ir-last-code != "" { root.set-home-action(root.action-uid, "IR1 HASH " + root.ir-last-code, root.ir-edit-note, target, action); } }
-                        targets: root.home-targets;
-                        action-groups: root.home-target-groups;
+                        targets: root.receiver-targets;
+                        action-groups: root.receiver-groups;
                         selectable: root.action-uid != "" && root.ir-confirmations == 3;
                         min-width: 0px; preferred-width: 0px; horizontal-stretch: 3;
                     }
 
                     Button {
                         text: "Test";
-                        width: 70px;
+                        width: 72px;
                         enabled: root.action-uid != ""
                             && root.ir-confirmations == 3
                             && root.ir-last-code != ""
@@ -1059,22 +1279,12 @@ export component SettingsWindow inherits Window {
 
 
                 HorizontalLayout {
-                    spacing: 12px;
-
-                    Text {
-                        text: "IR code"; horizontal-alignment: center;
-                        width: 180px;
-                    }
-
-                    Text {
-                        text: "Button name / Note"; min-width: 0px; preferred-width: 0px;  horizontal-alignment: center;
-                        horizontal-stretch: 1;
-                    }
-
-                    Text { text: "Device"; min-width: 0px; preferred-width: 0px;  horizontal-alignment: center; horizontal-stretch: 2; }
-                    Text { text: "Action"; min-width: 0px; preferred-width: 0px;  horizontal-alignment: center; horizontal-stretch: 1; }
-
-                    Rectangle { width: 162px; }
+                    spacing: 8px;
+                    Text { text: "IR code"; width: 112px; horizontal-alignment: center; }
+                    Text { text: "Name"; width: 260px; horizontal-alignment: center; }
+                    Text { text: "Device"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; horizontal-alignment: center; }
+                    Text { text: "Action"; width: 112px; horizontal-alignment: center; }
+                    Rectangle { width: 160px; }
                 }
 
                 ListView {
@@ -1088,35 +1298,40 @@ export component SettingsWindow inherits Window {
                             width: parent.width;
                             height: 36px;
                             y: 4px;
-                            spacing: 12px;
+                            spacing: 8px;
 
                             LineEdit {
                                 text: item.code;
                                 read-only: true;
-                                width: 180px;
+                                width: 112px;
                             }
 
                             home-row-note := LineEdit {
                                 accepted(value) => { root.play-key-sound(); if home-row-action.current-target != "" && home-row-action.current-action != "" { root.set-home-action(root.action-uid, item.input, value, home-row-action.current-target, home-row-action.current-action); } }
                                 text: item.note;
-                                placeholder-text: "Button name";
-                                min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+                                placeholder-text: "Name";
+                                width: 260px;
                             }
 
                             home-row-action := HomePicker {
                             interaction-sound => { root.play-key-sound(); }
                                 commit(target, action) => { root.set-home-action(root.action-uid, item.input, home-row-note.text, target, action); }
-                                targets: root.home-targets;
-                                action-groups: root.home-target-groups;
-                                saved-target: item.target-index;
-                                saved-action: item.action-index;
+                                targets: root.receiver-targets;
+                                action-groups: root.receiver-groups;
+                                saved-target: item.target-index >= 2
+        ? item.target-index - 1
+        : item.action-index == 0 ? 0 : -1;
+                                saved-action: item.target-index < 2
+        && item.action-index > 0 ? -1 : item.action-index;
+    legacy-active: item.target-index >= 0
+        && item.target-index < 2 && item.action-index > 0;
                                 selectable: root.action-uid != "";
-                                min-width: 0px; preferred-width: 0px; horizontal-stretch: 3;
+                                min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
                             }
 
                             Button {
                                 text: "Test";
-                                width: 70px;
+                                width: 72px;
 
                                 enabled: root.action-uid != "" && home-row-action.current-target != "" && home-row-action.current-action != "";
                                 clicked => { root.play-key-sound();
@@ -1141,194 +1356,358 @@ export component SettingsWindow inherits Window {
                         }
                     }
                 }
+                }
+
             }
         }
 
-
         Rectangle {
-            visible: root.active-page == 4;
-            width: parent.width; height: parent.height;
+            visible: root.active-page == 2;
+            width: parent.width;
+            height: parent.height;
+
             VerticalLayout {
-                width: parent.width; height: parent.height; padding: 24px; spacing: 8px;
-                Text { text: "Local RF scripts"; font-size: 24px; font-weight: 600; }
-                HorizontalLayout { spacing: 32px;
-                    VerticalLayout {
-                        min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; spacing: 8px;
-                        Text { text: "RF receiver 1"; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
-                        for item in root.script-rf1: HorizontalLayout {
-                            height: 36px; spacing: 8px;
-                            Text { text: item.code; width: 90px; vertical-alignment: center; }
-                            script-rf1-command := LineEdit {
-                                text: item.command; placeholder-text: "Shell command"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-                                enabled: root.action-uid != "";
-                                accepted(value) => { root.play-key-sound(); root.set-script(root.action-uid, item.input, "", value, false); }
-                            }
-                            Button { text: "Test"; width: 70px; enabled: root.action-uid != "" && script-rf1-command.text != "";
-                                clicked => { root.play-key-sound(); root.set-script(root.action-uid, item.input, "", script-rf1-command.text, true); }
-                            }
+                padding: 24px;
+                spacing: 12px;
+
+                Text { text: "Network"; font-size: 24px; font-weight: 600; }
+
+                Text { text: "Controllers"; font-size: 20px; font-weight: 600; }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Text {
+                        text: root.serial-status;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+
+                    Text { text: "Connect"; vertical-alignment: center; }
+
+                    Switch {
+                        checked <=> root.connect-enabled;
+                        toggled => {
+                            root.play-key-sound();
+                            root.set-connect-enabled(root.connect-enabled);
                         }
                     }
-                    VerticalLayout {
-                        min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; spacing: 8px;
-                        Text { text: "RF receiver 2"; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
-                        for item in root.script-rf2: HorizontalLayout {
-                            height: 36px; spacing: 8px;
-                            Text { text: item.code; width: 90px; vertical-alignment: center; }
-                            script-rf2-command := LineEdit {
-                                text: item.command; placeholder-text: "Shell command"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-                                enabled: root.action-uid != "";
-                                accepted(value) => { root.play-key-sound(); root.set-script(root.action-uid, item.input, "", value, false); }
-                            }
-                            Button { text: "Test"; width: 70px; enabled: root.action-uid != "" && script-rf2-command.text != "";
-                                clicked => { root.play-key-sound(); root.set-script(root.action-uid, item.input, "", script-rf2-command.text, true); }
-                            }
+
+                    Button {
+                        text: "Reset";
+                        width: 80px;
+                        enabled: root.serial-connected && root.action-uid != "";
+                        clicked => {
+                            root.play-key-sound();
+                            root.send-command(root.action-uid, "RESET");
                         }
                     }
                 }
-                Text { text: "Local IR scripts"; font-size: 24px; font-weight: 600; }
-                HorizontalLayout {
-                    spacing: 12px;
-                    script-code := LineEdit { text: root.ir-last-code; read-only: true; placeholder-text: "Waiting for IR code..."; width: 180px; }
-                    Button { text: "Copy"; width: 70px; enabled: root.ir-confirmations == 3; clicked => { root.play-key-sound(); script-code.select-all(); script-code.copy(); } }
-                    Text { text: root.ir-progress; width: 64px; horizontal-alignment: center; vertical-alignment: center; }
-                    LineEdit { text <=> root.script-edit-note; placeholder-text: "Button name / Note"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; }
-                    LineEdit { text <=> root.script-edit-command; placeholder-text: "Shell command"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 3;
-                        enabled: root.action-uid != "" && root.ir-confirmations == 3;
-                        accepted(value) => { root.play-key-sound(); root.set-script(root.action-uid, "IR1 HASH " + root.ir-last-code, root.script-edit-note, value, false); }
+
+                VerticalLayout {
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Controller UID"; horizontal-stretch: 1; }
+                        Text { text: "Firmware"; width: 180px; horizontal-alignment: center; }
+                        Text { text: "Latest"; width: 180px; horizontal-alignment: center; }
+                        Text { text: "Status"; width: 180px; horizontal-alignment: center; }
                     }
-                    Button { text: "Test"; width: 70px; enabled: root.action-uid != "" && root.ir-confirmations == 3 && root.script-edit-command != "";
-                        clicked => { root.play-key-sound(); root.set-script(root.action-uid, "IR1 HASH " + root.ir-last-code, root.script-edit-note, root.script-edit-command, true); }
+
+                    for item in root.firmware-rows: HorizontalLayout {
+                        height: 36px;
+                        spacing: 8px;
+
+                        Button {
+                            text: item.uid;
+                            horizontal-stretch: 1;
+                            primary: item.uid == root.action-uid;
+                            clicked => {
+                                root.play-key-sound();
+                                root.select-device(item.uid);
+                            }
+                        }
+
+                        Text {
+                            text: item.installed;
+                            width: 180px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: item.latest;
+                            width: 180px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: item.status;
+                            width: 180px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            color: item.level == 1 ? #33d17a :
+                                item.level == 2 ? #ff5f56 : #9a9a9a;
+                        }
                     }
                 }
-                Text { text: root.action-status; visible: root.action-status != ""; horizontal-alignment: center; color: #ff5f56; }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Text { text: "IR code"; width: 180px; horizontal-alignment: center; }
-                    Text { text: "Button name / Note"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; horizontal-alignment: center; }
-                    Text { text: "Shell command"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 3; horizontal-alignment: center; }
-                    Rectangle { width: 162px; }
+
+                Rectangle { height: 12px; }
+
+                Text {
+                    text: "Home Assistant";
+                    font-size: 20px;
+                    font-weight: 600;
                 }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    LineEdit {
+                        text <=> root.ha-url;
+                        placeholder-text: "Server URL";
+                        enabled: !root.ha-busy;
+                        horizontal-stretch: 1;
+                    }
+
+                    LineEdit {
+                        text <=> root.ha-token;
+                        input-type: password;
+                        placeholder-text: "Access token";
+                        enabled: !root.ha-busy;
+                        horizontal-stretch: 1;
+                    }
+
+                    Button {
+                        text: "Connect";
+                        enabled: !root.ha-busy && root.ha-url != "";
+                        clicked => {
+                            root.play-key-sound();
+                            root.ha-connect(root.ha-url, root.ha-token);
+                        }
+                    }
+
+                    Button {
+                        text: "Disconnect";
+                        enabled: root.ha-active && !root.ha-busy;
+                        clicked => {
+                            root.play-key-sound();
+                            root.ha-disconnect();
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.ha-status;
+                    color: root.ha-status == "Connected" ? #33d17a : #ff5f56;
+                }
+
+                Text {
+                    text: root.ha-message;
+                    visible: root.ha-message != "" && root.ha-message != "Saved token available for this server. Leave the token field empty to reuse it.";
+                    wrap: word-wrap;
+                }
+
+                Rectangle { height: 12px; }
+
+                Text {
+                    text: "Neuronet";
+                    font-size: 20px;
+                    font-weight: 600;
+                }
+
+
+                Text { text: "API"; font-size: 18px; font-weight: 600; }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    LineEdit { text <=> root.api-name; placeholder-text: "Name"; width: 220px; }
+                    LineEdit { text <=> root.api-host; width: 200px; }
+                    LineEdit { text <=> root.api-port; width: 90px; input-type: number; }
+                    LineEdit { text <=> root.api-path; width: 160px; }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    Button {
+                        text: "Test"; width: 72px;
+                        clicked => { root.play-key-sound(); root.neuronet-submit(true, false); }
+                    }
+
+                    Button {
+                        text: "Add"; width: 72px;
+                        clicked => { root.play-key-sound(); root.neuronet-submit(true, true); }
+                    }
+                }
+
+                Text { text: "Serial"; font-size: 18px; font-weight: 600; }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    LineEdit {
+                        text <=> root.serial-name;
+                        placeholder-text: "Name";
+                        width: 220px;
+                    }
+
+                    ComboBox {
+                        model: root.serial-ports;
+                        current-index <=> root.neuronet-port-index;
+                        width: 200px;
+                    }
+
+                    ComboBox {
+                        model: root.neuronet-baud-options;
+                        current-index <=> root.neuronet-baud-index;
+                        width: 120px;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    Button {
+                        text: "Test"; width: 72px;
+                        clicked => { root.play-key-sound(); root.neuronet-submit(false, false); }
+                    }
+
+                    Button {
+                        text: "Add"; width: 72px;
+                        clicked => { root.play-key-sound(); root.neuronet-submit(false, true); }
+                    }
+                }
+
+                Rectangle { height: 8px; }
+
+                Text { text: "Connections"; font-size: 18px; font-weight: 600; }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Type"; width: 90px; }
+                    Text { text: "Name"; width: 220px; }
+                    Text { text: "Endpoint"; horizontal-stretch: 1; }
+                    Rectangle { width: 72px; }
+                    Rectangle { width: 88px; }
+                }
+
                 ListView {
                     vertical-stretch: 1;
-                    for item in root.script-ir: Rectangle {
-                        width: parent.width;
+
+                    for item[index] in root.neuronet-rows: Rectangle {
                         height: 44px;
 
                         HorizontalLayout {
                             width: parent.width;
                             height: 36px;
                             y: 4px;
-                            spacing: 12px;
-                            LineEdit { text: item.code; width: 180px; read-only: true; }
-                            script-note := LineEdit { text: item.note; placeholder-text: "Button name"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-                                accepted(value) => { root.play-key-sound(); root.set-script(root.action-uid, item.input, value, script-command.text, false); }
+                            spacing: 8px;
+
+                            Text { text: item.kind; width: 90px; vertical-alignment: center; }
+                            LineEdit { text: item.name; read-only: true; width: 220px; }
+                            LineEdit { text: item.endpoint; read-only: true; horizontal-stretch: 1; }
+
+                            Button {
+                                text: "Test"; width: 72px;
+                                clicked => { root.play-key-sound(); root.neuronet-row(index, false); }
                             }
-                            script-command := LineEdit { text: item.command; placeholder-text: "Shell command"; min-width: 0px; preferred-width: 0px; horizontal-stretch: 3;
-                                accepted(value) => { root.play-key-sound(); root.set-script(root.action-uid, item.input, script-note.text, value, false); }
-                            }
-                            Button { text: "Test"; width: 70px; enabled: root.action-uid != "" && script-command.text != "";
-                                clicked => { root.play-key-sound(); root.set-script(root.action-uid, item.input, script-note.text, script-command.text, true); }
-                            }
-                            Button { text: "Remove"; width: 80px; enabled: root.action-uid != "";
-                                clicked => { root.play-key-sound(); root.set-script(root.action-uid, item.input, "", "", false); }
+
+                            Button {
+                                text: "Remove"; width: 88px;
+                                clicked => { root.play-key-sound(); root.neuronet-row(index, true); }
                             }
                         }
                     }
                 }
-            }
-        }
-
-        Rectangle {
-            visible: root.active-page == 5;
-            width: parent.width;
-            height: parent.height;
-
-            VerticalLayout {
-                width: parent.width;
-                height: parent.height;
-                padding: 24px;
-                spacing: 16px;
 
                 Text {
-                    horizontal-alignment: center;
-                    text: "Network";
-                    font-size: 24px;
+                    text: root.neuronet-status;
+                    visible: root.neuronet-status != "";
+                }
+
+                Text {
+                    text: "Serial";
+                    font-size: 18px;
                     font-weight: 600;
                 }
 
                 HorizontalLayout {
+                    height: 36px;
                     spacing: 12px;
+
+                    generic-port := ComboBox {
+                        model: root.serial-ports;
+                        min-width: 0px;
+                        preferred-width: 0px;
+                        horizontal-stretch: 1;
+                        enabled: !root.monitor-active;
+
+                        selected(value) => {
+                            root.play-key-sound();
+                            generic-path.text = value;
+                        }
+                    }
+
+                    generic-path := LineEdit {
+                        placeholder-text: "Enter serial port path";
+                        min-width: 0px;
+                        preferred-width: 0px;
+                        horizontal-stretch: 1;
+                        enabled: !root.monitor-active;
+
+                        accepted(value) => {
+                            if value != "" && !root.monitor-active {
+                                root.play-key-sound();
+                                root.monitor-connect(
+                                    value, generic-baud.current-value
+                                );
+                            }
+                        }
+                    }
+
+                    generic-baud := ComboBox {
+                        model: root.neuronet-baud-options;
+                        current-index: 16;
+                        width: 150px;
+                        enabled: !root.monitor-active;
+                        selected(value) => { root.play-key-sound(); }
+                    }
+
                     Text {
-                        text: "Home Assistant";
-                        width: 240px;
-                        font-size: 24px;
-                        font-weight: 600;
+                        text: "Connect";
                         vertical-alignment: center;
                     }
+
+                    Switch {
+                        checked <=> root.monitor-active;
+                        enabled: generic-path.text != "" || root.monitor-active;
+
+                        toggled => {
+                            root.play-key-sound();
+
+                            if root.monitor-active {
+                                root.monitor-connect(
+                                    generic-path.text,
+                                    generic-baud.current-value
+                                );
+                            } else {
+                                root.monitor-disconnect();
+                            }
+                        }
+                    }
+
                     Text {
-                        text: root.ha-status;
+                        text: root.monitor-status;
                         font-size: 20px;
                         font-weight: 600;
-                        horizontal-alignment: center;
+                        horizontal-stretch: 0;
+                        horizontal-alignment: right;
                         vertical-alignment: center;
-                        horizontal-stretch: 1;
-                        color: root.ha-status == "Connected" ? #33d17a : #ff5f56;
-                    }
-                    Rectangle { width: 240px; }
-                }
-
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text { text: "Server URL"; width: 100px; vertical-alignment: center; }
-                    LineEdit {
-                        text <=> root.ha-url;
-                        placeholder-text: "Home Assistant URL (http:// or https://)";
-                        enabled: !root.ha-busy;
-                        horizontal-stretch: 1;
-                    }
-                    Text { text: "Access token"; width: 100px; vertical-alignment: center; }
-                    LineEdit {
-                        text <=> root.ha-token;
-                        input-type: password;
-                        placeholder-text: "Long-lived access token";
-                        enabled: !root.ha-busy;
-                        horizontal-stretch: 1;
-                    }
-                    Button {
-                        text: "Connect";
-                        enabled: !root.ha-busy && root.ha-url != "";
-                        clicked => { root.play-key-sound(); root.ha-connect(root.ha-url, root.ha-token); }
-                    }
-                    Button {
-                        text: "Disconnect";
-                        enabled: root.ha-active && !root.ha-busy;
-                        clicked => { root.play-key-sound(); root.ha-disconnect(); }
+                        color: root.monitor-connected ? #33d17a :
+                            root.monitor-active ? #e5a50a : #ff5f56;
                     }
                 }
 
-
-                Text {
-                    text: root.ha-message;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                    visible: root.ha-message != "";
-                }
-
-
-                Text { horizontal-alignment: center;
-                    text: "Network-based remote control"; }
-                Text { horizontal-alignment: center;
-                    color: #9a9a9a;
-                    text: "Status: Not configured"; }
-                Text { horizontal-alignment: center;
-                    text: "Planned transports: HTTP, MQTT, TCP, UDP and SSH."; }
-                Text {
-                    horizontal-alignment: center;
-                    text: "Remote control buttons will be assignable to network commands.";
-                    wrap: word-wrap;
-                }
-
-                Rectangle { vertical-stretch: 1; }
             }
         }
 
@@ -1336,25 +1715,60 @@ export component SettingsWindow inherits Window {
             visible: root.active-page == 6;
             width: parent.width;
             height: parent.height;
+
             VerticalLayout {
-                width: parent.width;
-                height: parent.height;
                 padding: 24px;
-                spacing: 16px;
+                spacing: 12px;
+
                 Text {
-                    horizontal-alignment: center;
-                    text: "Neuro - AI integration";
+                    text: "Macros";
                     font-size: 24px;
                     font-weight: 600;
                 }
-                Text { text: "Status: Not configured"; }
-                Text { horizontal-alignment: center;
-                    text: "Network-based AI integration"; }
-                Text { horizontal-alignment: center;
-                    text: "Authenticated connections and authorized console commands."; }
-                Text { horizontal-alignment: center;
-                    text: "AI integration is not implemented yet."; }
-                Rectangle { vertical-stretch: 1; }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    LineEdit {
+                        text <=> root.macro-name;
+                        placeholder-text: "Name";
+                        horizontal-stretch: 1;
+                        accepted(value) => {
+                            root.macro-add(value);
+                        }
+                    }
+
+                    Button {
+                        text: "Add";
+                        width: 72px;
+                        enabled: root.macro-name != "";
+                        clicked => {
+                            root.play-key-sound();
+                            root.macro-add(root.macro-name);
+                        }
+                    }
+                }
+
+                ListView {
+                    vertical-stretch: 1;
+
+                    for name in root.macro-names: Rectangle {
+                        height: 44px;
+
+                        LineEdit {
+                            text: name;
+                            read-only: true;
+                            width: parent.width;
+                            height: 36px;
+                            y: 4px;
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.macro-status;
+                    visible: root.macro-status != "";
+                }
             }
         }
 

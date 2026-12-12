@@ -4,7 +4,8 @@ import { ActionGroup } from "action-picker.slint";
 export component HomePicker inherits Rectangle {
     callback interaction-sound();
 
-    in property <length> action-width: 0px;
+    in property <length> action-width: 180px;
+    in property <bool> legacy-active: false;
     in property <[string]> targets;
     in property <[ActionGroup]> action-groups;
     in property <int> saved-target: 0;
@@ -50,4 +51,13 @@ export component HomePicker inherits Rectangle {
             selected(value) => { root.interaction-sound(); if root.current-target != "" && value != "" { root.commit(root.current-target, value); } }
         }
     }
+
+    if root.legacy-active && root.target-index < 0: Text {
+        x: 10px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: "Legacy assignment";
+        color: #e5a050;
+    }
+
 }

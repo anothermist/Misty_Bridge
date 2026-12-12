@@ -635,7 +635,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "misty-bridge-stm32f103"
-version = "0.0.1-alpha"
+version = "0.0.2"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
@@ -645,6 +645,7 @@ dependencies = [
  "embassy-sync",
  "embassy-time",
  "embassy-usb",
+ "embedded-io-async 0.7.0",
  "panic-halt",
 ]
 
