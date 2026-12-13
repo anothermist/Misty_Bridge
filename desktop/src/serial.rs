@@ -1,15 +1,15 @@
 use crate::{
     SettingsWindow,
     actions::{self, Action, Bindings, DirectBinding, HomeRequest},
-    ha_catalog::{Catalog, Target, GROUP_ACTIONS, GROUP_LABELS},
+    ha_catalog::{Catalog, GROUP_ACTIONS, GROUP_LABELS, Target},
     home_assistant::Manager,
 };
 use futures_util::StreamExt;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::{
     collections::{BTreeMap, VecDeque},
-    time::{Duration, Instant},
     sync::Arc,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{self, AsyncWriteExt},
@@ -34,6 +34,8 @@ enum Mode {
 }
 
 enum Command {
+    SetControllerEnabled(String, bool),
+    FirmwareUpdate(String),
     SetUartLogMirror(bool),
     MonitorConnect(String, u32),
     MonitorDisconnect,
@@ -56,7 +58,6 @@ enum Command {
     RfLinkEdit(String, String, String, i32, String, bool),
     ScriptFinished(String, String),
 }
-
 
 enum Event {
     Opened,
@@ -111,11 +112,11 @@ impl ConsoleLog {
 const MIRROR_PREFIX: &str = "UART TX [Bridge Log] ";
 
 fn append(log: &mut ConsoleLog, line: String) {
-    let message = line.split_once("] ")
+    let message = line
+        .split_once("] ")
         .map_or(line.as_str(), |(_, message)| message);
 
-    let reflected = message.starts_with("RX >")
-        && message.contains("[Bridge Log] ");
+    let reflected = message.starts_with("RX >") && message.contains("[Bridge Log] ");
 
     if !reflected && !message.starts_with("UART MIRROR ERROR >") {
         log.pending.push_back(line.clone());
@@ -180,8 +181,10 @@ fn dispatch(
         Action::Direct => match direct {
             Some(binding) => {
                 let description = format!("{} / {}", binding.entity, binding.service);
-                action_tx.try_send(HomeRequest::Direct(binding))
-                    .map(|_| description).map_err(|e| e.to_string())
+                action_tx
+                    .try_send(HomeRequest::Direct(binding))
+                    .map(|_| description)
+                    .map_err(|e| e.to_string())
             }
             None => Err("Missing direct device assignment".into()),
         },
@@ -202,10 +205,17 @@ fn dispatch(
     }
 }
 
-fn run_script(entry: &crate::scripts::Entry, uid: &str, log: &mut ConsoleLog, reports: &mpsc::UnboundedSender<Command>) -> Result<(), String> {
+fn run_script(
+    entry: &crate::scripts::Entry,
+    uid: &str,
+    log: &mut ConsoleLog,
+    reports: &mpsc::UnboundedSender<Command>,
+) -> Result<(), String> {
     let sender = reports.clone();
     let key = uid.to_owned();
-    let result = crate::scripts::execute(entry, move |message| { let _ = sender.send(Command::ScriptFinished(key, message)); });
+    let result = crate::scripts::execute(entry, move |message| {
+        let _ = sender.send(Command::ScriptFinished(key, message));
+    });
     let message = match &result {
         Ok(()) => "ACTION > Script started".to_owned(),
         Err(e) => format!("ACTION ERROR > {e}"),
@@ -215,9 +225,16 @@ fn run_script(entry: &crate::scripts::Entry, uid: &str, log: &mut ConsoleLog, re
 }
 
 fn script_model(rows: Vec<crate::scripts::Row>) -> ModelRc<crate::ScriptBindingRow> {
-    ModelRc::new(VecModel::from(rows.into_iter().map(|row| crate::ScriptBindingRow {
-        input: row.input.into(), code: row.code.into(), note: row.note.into(), command: row.command.into(),
-    }).collect::<Vec<_>>()))
+    ModelRc::new(VecModel::from(
+        rows.into_iter()
+            .map(|row| crate::ScriptBindingRow {
+                input: row.input.into(),
+                code: row.code.into(),
+                note: row.note.into(),
+                command: row.command.into(),
+            })
+            .collect::<Vec<_>>(),
+    ))
 }
 
 fn discover() -> Result<(Vec<String>, BTreeMap<String, String>), String> {
@@ -231,7 +248,8 @@ fn discover() -> Result<(Vec<String>, BTreeMap<String, String>), String> {
                 let path = entry.path();
 
                 if let Ok(real) = path.canonicalize() {
-                    names.entry(real)
+                    names
+                        .entry(real)
                         .or_insert_with(|| path.to_string_lossy().into_owned());
                 }
             }
@@ -263,7 +281,8 @@ fn discover() -> Result<(Vec<String>, BTreeMap<String, String>), String> {
 
             if name.starts_with("ttyUSB") || name.starts_with("ttyACM") {
                 if let Ok(real) = entry.path().canonicalize() {
-                    names.entry(real)
+                    names
+                        .entry(real)
                         .or_insert_with(|| entry.path().to_string_lossy().into_owned());
                 }
             }
@@ -378,23 +397,47 @@ struct HomeRow {
     action_index: i32,
 }
 
-fn home_row(bindings: &Bindings, uid: &str, input: &str, code: &str, note: &str, catalog: &Catalog) -> HomeRow {
+fn home_row(
+    bindings: &Bindings,
+    uid: &str,
+    input: &str,
+    code: &str,
+    note: &str,
+    catalog: &Catalog,
+) -> HomeRow {
     let action = bindings.get(uid, input);
     let (target_index, action_index) = if action == Action::Direct {
-        bindings.direct(uid, input).and_then(|binding| {
-            let key = if catalog.server == binding.server && catalog.targets.iter().any(|t| t.entity == binding.entity) {
-                binding.entity.clone()
-            } else {
-                unavailable_key(&binding)
-            };
-            let index = catalog.targets.iter().position(|t| t.entity == key)?;
-            let service = catalog.targets[index].actions.iter().position(|a| a.service == binding.service);
-            Some((index as i32 + GROUP_LABELS.len() as i32, service.map(|i| i as i32).unwrap_or(-1)))
-        }).unwrap_or((-1, -1))
+        bindings
+            .direct(uid, input)
+            .and_then(|binding| {
+                let key = if catalog.server == binding.server
+                    && catalog.targets.iter().any(|t| t.entity == binding.entity)
+                {
+                    binding.entity.clone()
+                } else {
+                    unavailable_key(&binding)
+                };
+                let index = catalog.targets.iter().position(|t| t.entity == key)?;
+                let service = catalog.targets[index]
+                    .actions
+                    .iter()
+                    .position(|a| a.service == binding.service);
+                Some((
+                    index as i32 + GROUP_LABELS.len() as i32,
+                    service.map(|i| i as i32).unwrap_or(-1),
+                ))
+            })
+            .unwrap_or((-1, -1))
     } else {
         (i32::from(bindings.group_rf2(uid, input)), action.index())
     };
-    HomeRow { input: input.into(), code: code.into(), note: note.into(), target_index, action_index }
+    HomeRow {
+        input: input.into(),
+        code: code.into(),
+        note: note.into(),
+        target_index,
+        action_index,
+    }
 }
 
 fn unavailable_key(binding: &DirectBinding) -> String {
@@ -403,7 +446,9 @@ fn unavailable_key(binding: &DirectBinding) -> String {
 }
 
 fn retain_unavailable(catalog: &mut Catalog, binding: DirectBinding) {
-    if catalog.server == binding.server && catalog.targets.iter().any(|t| t.entity == binding.entity) {
+    if catalog.server == binding.server
+        && catalog.targets.iter().any(|t| t.entity == binding.entity)
+    {
         return;
     }
     let key = unavailable_key(&binding);
@@ -417,10 +462,17 @@ fn retain_unavailable(catalog: &mut Catalog, binding: DirectBinding) {
 }
 
 fn home_model(rows: Vec<HomeRow>) -> ModelRc<crate::HomeBindingRow> {
-    ModelRc::new(VecModel::from(rows.into_iter().map(|row| crate::HomeBindingRow {
-        input: row.input.into(), code: row.code.into(), note: row.note.into(),
-        target_index: row.target_index, action_index: row.action_index,
-    }).collect::<Vec<_>>()))
+    ModelRc::new(VecModel::from(
+        rows.into_iter()
+            .map(|row| crate::HomeBindingRow {
+                input: row.input.into(),
+                code: row.code.into(),
+                note: row.note.into(),
+                target_index: row.target_index,
+                action_index: row.action_index,
+            })
+            .collect::<Vec<_>>(),
+    ))
 }
 
 pub fn setup(
@@ -471,8 +523,12 @@ pub fn setup(
     let sender = tx.clone();
     window.on_ir_link_edit(move |uid, code, is_macro, id, increase, op| {
         let _ = sender.send(Command::IrLinkEdit(
-            uid.to_string(), code.to_string(), is_macro,
-            id.to_string(), increase, op,
+            uid.to_string(),
+            code.to_string(),
+            is_macro,
+            id.to_string(),
+            increase,
+            op,
         ));
     });
 
@@ -480,79 +536,114 @@ pub fn setup(
     window.on_rf_edit(move |uid, input, note, category, target, action, test| {
         let command = match category {
             0 | 1 => Command::SetHomeAction(
-                uid.to_string(), input.to_string(),
-                note.to_string(), target.to_string(),
-                action.to_string(), test,
+                uid.to_string(),
+                input.to_string(),
+                note.to_string(),
+                target.to_string(),
+                action.to_string(),
+                test,
             ),
             _ => Command::RfLinkEdit(
-                uid.to_string(), input.to_string(),
-                note.to_string(), category,
-                target.to_string(), test,
+                uid.to_string(),
+                input.to_string(),
+                note.to_string(),
+                category,
+                target.to_string(),
+                test,
             ),
         };
 
         let _ = sender.send(command);
     });
 
-
-
     let sender = tx.clone();
     window.on_macro_command(move |id, op, step, index, value, key| {
         let _ = sender.send(Command::MacroEdit(
-            id.to_string(), op, step, index,
-            value.to_string(), key.to_string(),
+            id.to_string(),
+            op,
+            step,
+            index,
+            value.to_string(),
+            key.to_string(),
         ));
     });
-
 
     let sender = tx.clone();
     window.on_named_script_submit(move |id, name, command, operation| {
         let _ = sender.send(Command::NamedScriptSubmit(
-            id.to_string(), name.to_string(),
-            command.to_string(), operation,
+            id.to_string(),
+            name.to_string(),
+            command.to_string(),
+            operation,
         ));
     });
 
-
     let tray_sender = tx.clone();
-    crate::tray_actions::attach(
-        window, tray, ha.clone(), general.clone(),
-        move |action| { let _ = tray_sender.send(Command::Tray(action)); },
-    )?;
-
+    crate::tray_actions::attach(window, tray, ha.clone(), general.clone(), move |action| {
+        let _ = tray_sender.send(Command::Tray(action));
+    })?;
 
     // Both control groups have explicit target indices, before HA entities.
-    window.set_home_targets(model(GROUP_LABELS.iter().map(|s| (*s).to_owned()).collect()));
+    window.set_home_targets(model(
+        GROUP_LABELS.iter().map(|s| (*s).to_owned()).collect(),
+    ));
     window.set_home_target_groups(ModelRc::new(VecModel::from(
-        GROUP_LABELS.iter().map(|_| crate::ActionGroup {
-            labels: model(GROUP_ACTIONS.iter().map(|s| (*s).to_owned()).collect()),
-        }).collect::<Vec<_>>(),
+        GROUP_LABELS
+            .iter()
+            .map(|_| crate::ActionGroup {
+                labels: model(GROUP_ACTIONS.iter().map(|s| (*s).to_owned()).collect()),
+            })
+            .collect::<Vec<_>>(),
     )));
     let sender = tx.clone();
     window.on_set_home_action(move |uid, input, note, target, action| {
         let _ = sender.send(Command::SetHomeAction(
-            uid.to_string(), input.to_string(), note.to_string(), target.to_string(), action.to_string(), false,
+            uid.to_string(),
+            input.to_string(),
+            note.to_string(),
+            target.to_string(),
+            action.to_string(),
+            false,
         ));
     });
 
     let sender = tx.clone();
     window.on_test_home_action(move |uid, input, note, target, action| {
-        let _ = sender.send(Command::SetHomeAction(uid.to_string(), input.to_string(), note.to_string(), target.to_string(), action.to_string(), true));
+        let _ = sender.send(Command::SetHomeAction(
+            uid.to_string(),
+            input.to_string(),
+            note.to_string(),
+            target.to_string(),
+            action.to_string(),
+            true,
+        ));
     });
     let sender = tx.clone();
     window.on_test_ir_action(move |uid, code, action, note, computer| {
-        let _ = sender.send(Command::SetIrAction(uid.to_string(), code.to_string(), action.to_string(), note.to_string(), computer, true));
+        let _ = sender.send(Command::SetIrAction(
+            uid.to_string(),
+            code.to_string(),
+            action.to_string(),
+            note.to_string(),
+            computer,
+            true,
+        ));
     });
     let sender = tx.clone();
     window.on_set_script(move |uid, input, note, command, test| {
-        let _ = sender.send(Command::SetScript(uid.to_string(), input.to_string(), note.to_string(), command.to_string(), test));
+        let _ = sender.send(Command::SetScript(
+            uid.to_string(),
+            input.to_string(),
+            note.to_string(),
+            command.to_string(),
+            test,
+        ));
     });
 
     let sender = tx.clone();
     window.on_clear_log(move || {
         let _ = sender.send(Command::ClearLog);
     });
-
 
     let initial_connect = general.connect_enabled();
     window.set_connect_enabled(initial_connect);
@@ -561,8 +652,8 @@ pub fn setup(
     let preferences = general.clone();
     let connect_window = window.as_weak();
 
-    window.on_set_connect_enabled(move |enabled| {
-        match preferences.set_connect_enabled(enabled) {
+    window.on_set_connect_enabled(
+        move |enabled| match preferences.set_connect_enabled(enabled) {
             Ok(()) => {
                 let _ = sender.send(if enabled {
                     Command::Auto
@@ -576,9 +667,8 @@ pub fn setup(
                     w.set_command_error(format!("Save failed: {e}").into());
                 }
             }
-        }
-    });
-
+        },
+    );
 
     let sender = tx.clone();
     window.on_auto_connect(move || {
@@ -634,17 +724,26 @@ pub fn setup(
         let _ = sender.send(Command::MonitorSend(command.to_string()));
     });
 
-    let mirror_file = crate::general::config_dir()
-        .join("uart-log-mirror");
+    let mirror_file = crate::general::config_dir().join("uart-log-mirror");
 
-    let mut mirror_enabled = std::fs::read_to_string(&mirror_file)
-        .is_ok_and(|value| value.trim() == "true");
+    let mut mirror_enabled =
+        std::fs::read_to_string(&mirror_file).is_ok_and(|value| value.trim() == "true");
 
     window.set_uart_log_mirror(mirror_enabled);
 
     let sender = tx.clone();
     window.on_set_uart_log_mirror(move |enabled| {
         let _ = sender.send(Command::SetUartLogMirror(enabled));
+    });
+
+    let sender = tx.clone();
+    window.on_firmware_update(move |uid| {
+        let _ = sender.send(Command::FirmwareUpdate(uid.to_string()));
+    });
+
+    let sender = tx.clone();
+    window.on_set_controller_enabled(move |uid, enabled| {
+        let _ = sender.send(Command::SetControllerEnabled(uid.to_string(), enabled));
     });
 
     let script_reports = tx.clone();
@@ -692,6 +791,27 @@ pub fn setup(
         let mut previous_ports = Vec::<String>::new();
 
         let mut previous_firmware_rows = None;
+
+        let disabled_file = port_file.with_file_name("disabled-controllers.json");
+
+        let mut disabled: std::collections::BTreeSet<String> =
+            std::fs::read(&disabled_file).ok()
+                .and_then(|data| serde_json::from_slice(&data).ok())
+                .unwrap_or_default();
+
+        let mut detected = BTreeMap::<String, String>::new();
+
+        let mut firmware_cache =
+            BTreeMap::<String, (String, String, String, i32, i32)>::new();
+        let mut previous_dfu = Vec::new();
+        let mut update = None::<crate::firmware_update::Job>;
+        let mut attempted = std::collections::BTreeSet::<String>::new();
+        let mut manual_update = None::<String>;
+        let mut update_status = String::new();
+
+        let required = semver::Version::parse(
+            crate::firmware_check::REQUIRED
+        ).unwrap();
         let mut previous_devices = Vec::<String>::new();
         let mut previous_index = -2;
 
@@ -713,13 +833,53 @@ pub fn setup(
             mpsc::channel::<(String, u64, Event)>(128);
 
         let mut ticker = interval(Duration::from_secs(2));
+        let mut telemetry = crate::telemetry::Collector::default();
+        let mut telemetry_tick = interval(Duration::from_secs(5));
+        telemetry_tick.set_missed_tick_behavior(
+            tokio::time::MissedTickBehavior::Skip
+        );
+
 
         loop {
             tokio::select! {
+                _ = telemetry_tick.tick() => {
+                    let supported = |session: &Session| {
+                        session.connected
+                            && session.firmware.installed.as_ref()
+                                .is_some_and(|v| v >= &semver::Version::new(0, 0, 3))
+                    };
+
+                    if sessions.values().any(supported) {
+                        if let Some(command) = telemetry.sample() {
+                            for session in sessions.values().filter(|s| supported(s)) {
+                                let _ = session.sender.try_send(command.clone());
+                            }
+                        }
+                    } else {
+                        telemetry = crate::telemetry::Collector::default();
+                    }
+                }
+
                 _ = ticker.tick() => {
+                    let dfu = crate::firmware_update::scan();
+
+                    for device in &dfu {
+                        if !previous_dfu.contains(device) {
+                            append(&mut log, format!(
+                                "[{}] Compatible DFU detected at {} | Firmware: {} bytes",
+                                device.uid,
+                                device.port,
+                                crate::firmware_update::IMAGE.len()
+                            ));
+                        }
+                    }
+
+                    previous_dfu = dfu;
+
                     let discovered = match discover() {
                         Ok((names, devices)) => {
                             ports = names;
+                            detected = devices.clone();
                             scan_error = None;
                             Some(devices)
                         }
@@ -730,7 +890,10 @@ pub fn setup(
                     };
 
                     let desired = match &mode {
-                        Mode::Auto => discovered,
+                        Mode::Auto => discovered.map(|mut devices| {
+                            devices.retain(|uid, _| !disabled.contains(uid));
+                            devices
+                        }),
                         Mode::Manual(path) => Some(BTreeMap::from([
                             (format!("Manual: {path}"), path.clone())
                         ])),
@@ -975,6 +1138,56 @@ pub fn setup(
 
                         Command::ClearLog => {
                             log.clear();
+                            None
+                        }
+
+                        Command::SetControllerEnabled(uid, enabled) => {
+                            if actions::valid_uid(&uid)
+                                && !update.as_ref().is_some_and(|job| job.uid == uid)
+                            {
+                                let mut next = disabled.clone();
+
+                                if enabled {
+                                    if mode != Mode::Auto {
+                                        next.extend(detected.keys().cloned());
+                                    }
+                                    next.remove(&uid);
+                                } else {
+                                    next.insert(uid.clone());
+                                }
+
+                                let saved = serde_json::to_vec_pretty(&next)
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|data| {
+                                        let temp = disabled_file.with_extension("tmp");
+                                        std::fs::write(&temp, data)
+                                            .and_then(|_| std::fs::rename(
+                                                &temp, &disabled_file
+                                            ))
+                                            .map_err(|e| e.to_string())
+                                    });
+
+                                match saved {
+                                    Ok(()) => {
+                                        disabled = next;
+
+                                        if !enabled {
+                                            sessions.remove(&uid);
+                                        } else if mode != Mode::Auto {
+                                            if general.set_connect_enabled(true).is_ok() {
+                                                mode = Mode::Auto;
+                                            }
+                                        }
+
+                                        ticker.reset_immediately();
+                                    }
+                                    Err(e) => {
+                                        append(&mut log, format!(
+                                            "Controller settings error: {e}"
+                                        ));
+                                    }
+                                }
+                            }
                             None
                         }
 
@@ -1340,6 +1553,13 @@ pub fn setup(
                             None
                         }
 
+                        Command::FirmwareUpdate(uid) => {
+                            if update.is_none() {
+                                manual_update = Some(uid);
+                            }
+                            None
+                        }
+
                         Command::Send(uid, command) => {
                             let result = match sessions.get(&uid) {
                                 Some(session) if session.connected => {
@@ -1442,6 +1662,16 @@ pub fn setup(
 
                         Event::Line(line) => {
                             if let Some(session) = sessions.get_mut(&key) {
+                                match line.as_str() {
+                                    "RX > BOOTLOADER MISTY V1" => {
+                                        session.firmware.marked = Some(true);
+                                    }
+                                    "RX > BOOTLOADER LEGACY" => {
+                                        session.firmware.marked = Some(false);
+                                    }
+                                    _ => {}
+                                }
+
                                 if let Some(data) = line.strip_prefix("RX > BME DATA ") {
                                     let values: Vec<_> = data.split_whitespace().collect();
 
@@ -1594,6 +1824,13 @@ pub fn setup(
 
 
             for session in sessions.values_mut() {
+                if session.connected
+                    && session.firmware.should_probe_bootloader()
+                    && session.sender.try_send("BOOTLOADER INFO".into()).is_ok()
+                {
+                    session.firmware.bootloader_probed();
+                }
+
                 if session.connected && session.firmware.should_probe() {
                     if session.sender.try_send("INFO".into()).is_ok() {
                         session.firmware.probed();
@@ -1615,15 +1852,160 @@ pub fn setup(
                 }
             }
 
-            let firmware_rows = sessions.iter()
-                .filter(|(_, session)| session.connected)
-                .map(|(uid, session)| {
+
+            if let Some(job) = update.as_mut() {
+                let ready = sessions.get(&job.uid).is_some_and(|session| {
+                    session.connected
+                        && session.firmware.marked == Some(true)
+                        && session.firmware.installed.as_ref() == Some(&required)
+                        && crate::firmware_update::controller_port(
+                            &session.path, &job.uid
+                        ).as_ref() == Some(&job.port)
+                });
+
+                if let Some(result) = job.advance(&previous_dfu, ready).await {
+                    update_status = match result {
+                        Ok(()) => "Firmware updated successfully".into(),
+                        Err(e) => format!("Update failed: {e}"),
+                    };
+
+                    append(&mut log, format!(
+                        "[{}] {}", job.uid, update_status
+                    ));
+
+                    update = None;
+                }
+            }
+
+            if update.is_none() {
+                let requested = manual_update.take();
+
+                let candidate = requested.clone().or_else(|| {
+                    if mode != Mode::Auto {
+                        return None;
+                    }
+
+                    sessions.iter().find(|(uid, session)| {
+                        session.connected
+                            && session.firmware.marked == Some(true)
+                            && !attempted.contains(*uid)
+                            && session.firmware.installed.as_ref()
+                                .is_some_and(|v| v < &required)
+                    }).map(|(uid, _)| uid.clone())
+                });
+
+                if let Some(uid) = candidate {
+                    attempted.insert(uid.clone());
+
+                    let port = sessions.get(&uid)
+                        .filter(|session| {
+                            session.connected
+                                && session.firmware.marked == Some(true)
+                                && session.firmware.installed.as_ref()
+                                    .is_some_and(|v| v <= &required)
+                        })
+                        .and_then(|session| {
+                            crate::firmware_update::controller_port(
+                                &session.path, &uid
+                            )
+                        });
+
+                    if let Some(port) = port {
+                        if let Some(session) = sessions.get_mut(&uid) {
+                            if session.sender.try_send("BOOTLOADER".into()).is_ok() {
+                                session.connected = false;
+
+                                update = Some(
+                                    crate::firmware_update::Job::waiting(
+                                        uid.clone(), port
+                                    )
+                                );
+
+                                update_status.clear();
+                            }
+                        }
+                    }
+
+                    if update.is_none() {
+                        update_status = "Unable to start firmware update".into();
+
+                        append(&mut log, format!(
+                            "[{}] {}", uid, update_status
+                        ));
+                    }
+                } else if mode == Mode::Auto {
+                    if let Some(device) = previous_dfu.iter().find(|d| {
+                        !attempted.contains(&d.uid)
+                            && !sessions.contains_key(&d.uid)
+                            && previous_dfu.iter()
+                                .filter(|other| other.uid == d.uid)
+                                .count() == 1
+                    }).cloned() {
+                        attempted.insert(device.uid.clone());
+                        update_status.clear();
+
+                        update = Some(
+                            crate::firmware_update::Job::from_dfu(device)
+                        );
+                    }
+                }
+            }
+
+            for (uid, session) in &sessions {
+                if session.connected {
                     let (installed, latest, status, level) =
                         session.firmware.display();
 
-                    (uid.clone(), installed, latest, status, level)
-                })
-                .collect::<Vec<_>>();
+                    firmware_cache.insert(uid.clone(), (
+                        installed, latest, status, level,
+                        session.firmware.bootloader_state()
+                    ));
+                }
+            }
+
+            let mut row_uids: std::collections::BTreeSet<String> =
+                detected.keys().cloned().collect();
+
+            row_uids.extend(previous_dfu.iter().map(|d| d.uid.clone()));
+
+            if let Some(job) = &update {
+                row_uids.insert(job.uid.clone());
+            }
+
+            let firmware_rows = row_uids.into_iter().map(|uid| {
+                let connected = sessions.get(&uid)
+                    .is_some_and(|session| session.connected);
+
+                let enabled = mode == Mode::Auto && !disabled.contains(&uid);
+
+                let updating = update.as_ref()
+                    .is_some_and(|job| job.uid == uid);
+
+                let (installed, latest, mut status, mut level, mut bootloader) =
+                    firmware_cache.get(&uid).cloned().unwrap_or_else(|| (
+                        "Unknown".into(),
+                        crate::firmware_check::REQUIRED.into(),
+                        "Checking...".into(), 0, 0
+                    ));
+
+                if !connected {
+                    status = "Disconnected".into();
+                    level = 0;
+                }
+
+                if previous_dfu.iter().any(|d| d.uid == uid) {
+                    bootloader = 1;
+                    status = "DFU mode".into();
+                }
+
+                if let Some(job) = update.as_ref().filter(|j| j.uid == uid) {
+                    status = job.status().0.into();
+                    level = 3;
+                }
+
+                (uid, installed, latest, status, level,
+                    connected, enabled, bootloader, updating)
+            }).collect::<Vec<_>>();
 
             let firmware_changed =
                 previous_firmware_rows.as_ref() != Some(&firmware_rows);
@@ -1882,6 +2264,31 @@ pub fn setup(
                 "Numbers"
             };
 
+            let bootloader_state = sessions.get(&uid)
+                .map_or(0, |session| session.firmware.bootloader_state());
+
+
+            let update_ready = update.is_none()
+                && sessions.get(&uid).is_some_and(|session| {
+                    session.connected
+                        && session.firmware.marked == Some(true)
+                        && session.firmware.installed.as_ref()
+                            .is_some_and(|v| v <= &required)
+                        && crate::firmware_update::controller_port(
+                            &session.path, &uid
+                        ).is_some()
+                });
+
+            let update_running = update.is_some();
+
+            let (update_message, update_progress) = match &update {
+                Some(job) => {
+                    let (message, progress) = job.status();
+                    (message.to_owned(), progress)
+                }
+                None => (update_status.clone(), 0.0),
+            };
+
             let assignment_status = action_status.clone();
             let monitor_active = monitor.is_some();
             let monitor_status_ui = monitor_status.clone();
@@ -1897,8 +2304,12 @@ pub fn setup(
                     if firmware_changed {
                         window.set_firmware_rows(ModelRc::new(VecModel::from(
                             firmware_rows.into_iter().map(
-                                |(uid, installed, latest, status, level)| {
+                                |(uid, installed, latest, status, level, connected, enabled, bootloader, updating)| {
                                     crate::FirmwareRow {
+                                        connected,
+                                        connect_enabled: enabled,
+                                        bootloader,
+                                        updating,
                                         uid: uid.into(),
                                         installed: installed.into(),
                                         latest: latest.into(),
@@ -2183,6 +2594,12 @@ pub fn setup(
                         window.set_home_ir_bindings(home_model(home_ir));
                     }
                     window.set_key_mode(key_mode.into());
+
+                    window.set_firmware_update_ready(update_ready);
+                    window.set_firmware_update_running(update_running);
+                    window.set_firmware_update_progress(update_progress);
+                    window.set_firmware_update_status(update_message.into());
+                    window.set_firmware_bootloader_state(bootloader_state);
                     window.set_action_uid(uid.into());
                     window.set_action_status(assignment_status.into());
 

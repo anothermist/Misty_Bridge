@@ -22,9 +22,10 @@ pub async fn monitor(
         let now = Instant::now().as_millis() as u32;
 
         if !control.dtr() {
-            connected_at = None;
-            active.set(0);
-            filters = [Filter::new(now); 16];
+            if connected_at.take().is_some() {
+                active.set(0);
+                filters = [Filter::new(now); 16];
+            }
 
             Timer::after_millis(POLL_MS).await;
             continue;

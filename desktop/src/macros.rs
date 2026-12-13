@@ -1,9 +1,4 @@
-use crate::{
-    actions::Bindings,
-    general,
-    scripts::NamedScripts,
-    tray_actions::TrayAction,
-};
+use crate::{actions::Bindings, general, scripts::NamedScripts, tray_actions::TrayAction};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
@@ -69,15 +64,13 @@ pub fn sources(bindings: &Bindings, scripts: &NamedScripts) -> Sources {
 }
 
 fn resolve(key: &str) -> Result<TrayAction, String> {
-    let (kind, value) = key.split_once('|')
-        .ok_or("Invalid macro action")?;
+    let (kind, value) = key.split_once('|').ok_or("Invalid macro action")?;
 
     if kind == "script" {
         return Ok(TrayAction::NamedScript { id: value.into() });
     }
 
-    let (uid, input) = value.split_once('|')
-        .ok_or("Invalid receiver action")?;
+    let (uid, input) = value.split_once('|').ok_or("Invalid receiver action")?;
 
     match kind {
         "home" | "computer" => Ok(TrayAction::Binding {
@@ -117,22 +110,23 @@ impl Store {
 
         let items: Vec<Macro> = match fs::read(&path) {
             Ok(data) => serde_json::from_slice(&data)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound =>
-                Vec::new(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e.into()),
         };
 
         let selected = (!items.is_empty()).then_some(0);
 
         Ok(Self {
-            path, items, selected, step: 0,
+            path,
+            items,
+            selected,
+            step: 0,
             cursors: BTreeMap::new(),
         })
     }
 
     fn save(&mut self, next: Vec<Macro>) -> Result<(), String> {
-        let bytes = serde_json::to_vec_pretty(&next)
-            .map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
 
         general::atomic_write(&self.path, &bytes, 0o600)
             .map_err(|e| format!("Save failed: {e}"))?;
@@ -142,28 +136,43 @@ impl Store {
     }
 
     pub fn choices(&self) -> Vec<(String, String)> {
-        self.items.iter()
+        self.items
+            .iter()
             .map(|item| (item.id.to_string(), item.name.clone()))
             .collect()
     }
 
     pub fn view(&self, sources: &Sources, status: &str) -> View {
         View {
-            rows: self.items.iter().map(|item| MacroRow {
-                id: item.id.to_string(),
-                name: item.name.clone(),
-                cycle: item.cycle,
-                position: self.cursors.get(&item.id)
-                    .map(|i| format!("Step {}", i + 1))
-                    .unwrap_or_default(),
-                steps: item.steps.iter().map(|step| {
-                    step.iter().map(|key| {
-                        sources.iter().find(|(k, _)| k == key)
-                            .map(|(_, label)| label.clone())
-                            .unwrap_or_else(|| format!("Unavailable: {key}"))
-                    }).collect()
-                }).collect(),
-            }).collect(),
+            rows: self
+                .items
+                .iter()
+                .map(|item| MacroRow {
+                    id: item.id.to_string(),
+                    name: item.name.clone(),
+                    cycle: item.cycle,
+                    position: self
+                        .cursors
+                        .get(&item.id)
+                        .map(|i| format!("Step {}", i + 1))
+                        .unwrap_or_default(),
+                    steps: item
+                        .steps
+                        .iter()
+                        .map(|step| {
+                            step.iter()
+                                .map(|key| {
+                                    sources
+                                        .iter()
+                                        .find(|(k, _)| k == key)
+                                        .map(|(_, label)| label.clone())
+                                        .unwrap_or_else(|| format!("Unavailable: {key}"))
+                                })
+                                .collect()
+                        })
+                        .collect(),
+                })
+                .collect(),
             status: status.to_owned(),
         }
     }
@@ -189,21 +198,18 @@ impl Store {
             return self.edit(0, 0, value, key, sources);
         }
 
-        let id = id.parse::<u64>()
-            .map_err(|_| "Invalid macro ID")?;
+        let id = id.parse::<u64>().map_err(|_| "Invalid macro ID")?;
 
-        self.selected = Some(self.items.iter()
-            .position(|item| item.id == id)
-            .ok_or("Macro not found")?);
+        self.selected = Some(
+            self.items
+                .iter()
+                .position(|item| item.id == id)
+                .ok_or("Macro not found")?,
+        );
 
         self.step = step.max(0) as usize;
 
-        self.edit(
-            op, index,
-            if op == 5 { key } else { value },
-            "",
-            sources,
-        )
+        self.edit(op, index, if op == 5 { key } else { value }, "", sources)
     }
 
     fn edit(
@@ -230,19 +236,22 @@ impl Store {
             let counter = self.path.with_file_name("macro-id");
 
             let previous = match fs::read_to_string(&counter) {
-                Ok(value) => value.trim().parse::<u64>()
-                    .map_err(|e| e.to_string())?,
+                Ok(value) => value.trim().parse::<u64>().map_err(|e| e.to_string())?,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
                 Err(e) => return Err(e.to_string()),
             };
 
-            let id = next.iter().map(|m| m.id).max()
-                .unwrap_or(0).max(previous).checked_add(1)
+            let id = next
+                .iter()
+                .map(|m| m.id)
+                .max()
+                .unwrap_or(0)
+                .max(previous)
+                .checked_add(1)
                 .ok_or("Macro ID limit reached")?;
 
-            general::atomic_write(
-                &counter, id.to_string().as_bytes(), 0o600
-            ).map_err(|e| e.to_string())?;
+            general::atomic_write(&counter, id.to_string().as_bytes(), 0o600)
+                .map_err(|e| e.to_string())?;
 
             if !sources.iter().any(|(key, _)| key == first_key) {
                 return Err("Select an action".into());
@@ -285,12 +294,15 @@ impl Store {
                 return Err("Step has no actions".into());
             }
 
-            let actions = step.iter().map(|key| {
-                if !sources.iter().any(|(k, _)| k == key) {
-                    return Err("Action unavailable".into());
-                }
-                resolve(key)
-            }).collect::<Result<Vec<_>, String>>()?;
+            let actions = step
+                .iter()
+                .map(|key| {
+                    if !sources.iter().any(|(k, _)| k == key) {
+                        return Err("Action unavailable".into());
+                    }
+                    resolve(key)
+                })
+                .collect::<Result<Vec<_>, String>>()?;
 
             if op != 8 {
                 self.cursors.insert(id, target);
@@ -303,8 +315,7 @@ impl Store {
             next.remove(selected);
             self.save(next)?;
             self.cursors.remove(&id);
-            self.selected = (!self.items.is_empty())
-                .then(|| selected.min(self.items.len() - 1));
+            self.selected = (!self.items.is_empty()).then(|| selected.min(self.items.len() - 1));
             self.step = 0;
             return Ok(Vec::new());
         }
@@ -321,22 +332,20 @@ impl Store {
                     return Err("Select a step".into());
                 }
                 item.steps.remove(self.step);
-                step_index = self.step.min(
-                    item.steps.len().saturating_sub(1)
-                );
+                step_index = self.step.min(item.steps.len().saturating_sub(1));
             }
             5 => {
                 if !sources.iter().any(|(key, _)| key == value) {
                     return Err("Select an action".into());
                 }
                 resolve(value)?;
-                item.steps.get_mut(self.step)
+                item.steps
+                    .get_mut(self.step)
                     .ok_or("Select a step")?
                     .push(value.into());
             }
             6 | 12 | 13 => {
-                let step = item.steps.get_mut(self.step)
-                    .ok_or("Select a step")?;
+                let step = item.steps.get_mut(self.step).ok_or("Select a step")?;
                 let i = index as usize;
 
                 if i >= step.len() {
@@ -344,7 +353,9 @@ impl Store {
                 }
 
                 match op {
-                    6 => { step.remove(i); }
+                    6 => {
+                        step.remove(i);
+                    }
                     12 if i > 0 => step.swap(i, i - 1),
                     13 if i + 1 < step.len() => step.swap(i, i + 1),
                     _ => return Ok(Vec::new()),
@@ -371,9 +382,7 @@ mod tests {
 
     #[test]
     fn legacy_macro_migration() {
-        let item: Macro =
-            serde_json::from_str(r#"{"id":1,"name":"HDR Toggle"}"#)
-                .unwrap();
+        let item: Macro = serde_json::from_str(r#"{"id":1,"name":"HDR Toggle"}"#).unwrap();
 
         assert_eq!(item.steps.len(), 1);
         assert!(!item.cycle);

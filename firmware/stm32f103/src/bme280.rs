@@ -16,9 +16,7 @@ fn signed(b: &[u8], n: usize) -> i64 {
 }
 
 fn raw20(b: &[u8]) -> i64 {
-    ((b[0] as i64) << 12)
-        | ((b[1] as i64) << 4)
-        | ((b[2] as i64) >> 4)
+    ((b[0] as i64) << 12) | ((b[1] as i64) << 4) | ((b[2] as i64) >> 4)
 }
 
 struct Frame {
@@ -43,13 +41,13 @@ impl Write for Frame {
 pub async fn read(bus: &mut Bus<'_>) -> Option<Reading> {
     let mut id = [0u8; 1];
 
-    let address = [0x76u8, 0x77].into_iter().find(|&addr| {
-        bus.blocking_write_read(addr, &[0xd0], &mut id).is_ok()
-            && id[0] == 0x60
-    })?;
+    let address = [0x76u8, 0x77]
+        .into_iter()
+        .find(|&addr| bus.blocking_write_read(addr, &[0xd0], &mut id).is_ok() && id[0] == 0x60)?;
 
     let mut status = [0u8; 1];
-    bus.blocking_write_read(address, &[0xf3], &mut status).ok()?;
+    bus.blocking_write_read(address, &[0xf3], &mut status)
+        .ok()?;
 
     if status[0] & 0x09 != 0 {
         return None;
@@ -92,7 +90,8 @@ pub async fn read(bus: &mut Bus<'_>) -> Option<Reading> {
 
     Timer::after_millis(15).await;
 
-    bus.blocking_write_read(address, &[0xf3], &mut status).ok()?;
+    bus.blocking_write_read(address, &[0xf3], &mut status)
+        .ok()?;
 
     if status[0] & 0x09 != 0 {
         return None;
@@ -141,9 +140,7 @@ pub async fn read(bus: &mut Bus<'_>) -> Option<Reading> {
     let mut v = fine - 76800;
 
     let a = ((adc_h << 14) - (h4 << 20) - h5 * v + 16384) >> 15;
-    let b = ((((((v * h6) >> 10)
-        * (((v * h3) >> 11) + 32768)) >> 10)
-        + 2097152) * h2 + 8192) >> 14;
+    let b = ((((((v * h6) >> 10) * (((v * h3) >> 11) + 32768)) >> 10) + 2097152) * h2 + 8192) >> 14;
 
     v = a * b;
     v -= ((((v >> 15) * (v >> 15)) >> 7) * h1) >> 4;
@@ -151,9 +148,7 @@ pub async fn read(bus: &mut Bus<'_>) -> Option<Reading> {
 
     let humidity = ((v >> 12) * 100 + 512) / 1024;
 
-    if !(-4000..=8500).contains(&temperature)
-        || !(30000..=110000).contains(&pressure)
-    {
+    if !(-4000..=8500).contains(&temperature) || !(30000..=110000).contains(&pressure) {
         return None;
     }
 
@@ -183,11 +178,9 @@ impl Reading {
         writeln!(
             frame,
             "BME DATA 0x{:02X} {} {} {}",
-            self.address,
-            self.temperature,
-            self.humidity,
-            self.pressure,
-        ).ok()?;
+            self.address, self.temperature, self.humidity, self.pressure,
+        )
+        .ok()?;
 
         Some((frame.data, frame.len))
     }

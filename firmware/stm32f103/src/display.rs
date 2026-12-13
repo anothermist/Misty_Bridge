@@ -1,55 +1,95 @@
-use core::{cell::Cell, convert::Infallible};
+use core::cell::Cell;
 use embassy_stm32::{
     gpio::Output,
     mode::Blocking,
     spi::{Spi, mode::Master},
 };
 use embassy_time::{Instant, Timer};
-use embedded_graphics::{
-    mono_font::{ascii::FONT_10X20, iso_8859_1::FONT_6X10, MonoFont, MonoTextStyle},
-    pixelcolor::{Rgb565, IntoStorage},
-    prelude::*,
-    text::{Text, Baseline},
-};
+mod font {
+    include!("display_font.rs");
+}
 
-pub type Stats = Cell<Option<([u8; 3], Instant)>>;
+#[derive(Clone, Copy)]
+struct Rgb565(u16);
 
-struct Band([u8; 160 * 16 * 2]);
+impl Rgb565 {
+    const BLACK: Self = Self::new(0, 0, 0);
+    const WHITE: Self = Self::new(31, 63, 31);
+    const RED: Self = Self::new(31, 0, 0);
+    const YELLOW: Self = Self::new(31, 63, 0);
 
-impl OriginDimensions for Band {
-    fn size(&self) -> Size {
-        Size::new(160, 16)
+    const fn new(r: u16, g: u16, b: u16) -> Self {
+        Self((r << 11) | (g << 5) | b)
+    }
+
+    fn shade(self, alpha: u16) -> Self {
+        Self::new(
+            (((self.0 >> 11) & 31) * alpha + 1) / 3,
+            (((self.0 >> 5) & 63) * alpha + 1) / 3,
+            ((self.0 & 31) * alpha + 1) / 3,
+        )
     }
 }
 
-impl DrawTarget for Band {
-    type Color = Rgb565;
-    type Error = Infallible;
+pub type Stats = Cell<Option<([u8; 3], Instant)>>;
+pub type Network = Cell<Option<([u32; 2], Instant)>>;
 
-    fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
-    where
-        I: IntoIterator<Item = Pixel<Rgb565>>,
-    {
-        for Pixel(p, color) in pixels {
-            if p.x >= 0 && p.x < 160 && p.y >= 0 && p.y < 16 {
-                let i = (p.y as usize * 160 + p.x as usize) * 2;
-                self.0[i..i+2]
-                    .copy_from_slice(&color.into_storage().to_be_bytes());
-            }
+pub fn parse_network(data: &[u8]) -> Option<[u32; 2]> {
+    let mut fields = core::str::from_utf8(data).ok()?.split_whitespace();
+    let rx = fields.next()?.parse().ok()?;
+    let tx = fields.next()?.parse().ok()?;
+
+    if fields.next().is_some() {
+        return None;
+    }
+
+    Some([rx, tx])
+}
+
+struct Band {
+    pixels: [u8; 320 * 24 / 2],
+    palette: [u16; 16],
+    used: usize,
+}
+
+impl Band {
+    fn new() -> Self {
+        Self {
+            pixels: [0; 320 * 24 / 2],
+            palette: [0; 16],
+            used: 1,
         }
-        Ok(())
+    }
+
+    fn clear(&mut self) {
+        self.pixels.fill(0);
+        self.used = 1;
+    }
+
+    fn set(&mut self, x: usize, y: usize, color: Rgb565) {
+        let value = color.0;
+
+        let index = if let Some(i) = self.palette[..self.used].iter().position(|v| *v == value) {
+            i
+        } else if self.used < self.palette.len() {
+            let i = self.used;
+            self.palette[i] = value;
+            self.used += 1;
+            i
+        } else {
+            0
+        };
+
+        let offset = y * 320 + x;
+        let shift = (offset % 2) * 4;
+        let byte = &mut self.pixels[offset / 2];
+        *byte = (*byte & !(15u8 << shift)) | ((index as u8) << shift);
     }
 }
 
 type Bus<'a> = Spi<'a, Blocking, Master>;
 
-fn command(
-    spi: &mut Bus<'_>,
-    cs: &mut Output<'_>,
-    dc: &mut Output<'_>,
-    cmd: u8,
-    data: &[u8],
-) {
+fn command(spi: &mut Bus<'_>, cs: &mut Output<'_>, dc: &mut Output<'_>, cmd: u8, data: &[u8]) {
     cs.set_low();
     dc.set_low();
     let _ = spi.blocking_write(&[cmd]);
@@ -58,26 +98,53 @@ fn command(
     cs.set_high();
 }
 
-async fn flush(
-    spi: &mut Bus<'_>,
-    cs: &mut Output<'_>,
-    dc: &mut Output<'_>,
-    y: u8,
-    band: &Band,
-) {
-    command(spi, cs, dc, 0x2a, &[0, 0, 0, 159]);
-    command(spi, cs, dc, 0x2b, &[0, y, 0, y + 15]);
-    command(spi, cs, dc, 0x2c, &band.0);
+async fn flush(spi: &mut Bus<'_>, cs: &mut Output<'_>, dc: &mut Output<'_>, y: u8, band: &Band) {
+    let mut line = [0u8; 640];
 
-    embassy_futures::yield_now().await;
+    command(spi, cs, dc, 0x2a, &[0, 0, 1, 63]);
+
+    for row in 0..24usize {
+        for x in 0..320usize {
+            let offset = row * 320 + x;
+            let pixel = ((band.pixels[offset / 2] >> ((offset % 2) * 4)) & 15) as usize;
+            line[x * 2..x * 2 + 2].copy_from_slice(&band.palette[pixel].to_be_bytes());
+        }
+
+        let target = y + row as u8;
+
+        command(spi, cs, dc, 0x2b, &[0, target, 0, target]);
+        command(spi, cs, dc, 0x2c, &line);
+
+        embassy_futures::yield_now().await;
+    }
 }
 
 fn label(band: &mut Band, text: &str, x: i32, color: Rgb565) {
-    let _ = Text::with_baseline(
-        text, Point::new(x, 0),
-        MonoTextStyle::new(&FONT_6X10, color),
-        Baseline::Top,
-    ).draw(band);
+    let shades = [color.shade(1), color.shade(2), color];
+
+    for (i, c) in text.chars().enumerate() {
+        let Some(index) = font::GLYPHS.chars().position(|g| g == c) else {
+            continue;
+        };
+
+        let start = index * font::STRIDE;
+        let glyph = &font::DATA[start..start + font::STRIDE];
+
+        for pixel in 0..font::ADVANCE * font::HEIGHT {
+            let alpha = (glyph[pixel / 4] >> ((pixel % 4) * 2)) & 3;
+
+            if alpha == 0 {
+                continue;
+            }
+
+            let px = x + (i * font::ADVANCE + pixel % font::ADVANCE) as i32;
+            let py = pixel / font::ADVANCE;
+
+            if (0..320).contains(&px) {
+                band.set(px as usize, py, shades[alpha as usize - 1]);
+            }
+        }
+    }
 }
 
 pub fn parse(data: &[u8]) -> Option<[u8; 3]> {
@@ -119,7 +186,10 @@ impl core::fmt::Write for Line {
 }
 
 fn format(args: core::fmt::Arguments<'_>) -> Line {
-    let mut line = Line { data: [0; 32], len: 0 };
+    let mut line = Line {
+        data: [0; 32],
+        len: 0,
+    };
     let _ = core::fmt::write(&mut line, args);
     line
 }
@@ -130,89 +200,48 @@ impl Line {
     }
 }
 
-fn width(text: &str, font: &MonoFont<'_>) -> i32 {
-    text.chars().count() as i32 *
-        (font.character_size.width + font.character_spacing) as i32
+fn width(text: &str) -> i32 {
+    (text.chars().count() * font::ADVANCE) as i32
 }
 
-fn paint(
-    band: &mut Band,
-    text: &str,
-    x: i32,
-    y: i32,
-    font: &MonoFont<'_>,
-    color: Rgb565,
-) {
-    let _ = Text::with_baseline(
-        text, Point::new(x, y),
-        MonoTextStyle::new(font, color),
-        Baseline::Top,
-    ).draw(band);
-}
-
-fn leap(year: u64) -> bool {
-    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
-}
-
-fn date(days: u64) -> Line {
-    let weekdays = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
-    let months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN",
-                  "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-
-    let mut year = 1970;
-    let mut day = days;
-
-    loop {
-        let length = if leap(year) { 366 } else { 365 };
-        if day < length { break; }
-        day -= length;
-        year += 1;
-    }
-
-    let lengths = [31, if leap(year) { 29 } else { 28 },
-                   31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-
-    let mut month = 0;
-    while day >= lengths[month] {
-        day -= lengths[month];
-        month += 1;
-    }
-
-    format(format_args!(
-        "{}, {:02} {} {}",
-        weekdays[((days + 4) % 7) as usize],
-        day + 1, months[month], year
-    ))
+pub struct DisplayState<'a> {
+    pub stats: &'a Stats,
+    pub network: &'a Network,
+    pub weather: &'a Cell<Option<crate::bme280::Reading>>,
+    pub clock: &'a Cell<Option<crate::rtc::DateTime>>,
+    pub update_state: &'a Cell<u8>,
 }
 
 pub async fn run(
     mut spi: Bus<'_>,
     mut cs: Output<'_>,
     mut dc: Output<'_>,
-    stats: &Stats,
-    weather: &Cell<Option<crate::bme280::Reading>>,
-    clock: &Cell<Option<(u32, Instant)>>,
+    state: DisplayState<'_>,
     connected: impl Fn() -> bool,
 ) {
+    let DisplayState {
+        stats,
+        network,
+        weather,
+        clock,
+        update_state,
+    } = state;
+
     command(&mut spi, &mut cs, &mut dc, 0x01, &[]);
     Timer::after_millis(150).await;
     command(&mut spi, &mut cs, &mut dc, 0x11, &[]);
     Timer::after_millis(500).await;
 
     let init: &[(u8, &[u8])] = &[
-        (0xb1, &[1, 0x2c, 0x2d]),
-        (0xb2, &[1, 0x2c, 0x2d]),
-        (0xb3, &[1, 0x2c, 0x2d, 1, 0x2c, 0x2d]),
-        (0xb4, &[7]),
-        (0xc0, &[0xa2, 2, 0x84]),
-        (0xc1, &[0xc5]),
-        (0xc2, &[0x0a, 0]),
-        (0xc3, &[0x8a, 0x2a]),
-        (0xc4, &[0x8a, 0xee]),
-        (0xc5, &[0x0e]),
+        (0xc0, &[0x23]),
+        (0xc1, &[0x10]),
+        (0xc5, &[0x3e, 0x28]),
+        (0xc7, &[0x86]),
+        (0x36, &[0x28]),
+        (0x3a, &[0x55]),
+        (0xb1, &[0x00, 0x18]),
+        (0xb6, &[0x08, 0x82, 0x27]),
         (0x20, &[]),
-        (0x36, &[0x68]),
-        (0x3a, &[0x05]),
         (0x13, &[]),
         (0x29, &[]),
     ];
@@ -222,126 +251,223 @@ pub async fn run(
     }
     Timer::after_millis(100).await;
 
-    let mut band = Band([0; 160 * 16 * 2]);
+    let mut band = Band::new();
 
-    let mut previous_time = None;
-    let mut previous_date = None;
     let mut previous_weather = None;
+    let mut previous_clock = None;
     let mut previous_load = None;
+    let mut previous_network = None;
     let mut ever_connected = false;
 
-    for y in (0..128).step_by(16) {
+    for y in (0..240).step_by(24) {
         flush(&mut spi, &mut cs, &mut dc, y, &band).await;
     }
 
     loop {
+        if update_state.get() == 1 {
+            for y in (0..240).step_by(24) {
+                band.clear();
+
+                let (message, color) = match y {
+                    48 => ("UPDATING FIRMWARE", Rgb565::YELLOW),
+                    96 => ("Please wait...", Rgb565::WHITE),
+                    144 => ("DO NOT DISCONNECT", Rgb565::RED),
+                    _ => ("", Rgb565::BLACK),
+                };
+
+                label(&mut band, message, (320 - width(message)) / 2, color);
+
+                flush(&mut spi, &mut cs, &mut dc, y, &band).await;
+            }
+
+            update_state.set(2);
+            core::future::pending::<()>().await;
+        }
+
         let online = connected();
 
         if online {
             ever_connected = true;
         } else {
             stats.set(None);
+            network.set(None);
         }
 
-        let timestamp = clock.get().map(|(t, instant)| {
-            t as u64 + instant.elapsed().as_secs()
-        });
+        // Calendar and clock
+        let now = clock.get();
 
-        // Clock
-        if previous_time != Some(timestamp) {
-            let time = match timestamp {
-                Some(t) => format(format_args!(
-                    "{:02}:{:02}:{:02}",
-                    (t / 3600) % 24, (t / 60) % 60, t % 60
+        if previous_clock != Some(now) {
+            band.clear();
+
+            let text = match now {
+                Some(dt) => format(format_args!(
+                    "{:02}{}{:02}  {:02}.{:02}.{:04}  {}",
+                    dt.hour,
+                    if dt.second.is_multiple_of(2) {
+                        ":"
+                    } else {
+                        " "
+                    },
+                    dt.minute,
+                    dt.day,
+                    dt.month,
+                    dt.year,
+                    dt.weekday_name()
                 )),
-                None => format(format_args!("--:--:--")),
+                None => format(format_args!("--:--  --.--.----  ---")),
             };
 
-            let x = (160 - width(time.text(), &FONT_10X20)) / 2;
+            label(
+                &mut band,
+                text.text(),
+                (320 - width(text.text())) / 2,
+                Rgb565::new(27, 57, 29),
+            );
 
-            for y in [0u8, 16] {
-                band.0.fill(0);
-                paint(
-                    &mut band, time.text(), x, 4 - y as i32,
-                    &FONT_10X20, Rgb565::CYAN
-                );
-                flush(&mut spi, &mut cs, &mut dc, y, &band).await;
-            }
-
-            previous_time = Some(timestamp);
-        }
-
-        // Calendar
-        let day = timestamp.map(|t| t / 86400);
-
-        if previous_date != Some(day) {
-            let text = match day {
-                Some(d) => date(d),
-                None => format(format_args!("---, -- --- ----")),
-            };
-
-            band.0.fill(0);
-            let x = (160 - width(text.text(), &FONT_6X10)) / 2;
-            paint(&mut band, text.text(), x, 0,
-                &FONT_6X10, Rgb565::WHITE);
-
-            band.0[14 * 320..15 * 320].fill(0x21);
-            flush(&mut spi, &mut cs, &mut dc, 32, &band).await;
-
-            previous_date = Some(day);
+            flush(&mut spi, &mut cs, &mut dc, 0, &band).await;
+            previous_clock = Some(now);
         }
 
         // Weather
         let reading = weather.get();
 
         if previous_weather != Some(reading) {
-            band.0.fill(0);
+            band.clear();
 
-            let (temp, pressure, humidity) = match reading {
+            let (temp, mut pressure, humidity) = match reading {
                 Some(r) => {
                     let t = (r.temperature.unsigned_abs() + 5) / 10;
                     let p = (r.pressure + 5) / 10;
                     let h = (r.humidity + 5) / 10;
 
                     (
-                        format(format_args!("{}{}.{}°C",
+                        format(format_args!(
+                            "{}{}.{}°C",
                             if r.temperature < 0 { "-" } else { "" },
-                            t / 10, t % 10)),
-                        format(format_args!("{}.{} hPa", p / 10, p % 10)),
+                            t / 10,
+                            t % 10
+                        )),
+                        format(format_args!("{}.{}hPa", p / 10, p % 10)),
                         format(format_args!("{}.{}%", h / 10, h % 10)),
                     )
                 }
                 None => (
                     format(format_args!("--°C")),
-                    format(format_args!("-- hPa")),
+                    format(format_args!("--hPa")),
                     format(format_args!("--%")),
                 ),
             };
 
-            label(&mut band, temp.text(), 4, Rgb565::new(31, 45, 8));
-            label(&mut band, pressure.text(),
-                (160 - width(pressure.text(), &FONT_6X10)) / 2,
-                Rgb565::new(13, 60, 21));
-            label(&mut band, humidity.text(),
-                156 - width(humidity.text(), &FONT_6X10),
-                Rgb565::new(9, 48, 31));
+            let tw = width(temp.text());
+            let hw = width(humidity.text());
 
-            flush(&mut spi, &mut cs, &mut dc, 48, &band).await;
+            if tw + width(pressure.text()) + hw > 312 {
+                pressure = format(format_args!(
+                    "{}hPa",
+                    pressure.text().split_whitespace().next().unwrap_or("--")
+                ));
+            }
+
+            let pw = width(pressure.text());
+            let total = tw + pw + hw;
+
+            if total <= 312 {
+                let gap = (312 - total) / 2;
+
+                label(&mut band, temp.text(), 4, Rgb565::new(31, 45, 8));
+
+                label(
+                    &mut band,
+                    pressure.text(),
+                    4 + tw + gap,
+                    Rgb565::new(13, 60, 21),
+                );
+
+                label(&mut band, humidity.text(), 316 - hw, Rgb565::new(9, 48, 31));
+            } else {
+                let message = "WEATHER OUT OF RANGE";
+
+                label(
+                    &mut band,
+                    message,
+                    (320 - width(message)) / 2,
+                    Rgb565::YELLOW,
+                );
+            }
+
+            flush(&mut spi, &mut cs, &mut dc, 32, &band).await;
             previous_weather = Some(reading);
         }
 
+        // Network throughput
+        let rates = network
+            .get()
+            .filter(|(_, t)| t.elapsed().as_secs() < 20)
+            .map(|(values, _)| values);
+
+        if previous_network != Some((online, rates)) {
+            for (i, (name, color)) in [
+                ("DWL", Rgb565::new(9, 48, 31)),
+                ("UPL", Rgb565::new(13, 60, 21)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                band.clear();
+
+                if online {
+                    label(&mut band, name, 4, Rgb565::WHITE);
+
+                    let value = rates.map(|v| v[i]);
+
+                    let text = match value {
+                        Some(v) if v < 100_000 => {
+                            format(format_args!("{}.{}M", v / 1000, v / 100 % 10))
+                        }
+                        Some(v) => format(format_args!("{}M", v / 1000)),
+                        None => format(format_args!("--")),
+                    };
+
+                    label(&mut band, text.text(), 244, color);
+
+                    let filled = value.unwrap_or(0).min(100_000) as usize * 180 / 100_000;
+
+                    for row in 7..17 {
+                        for x in 56..236 {
+                            band.set(
+                                x,
+                                row,
+                                if x < 56 + filled {
+                                    color
+                                } else {
+                                    Rgb565::new(4, 8, 4)
+                                },
+                            );
+                        }
+                    }
+                }
+
+                flush(&mut spi, &mut cs, &mut dc, 136 + i as u8 * 24, &band).await;
+            }
+
+            previous_network = Some((online, rates));
+        }
+
         // System load
-        let fresh = stats.get().filter(|(_, t)| t.elapsed().as_secs() < 5);
+        let fresh = stats.get().filter(|(_, t)| t.elapsed().as_secs() < 45);
         let values = fresh.map(|(v, _)| v).unwrap_or([255; 3]);
         let current = (online, values, fresh.is_some());
 
         if previous_load != Some(current) {
             for (i, (name, color)) in [
-                ("CPU", Rgb565::CYAN),
-                ("RAM", Rgb565::GREEN),
-                ("GPU", Rgb565::MAGENTA),
-            ].into_iter().enumerate() {
-                band.0.fill(0);
+                ("CPU", Rgb565::new(14, 49, 28)),
+                ("RAM", Rgb565::new(17, 52, 19)),
+                ("GPU", Rgb565::new(24, 40, 27)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                band.clear();
 
                 if online {
                     label(&mut band, name, 4, Rgb565::WHITE);
@@ -353,33 +479,33 @@ pub async fn run(
                         format(format_args!("--"))
                     };
 
-                    label(&mut band, text.text(),
-                        156 - width(text.text(), &FONT_6X10), color);
+                    label(&mut band, text.text(), 244, color);
+
+                    let bar_left = 56;
+                    let bar_right = 236usize;
 
                     let filled = if value <= 100 {
-                        value as usize * 96 / 100
-                    } else { 0 };
+                        value as usize * (bar_right - bar_left) / 100
+                    } else {
+                        0
+                    };
 
-                    for row in 3..9 {
-                        for x in 28..124 {
-                            let c = if x < 28 + filled {
+                    for row in 7..17 {
+                        for x in bar_left..bar_right {
+                            let c = if x < bar_left + filled {
                                 color
                             } else {
                                 Rgb565::new(4, 8, 4)
                             };
-                            let j = (row * 160 + x) * 2;
-                            band.0[j..j+2].copy_from_slice(
-                                &c.into_storage().to_be_bytes()
-                            );
+                            band.set(x, row, c);
                         }
                     }
                 }
 
-                flush(&mut spi, &mut cs, &mut dc,
-                    64 + i as u8 * 16, &band).await;
+                flush(&mut spi, &mut cs, &mut dc, 64 + i as u8 * 24, &band).await;
             }
 
-            band.0.fill(0);
+            band.clear();
 
             let (message, color) = if !online {
                 if ever_connected {
@@ -390,13 +516,12 @@ pub async fn run(
             } else if fresh.is_none() {
                 ("WAITING FOR DATA", Rgb565::YELLOW)
             } else {
-                ("", Rgb565::GREEN)
+                ("", Rgb565::new(17, 52, 19))
             };
 
-            label(&mut band, message,
-                (160 - width(message, &FONT_6X10)) / 2, color);
+            label(&mut band, message, (320 - width(message)) / 2, color);
 
-            flush(&mut spi, &mut cs, &mut dc, 112, &band).await;
+            flush(&mut spi, &mut cs, &mut dc, 200, &band).await;
             previous_load = Some(current);
         }
 

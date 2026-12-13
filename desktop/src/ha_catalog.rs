@@ -5,8 +5,14 @@ use std::collections::BTreeMap;
 
 pub const GROUP_LABELS: [&str; 2] = ["RF1 control group", "RF2 control group"];
 pub const GROUP_ACTIONS: [&str; 8] = [
-    "Disabled", "Toggle stage 1", "Toggle stage 2", "Turn all devices on",
-    "Turn all devices off", "Increase", "Decrease", "Toggle all devices",
+    "Disabled",
+    "Toggle stage 1",
+    "Toggle stage 2",
+    "Turn all devices on",
+    "Turn all devices off",
+    "Increase",
+    "Decrease",
+    "Toggle all devices",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,7 +49,10 @@ struct ServiceDomain {
 }
 
 fn valid_part(part: &str) -> bool {
-    !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    !part.is_empty()
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 pub fn split_entity(entity: &str) -> Option<(&str, &str)> {
@@ -129,40 +138,86 @@ fn supported(domain: &str, service: &str, features: u64) -> bool {
 }
 
 fn no_required_inputs(description: &Value) -> bool {
-    description.get("fields").and_then(Value::as_object).is_none_or(|fields| {
-        fields.iter().all(|(key, value)| {
-            key == "entity_id" || value.get("required").and_then(Value::as_bool) != Some(true)
+    description
+        .get("fields")
+        .and_then(Value::as_object)
+        .is_none_or(|fields| {
+            fields.iter().all(|(key, value)| {
+                key == "entity_id" || value.get("required").and_then(Value::as_bool) != Some(true)
+            })
         })
-    })
 }
 
 pub fn discover(server: String, states: Value, services: Value) -> Result<Catalog, String> {
-    let states: Vec<Entity> = serde_json::from_value(states).map_err(|_| "Invalid entity catalog".to_owned())?;
-    let services: Vec<ServiceDomain> = serde_json::from_value(services).map_err(|_| "Invalid service catalog".to_owned())?;
-    let domains: BTreeMap<_, _> = services.into_iter().map(|s| (s.domain, s.services)).collect();
+    let states: Vec<Entity> =
+        serde_json::from_value(states).map_err(|_| "Invalid entity catalog".to_owned())?;
+    let services: Vec<ServiceDomain> =
+        serde_json::from_value(services).map_err(|_| "Invalid service catalog".to_owned())?;
+    let domains: BTreeMap<_, _> = services
+        .into_iter()
+        .map(|s| (s.domain, s.services))
+        .collect();
     let mut targets = Vec::new();
     for state in states {
-        let Some((domain, _)) = split_entity(&state.entity_id) else { continue; };
-        let Some(registered) = domains.get(domain) else { continue; };
-        let features = state.attributes.get("supported_features").and_then(Value::as_u64).unwrap_or(0);
-        let actions = COMMANDS.iter().filter_map(|&(service, label)| {
-            let description = registered.get(service)?;
-            (no_required_inputs(description) && supported(domain, service, features)).then(|| ServiceAction {
-                service: service.to_owned(), label: label.to_owned(),
+        let Some((domain, _)) = split_entity(&state.entity_id) else {
+            continue;
+        };
+        let Some(registered) = domains.get(domain) else {
+            continue;
+        };
+        let features = state
+            .attributes
+            .get("supported_features")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let actions = COMMANDS
+            .iter()
+            .filter_map(|&(service, label)| {
+                let description = registered.get(service)?;
+                (no_required_inputs(description) && supported(domain, service, features)).then(
+                    || ServiceAction {
+                        service: service.to_owned(),
+                        label: label.to_owned(),
+                    },
+                )
             })
-        }).collect::<Vec<_>>();
-        if actions.is_empty() { continue; }
-        let name = state.attributes.get("friendly_name").and_then(Value::as_str).unwrap_or("").trim();
+            .collect::<Vec<_>>();
+        if actions.is_empty() {
+            continue;
+        }
+        let name = state
+            .attributes
+            .get("friendly_name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
         let label = if name.is_empty() || name == state.entity_id {
             state.entity_id.clone()
         } else {
-            format!("{} ({})", name.replace(['\n', '\r', '\t'], " "), state.entity_id)
+            format!(
+                "{} ({})",
+                name.replace(['\n', '\r', '\t'], " "),
+                state.entity_id
+            )
         };
-        targets.push(Target { entity: state.entity_id, label, actions });
+        targets.push(Target {
+            entity: state.entity_id,
+            label,
+            actions,
+        });
     }
-    targets.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()).then(a.entity.cmp(&b.entity)));
+    targets.sort_by(|a, b| {
+        a.label
+            .to_lowercase()
+            .cmp(&b.label.to_lowercase())
+            .then(a.entity.cmp(&b.entity))
+    });
     targets.dedup_by(|a, b| a.entity == b.entity);
-    Ok(Catalog { server, targets, error: String::new() })
+    Ok(Catalog {
+        server,
+        targets,
+        error: String::new(),
+    })
 }
 
 #[cfg(test)]
@@ -189,12 +244,27 @@ mod tests {
         ]);
         let catalog = discover("http://ha.local:8123".into(), states, services).unwrap();
         assert_eq!(catalog.targets.len(), 5);
-        let actions = |entity: &str| catalog.targets.iter().find(|t| t.entity == entity).unwrap()
-            .actions.iter().map(|a| a.service.as_str()).collect::<Vec<_>>();
-        assert_eq!(actions("switch.garage"), vec!["toggle", "turn_on", "turn_off"]);
+        let actions = |entity: &str| {
+            catalog
+                .targets
+                .iter()
+                .find(|t| t.entity == entity)
+                .unwrap()
+                .actions
+                .iter()
+                .map(|a| a.service.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            actions("switch.garage"),
+            vec!["toggle", "turn_on", "turn_off"]
+        );
         assert_eq!(actions("light.kitchen"), vec!["turn_off"]);
         assert_eq!(actions("cover.blind"), vec!["open_cover"]);
         assert_eq!(actions("button.reset"), vec!["press"]);
-        assert_eq!(actions("media_player.speaker"), vec!["media_play_pause", "media_play", "media_pause"]);
+        assert_eq!(
+            actions("media_player.speaker"),
+            vec!["media_play_pause", "media_play", "media_pause"]
+        );
     }
 }

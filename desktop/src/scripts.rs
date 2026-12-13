@@ -1,12 +1,31 @@
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs::{self, OpenOptions}, io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf, process::{Command, Stdio}, sync::atomic::{AtomicUsize, Ordering}};
+use std::{
+    collections::BTreeMap,
+    fs::{self, OpenOptions},
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Entry { pub note: String, pub command: String }
+pub struct Entry {
+    pub note: String,
+    pub command: String,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Row { pub input: String, pub code: String, pub note: String, pub command: String }
+pub struct Row {
+    pub input: String,
+    pub code: String,
+    pub note: String,
+    pub command: String,
+}
 type Entries = BTreeMap<String, BTreeMap<String, Entry>>;
-pub struct Scripts { path: PathBuf, entries: Entries }
+pub struct Scripts {
+    path: PathBuf,
+    entries: Entries,
+}
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 impl Scripts {
     pub fn load() -> Result<Self, Box<dyn std::error::Error>> {
@@ -18,64 +37,133 @@ impl Scripts {
         };
         Ok(Self { path, entries })
     }
-    pub fn get(&self, uid: &str, input: &str) -> Option<&Entry> { self.entries.get(uid)?.get(input) }
+    pub fn get(&self, uid: &str, input: &str) -> Option<&Entry> {
+        self.entries.get(uid)?.get(input)
+    }
     pub fn set(&mut self, uid: &str, input: &str, note: &str, command: &str) -> Result<(), String> {
-        let valid_ir = input.strip_prefix("IR1 HASH ").and_then(crate::actions::ir_key).as_deref() == Some(input);
-        if !crate::actions::valid_uid(uid) || !(crate::actions::INPUTS.contains(&input) || valid_ir) { return Err("Invalid script input".into()); }
-        if command.len() > 16384 || command.contains('\0') { return Err("Invalid command".into()); }
+        let valid_ir = input
+            .strip_prefix("IR1 HASH ")
+            .and_then(crate::actions::ir_key)
+            .as_deref()
+            == Some(input);
+        if !crate::actions::valid_uid(uid) || !(crate::actions::INPUTS.contains(&input) || valid_ir)
+        {
+            return Err("Invalid script input".into());
+        }
+        if command.len() > 16384 || command.contains('\0') {
+            return Err("Invalid command".into());
+        }
         let mut next = self.entries.clone();
         let items = next.entry(uid.into()).or_default();
-        if command.trim().is_empty() { items.remove(input); }
-        else { items.insert(input.into(), Entry { note: note.trim().into(), command: command.into() }); }
-        if next == self.entries { return Ok(()); }
-        let temp = self.path.with_extension(format!("tmp-{}", std::process::id()));
-        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp).map_err(|e| format!("Save failed: {e}"))?;
+        if command.trim().is_empty() {
+            items.remove(input);
+        } else {
+            items.insert(
+                input.into(),
+                Entry {
+                    note: note.trim().into(),
+                    command: command.into(),
+                },
+            );
+        }
+        if next == self.entries {
+            return Ok(());
+        }
+        let temp = self
+            .path
+            .with_extension(format!("tmp-{}", std::process::id()));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)
+            .map_err(|e| format!("Save failed: {e}"))?;
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             file.write_all(&serde_json::to_vec_pretty(&next)?)?;
             file.sync_all()?;
             fs::rename(&temp, &self.path)?;
             Ok(())
         })();
-        if let Err(e) = result { let _ = fs::remove_file(&temp); return Err(format!("Save failed: {e}")); }
+        if let Err(e) = result {
+            let _ = fs::remove_file(&temp);
+            return Err(format!("Save failed: {e}"));
+        }
         self.entries = next;
         Ok(())
     }
     pub fn rows(&self, uid: &str) -> (Vec<Row>, Vec<Row>) {
         let row = |input: &str, code: &str| {
             let entry = self.get(uid, input).cloned().unwrap_or_default();
-            Row { input: input.into(), code: code.into(), note: entry.note, command: entry.command }
+            Row {
+                input: input.into(),
+                code: code.into(),
+                note: entry.note,
+                command: entry.command,
+            }
         };
-        let rf = crate::actions::INPUTS.iter().map(|input| row(input, input)).collect();
-        let ir = self.entries.get(uid).into_iter().flat_map(|m| m.keys()).filter_map(|input| {
-            let code = input.strip_prefix("IR1 HASH ")?; Some(row(input, code))
-        }).collect();
+        let rf = crate::actions::INPUTS
+            .iter()
+            .map(|input| row(input, input))
+            .collect();
+        let ir = self
+            .entries
+            .get(uid)
+            .into_iter()
+            .flat_map(|m| m.keys())
+            .filter_map(|input| {
+                let code = input.strip_prefix("IR1 HASH ")?;
+                Some(row(input, code))
+            })
+            .collect();
         (rf, ir)
     }
 }
 
 pub fn execute(entry: &Entry, report: impl FnOnce(String) + Send + 'static) -> Result<(), String> {
-    if entry.command.trim().is_empty() { return Err("No command assigned".into()); }
-    if RUNNING.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < 8).then_some(n + 1)).is_err() {
+    if entry.command.trim().is_empty() {
+        return Err("No command assigned".into());
+    }
+    if RUNNING
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < 8).then_some(n + 1)
+        })
+        .is_err()
+    {
         return Err("Too many running scripts".into());
     }
     let command = entry.command.clone();
-    let result = std::thread::Builder::new().name("misty-script".into()).spawn(move || {
-        struct Guard;
-        impl Drop for Guard { fn drop(&mut self) { RUNNING.fetch_sub(1, Ordering::AcqRel); } }
-        let _guard = Guard;
-        let mut process = Command::new("/bin/sh");
-        process.arg("-c").arg(command).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        if let Some(home) = dirs::home_dir() { process.current_dir(home); }
-        report(match process.status() {
-            Ok(status) if status.success() => format!("Script completed: {status}"),
-            Ok(status) => format!("Script failed: {status}"),
-            Err(e) => format!("Script failed: {e}"),
+    let result = std::thread::Builder::new()
+        .name("misty-script".into())
+        .spawn(move || {
+            struct Guard;
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    RUNNING.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+            let _guard = Guard;
+            let mut process = Command::new("/bin/sh");
+            process
+                .arg("-c")
+                .arg(command)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            if let Some(home) = dirs::home_dir() {
+                process.current_dir(home);
+            }
+            report(match process.status() {
+                Ok(status) if status.success() => format!("Script completed: {status}"),
+                Ok(status) => format!("Script failed: {status}"),
+                Err(e) => format!("Script failed: {e}"),
+            });
         });
-    });
-    if let Err(e) = result { RUNNING.fetch_sub(1, Ordering::AcqRel); return Err(e.to_string()); }
+    if let Err(e) = result {
+        RUNNING.fetch_sub(1, Ordering::AcqRel);
+        return Err(e.to_string());
+    }
     Ok(())
 }
-
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct NamedData {
@@ -93,8 +181,7 @@ impl NamedScripts {
         let path = crate::general::config_dir().join("named-scripts.json");
         let data = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound =>
-                NamedData::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => NamedData::default(),
             Err(e) => return Err(e.into()),
         };
         Ok(Self { path, data })
@@ -121,17 +208,20 @@ impl NamedScripts {
     }
 
     pub fn rows(&self) -> Vec<Row> {
-        self.data.entries.iter().map(|(id, entry)| Row {
-            input: id.clone(),
-            code: String::new(),
-            note: entry.note.clone(),
-            command: entry.command.clone(),
-        }).collect()
+        self.data
+            .entries
+            .iter()
+            .map(|(id, entry)| Row {
+                input: id.clone(),
+                code: String::new(),
+                note: entry.note.clone(),
+                command: entry.command.clone(),
+            })
+            .collect()
     }
 
     fn save(&mut self, next: NamedData) -> Result<(), String> {
-        let data = serde_json::to_vec_pretty(&next)
-            .map_err(|e| e.to_string())?;
+        let data = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
         crate::general::atomic_write(&self.path, &data, 0o600)
             .map_err(|e| format!("Save failed: {e}"))?;
         self.data = next;
@@ -139,16 +229,21 @@ impl NamedScripts {
     }
 
     pub fn put(&mut self, id: &str, entry: Entry) -> Result<(), String> {
-        if self.data.entries.iter().any(|(key, item)|
-            key != id && item.note == entry.note
-        ) {
+        if self
+            .data
+            .entries
+            .iter()
+            .any(|(key, item)| key != id && item.note == entry.note)
+        {
             return Err("Script name already exists".into());
         }
 
         let mut next = self.data.clone();
 
         let key = if id.is_empty() {
-            next.next_id = next.next_id.checked_add(1)
+            next.next_id = next
+                .next_id
+                .checked_add(1)
                 .ok_or("Script ID limit reached")?;
             next.next_id.to_string()
         } else {

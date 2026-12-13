@@ -24,6 +24,10 @@ export struct ScriptBindingRow { input: string, code: string, note: string, comm
 
 
 export struct FirmwareRow {
+    connected: bool,
+    connect-enabled: bool,
+    bootloader: int,
+    updating: bool,
     uid: string,
     installed: string,
     latest: string,
@@ -264,8 +268,9 @@ export component SettingsWindow inherits Window {
 
     in property <bool> firmware-update-running: false;
     in property <float> firmware-update-progress: 0.0;
-    in property <string> firmware-update-status: "Bootloader not integrated";
+    in property <string> firmware-update-status: "";
     callback firmware-update(string);
+    callback set-controller-enabled(string, bool);
 
     in property <[string]> active-devices;
     in-out property <int> active-device-index: -1;
@@ -475,6 +480,7 @@ export component SettingsWindow inherits Window {
     in-out property <bool> uart-log-mirror: false;
     callback set-uart-log-mirror(bool);
 
+    property <bool> console-auto-scroll: true;
     property <int> console-transport: 0;
     property <bool> console-ready: root.console-transport == 1
         ? root.monitor-connected : root.serial-connected;
@@ -491,7 +497,7 @@ export component SettingsWindow inherits Window {
         tabs := HorizontalLayout {
             spacing: 8px;
             height: 40px;
-            for label[index] in ["General", "Network", "IR Receiver", "RF 315/433", "Scripts", "Macros", "Schedule", "Peripherals", "Console", "Information"]: Button {
+            for label[index] in ["General", "Network", "IR Remote", "RF 315/433", "Scripts", "Macros", "Schedule", "Peripherals", "Console", "Information"]: Button {
                 text: label;
                 preferred-width: 120px;
                 min-width: 90px;
@@ -908,38 +914,94 @@ export component SettingsWindow inherits Window {
                 width: parent.width;
                 height: parent.height;
                 padding: 20px;
+                padding-bottom: 4px;
                 spacing: 10px;
 
 
-                TextEdit {
-                    text: root.serial-log;
-                    read-only: true;
-                    vertical-stretch: 1;
-                }
-
                 HorizontalLayout {
                     spacing: 8px;
-
                     ComboBox {
                         model: ["Controller", "Serial", "UART"];
                         current-index <=> root.console-transport;
                         width: 160px;
                     }
 
-                    Text {
-                        text: "Mirror log";
-                        vertical-alignment: center;
-                    }
+                    VerticalLayout {
+        width: 110px;
+        spacing: 2px;
 
-                    Switch {
-                        checked <=> root.uart-log-mirror;
-                        toggled => {
-                            root.play-key-sound();
-                            root.set-uart-log-mirror(root.uart-log-mirror);
+        Text {
+            text: "Mirror log";
+            horizontal-alignment: center;
+        }
+
+        HorizontalLayout {
+            alignment: center;
+                            Switch {
+                                checked <=> root.uart-log-mirror;
+                                toggled => {
+                                    root.play-key-sound();
+                                    root.set-uart-log-mirror(root.uart-log-mirror);
+                                }
+                            }
                         }
                     }
 
-                    LineEdit {
+                    VerticalLayout {
+        width: 110px;
+        spacing: 2px;
+
+        Text {
+            text: "Autoscroll";
+            horizontal-alignment: center;
+        }
+
+        HorizontalLayout {
+            alignment: center;
+                            Switch {
+                                checked <=> root.console-auto-scroll;
+                                toggled => {
+                                    root.play-key-sound();
+                                    if self.checked {
+                                        console-log.content-y = min(0px,
+                                            console-log.visible-height - console-log.content-height);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                console-log := TextEdit {
+                    text: root.serial-log;
+
+                    changed text => {
+                        if root.console-auto-scroll {
+                            self.content-y = min(0px, self.visible-height - self.content-height);
+                        }
+                    }
+
+                    changed content-height => {
+                        if root.console-auto-scroll {
+                            self.content-y = min(0px, self.visible-height - self.content-height);
+                        }
+                    }
+
+                    read-only: true;
+                    vertical-stretch: 1;
+                }
+
+                if root.command-error != "": Text {
+                    text: root.command-error;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    console-command := LineEdit {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         text <=> root.command-text;
                         placeholder-text: "Enter command";
                         enabled: true;
@@ -983,12 +1045,31 @@ export component SettingsWindow inherits Window {
                         text: "Clear";
                         clicked => { root.play-key-sound(); root.clear-log(); }
                     }
+
+                    Button {
+                        text: "Paste";
+
+                        clicked => {
+                            root.play-key-sound();
+                            console-command.paste();
+                        }
+                    }
+
+                    Button {
+                        text: "Copy";
+
+                        clicked => {
+                            root.play-key-sound();
+                            console-log.select-all();
+                            console-log.copy();
+                        }
+                    }
+
+
+
                 }
 
-                Text {
-                    text: root.command-error;
-                    visible: root.command-error != "";
-                }
+
 
             }
         }
@@ -2365,202 +2446,95 @@ export component SettingsWindow inherits Window {
                     horizontal-alignment: center;
                 }
 
-                HorizontalLayout {
-                    spacing: 12px;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 6px;
 
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: start;
-                        spacing: 6px;
-
-                        for item in root.firmware-rows: HorizontalLayout {
-                            height: 36px;
-                            spacing: 12px;
-
-                            Rectangle {
-                                width: 320px;
-
-                                Button {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    text: item.uid;
-                                    clicked => {
-                                        root.play-key-sound();
-                                        root.select-device(item.uid);
-                                    }
-                                }
-
-                                Rectangle {
-                                    border-radius: 4px;
-                                    border-width: item.uid == root.action-uid ? 2px : 0px;
-                                    border-color: #727272;
-                                }
-                            }
-
-                            Text {
-                                text: "Controller Firmware: " + item.installed;
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                horizontal-stretch: 1;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-
-                            Text {
-                                text: "Required: " + item.latest;
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                horizontal-stretch: 1;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-
-                            Text {
-                                text: item.status;
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                horizontal-stretch: 1;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                                color: item.level == 1 ? #33d17a :
-                                    item.level == 2 ? #ff5f56 :
-                                    item.level == 3 ? #5294e2 : #999999;
-                            }
-                        }
-                    }
-
-                    VerticalLayout {
-                        width: 280px;
-                        alignment: start;
-
-                        HorizontalLayout {
-                            height: 36px;
-                            spacing: 8px;
-                            alignment: end;
-
-                            Text {
-                                text: "Connect";
-                                vertical-alignment: center;
-                            }
-
-                            Switch {
-                                checked <=> root.connect-enabled;
-                                enabled: !root.firmware-update-running;
-                                toggled => {
-                                    root.play-key-sound();
-                                    root.set-connect-enabled(root.connect-enabled);
-                                }
-                            }
-
-                            Button {
-                                text: "Reset";
-                                width: 80px;
-                                enabled: root.serial-connected
-                                    && root.action-uid != ""
-                                    && !root.firmware-update-running;
-
-                                clicked => {
-                                    root.play-key-sound();
-                                    root.send-command(root.action-uid, "RESET");
-                                }
-                            }
-                        }
-                    }
-                }
-
-                HorizontalLayout {
-                    height: 36px;
-                    spacing: 12px;
-
-                    Button {
-                        text: "Flash firmware";
-                        width: 180px;
-                        enabled: root.firmware-update-ready
-                            && root.serial-connected
-                            && root.action-uid != ""
-                            && !root.firmware-update-running;
-
-                        clicked => {
-                            root.play-key-sound();
-                            root.firmware-update(root.action-uid);
-                        }
-                    }
-
-                    Rectangle {
-                        horizontal-stretch: 1;
+                    for item in root.firmware-rows: HorizontalLayout {
+                        height: 36px;
+                        spacing: 12px;
 
                         Rectangle {
-                            width: parent.width;
-                            height: 12px;
-                            y: (parent.height - self.height) / 2;
-                            border-radius: 6px;
-                            background: #151515;
-                            border-width: 1px;
-                            border-color: #414141;
-                            clip: true;
+                            width: 320px;
 
-                            for item in root.firmware-rows: Rectangle {
-                                visible: item.uid == root.action-uid
-                                    && !root.firmware-update-running;
+                            Button {
                                 width: parent.width;
                                 height: parent.height;
-                                border-radius: 6px;
-                                background: item.level == 1 ? #33d17a :
-                                    item.level == 2 ? #ff5f56 :
-                                    item.level == 3 ? #5294e2 : #414141;
+                                text: item.uid;
+                                clicked => {
+                                    root.play-key-sound();
+                                    root.select-device(item.uid);
+                                }
                             }
 
                             Rectangle {
-                                visible: root.firmware-update-running;
-                                height: parent.height;
-                                width: parent.width * min(
-                                    1.0, max(0.0, root.firmware-update-progress)
-                                );
-                                border-radius: 6px;
-                                background: #33d17a;
-
-                                animate width { duration: 150ms; }
+                                border-radius: 4px;
+                                border-width: item.uid == root.action-uid ? 2px : 0px;
+                                border-color: #727272;
                             }
                         }
-                    }
-
-                    VerticalLayout {
-                        width: 280px;
-                        spacing: 0px;
-                        alignment: center;
 
                         Text {
-                            text: root.firmware-update-running
-                                ? root.firmware-update-status :
-                                root.firmware-bootloader-state == 1 ? "✓  Bootloader supported" :
-                                root.firmware-bootloader-state == 2 ? "!  Legacy firmware" :
-                                root.firmware-bootloader-state == 3 ? "↓  DFU mode" :
-                                root.firmware-bootloader-state == 4 ? "×  Unsupported device" :
-                                root.firmware-update-status;
-
-                            color: root.firmware-update-running ? #33d17a :
-                                root.firmware-bootloader-state == 1 ? #33d17a :
-                                root.firmware-bootloader-state == 2 ? #e5a050 :
-                                root.firmware-bootloader-state == 3 ? #5294e2 :
-                                root.firmware-bootloader-state == 4 ? #ff5f56 :
-                                #999999;
-
-                            font-weight: 600;
-                            horizontal-alignment: right;
+                            text: "Firmware: " + item.installed;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            horizontal-stretch: 1;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
                         }
 
                         Text {
-                            visible: root.firmware-bootloader-state > 0
-                                && !root.firmware-update-running;
+                            text: "Required: " + item.latest;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            horizontal-stretch: 1;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
 
-                            text: root.firmware-bootloader-state == 1 ? "Firmware update available" :
-                                root.firmware-bootloader-state == 2 ? "ST-Link required" :
-                                root.firmware-bootloader-state == 3 ? "Ready for flashing or recovery" :
-                                root.firmware-bootloader-state == 4 ? "Flashing prohibited" : "";
+                        Text {
+                            text: item.status;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            horizontal-stretch: 1;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            color: item.level == 1 ? #33d17a :
+                                item.level == 2 ? #ff5f56 :
+                                item.level == 3 ? #5294e2 : #999999;
+                        }
 
-                            font-size: 12px;
-                            color: #999999;
-                            horizontal-alignment: right;
+                        Text {
+                            width: 110px;
+                            text: item.bootloader == 1 ? "DFU v1" :
+                                item.bootloader == 2 ? "Legacy" : "Unknown";
+                            color: item.bootloader == 1 ? #33d17a : #999999;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: "Connect";
+                            vertical-alignment: center;
+                        }
+
+                        Switch {
+                            checked: item.connect-enabled;
+                            enabled: !item.updating;
+                            toggled => {
+                                root.play-key-sound();
+                                root.set-controller-enabled(item.uid, self.checked);
+                            }
+                        }
+
+                        Button {
+                            text: "Reset";
+                            width: 80px;
+                            enabled: item.connected && !item.updating;
+                            clicked => {
+                                root.play-key-sound();
+                                root.send-command(item.uid, "RESET");
+                            }
                         }
                     }
                 }

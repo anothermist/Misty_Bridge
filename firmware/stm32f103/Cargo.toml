@@ -14,7 +14,6 @@ embassy-sync = { version = "0.8", default-features = false }
 embassy-time = "0.5"
 embassy-usb = { version = "0.6", default-features = false }
 panic-halt = "1"
-embedded-graphics = "0.8.2"
 
 [profile.release]
 opt-level = "z"

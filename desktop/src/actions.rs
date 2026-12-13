@@ -52,10 +52,8 @@ impl Action {
 }
 
 pub const INPUTS: [&str; 16] = [
-    "RF1 D0", "RF1 D1", "RF1 D2", "RF1 D3",
-    "RF2 D0", "RF2 D1", "RF2 D2", "RF2 D3",
-    "RF3 D0", "RF3 D1", "RF3 D2", "RF3 D3",
-    "RF4 D0", "RF4 D1", "RF4 D2", "RF4 D3",
+    "RF1 D0", "RF1 D1", "RF1 D2", "RF1 D3", "RF2 D0", "RF2 D1", "RF2 D2", "RF2 D3", "RF3 D0",
+    "RF3 D1", "RF3 D2", "RF3 D3", "RF4 D0", "RF4 D1", "RF4 D2", "RF4 D3",
 ];
 
 pub fn ir_key(code: &str) -> Option<String> {
@@ -90,10 +88,23 @@ pub enum HomeRequest {
 #[serde(untagged)]
 enum Assignment {
     Legacy(Action),
-    Group { action: Action, note: String, rf2: bool },
-    Named { action: Action, note: String },
-    Direct { target: DirectBinding, note: String },
-    RfLink { rf_target: crate::ir_links::Target, note: String },
+    Group {
+        action: Action,
+        note: String,
+        rf2: bool,
+    },
+    Named {
+        action: Action,
+        note: String,
+    },
+    Direct {
+        target: DirectBinding,
+        note: String,
+    },
+    RfLink {
+        rf_target: crate::ir_links::Target,
+        note: String,
+    },
 }
 
 impl Assignment {
@@ -109,7 +120,10 @@ impl Assignment {
     fn note(&self) -> &str {
         match self {
             Self::Legacy(_) => "",
-            Self::Named { note, .. } | Self::Group { note, .. } | Self::Direct { note, .. } | Self::RfLink { note, .. } => note,
+            Self::Named { note, .. }
+            | Self::Group { note, .. }
+            | Self::Direct { note, .. }
+            | Self::RfLink { note, .. } => note,
         }
     }
 }
@@ -128,8 +142,13 @@ impl Bindings {
         if path.exists() {
             let mut assignments: Assignments = serde_json::from_slice(&fs::read(&path)?)?;
             for items in assignments.values_mut() {
-                let legacy_pc = items.iter().filter(|(key, item)| !key.starts_with("PC:") && matches!(item.action(), Action::Pc(_)))
-                    .map(|(key, _)| key.clone()).collect::<Vec<_>>();
+                let legacy_pc = items
+                    .iter()
+                    .filter(|(key, item)| {
+                        !key.starts_with("PC:") && matches!(item.action(), Action::Pc(_))
+                    })
+                    .map(|(key, _)| key.clone())
+                    .collect::<Vec<_>>();
                 for key in legacy_pc {
                     if let Some(item) = items.remove(&key) {
                         items.entry(format!("PC:{key}")).or_insert(item);
@@ -165,9 +184,9 @@ impl Bindings {
             .unwrap_or(Action::Disabled)
     }
 
-
     pub fn note(&self, uid: &str, input: &str) -> &str {
-        self.assignments.get(uid)
+        self.assignments
+            .get(uid)
             .and_then(|items| items.get(input))
             .map(Assignment::note)
             .unwrap_or("")
@@ -177,17 +196,33 @@ impl Bindings {
         self.get(uid, &format!("PC:{input}"))
     }
 
-    pub fn set_pc_ir(&mut self, uid: &str, input: &str, action: Action, note: &str)
-        -> Result<(), Box<dyn std::error::Error>> {
-        if !valid_uid(uid) || input.strip_prefix("IR1 HASH ").and_then(ir_key).as_deref() != Some(input)
-            || !(matches!(action, Action::Pc(_)) || action == Action::Disabled) {
+    pub fn set_pc_ir(
+        &mut self,
+        uid: &str,
+        input: &str,
+        action: Action,
+        note: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if !valid_uid(uid)
+            || input.strip_prefix("IR1 HASH ").and_then(ir_key).as_deref() != Some(input)
+            || !(matches!(action, Action::Pc(_)) || action == Action::Disabled)
+        {
             return Err("Invalid computer assignment".into());
         }
         let mut next = self.assignments.clone();
         let items = next.entry(uid.to_owned()).or_default();
         let key = format!("PC:{input}");
-        if action == Action::Disabled { items.remove(&key); }
-        else { items.insert(key, Assignment::Named { action, note: note.trim().to_owned() }); }
+        if action == Action::Disabled {
+            items.remove(&key);
+        } else {
+            items.insert(
+                key,
+                Assignment::Named {
+                    action,
+                    note: note.trim().to_owned(),
+                },
+            );
+        }
         self.save(&next)?;
         self.assignments = next;
         Ok(())
@@ -202,11 +237,18 @@ impl Bindings {
     }
 
     pub fn set_group(
-        &mut self, uid: &str, input: &str, action: Action, note: &str, rf2: bool,
+        &mut self,
+        uid: &str,
+        input: &str,
+        action: Action,
+        note: &str,
+        rf2: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let valid_ir = input.strip_prefix("IR1 HASH ").and_then(ir_key).as_deref() == Some(input);
-        if !valid_uid(uid) || !(INPUTS.contains(&input) || valid_ir)
-            || matches!(action, Action::Pc(_) | Action::Direct) {
+        if !valid_uid(uid)
+            || !(INPUTS.contains(&input) || valid_ir)
+            || matches!(action, Action::Pc(_) | Action::Direct)
+        {
             return Err("Invalid control group assignment".into());
         }
         let mut next = self.assignments.clone();
@@ -214,9 +256,14 @@ impl Bindings {
         if valid_ir && action == Action::Disabled {
             items.remove(input);
         } else {
-            items.insert(input.to_owned(), Assignment::Group {
-                action, note: note.trim().to_owned(), rf2,
-            });
+            items.insert(
+                input.to_owned(),
+                Assignment::Group {
+                    action,
+                    note: note.trim().to_owned(),
+                    rf2,
+                },
+            );
         }
         self.save(&next)?;
         self.assignments = next;
@@ -231,7 +278,11 @@ impl Bindings {
     }
 
     pub fn set_direct(
-        &mut self, uid: &str, input: &str, target: DirectBinding, note: &str,
+        &mut self,
+        uid: &str,
+        input: &str,
+        target: DirectBinding,
+        note: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let valid_ir = input.strip_prefix("IR1 HASH ").and_then(ir_key).as_deref() == Some(input);
         if !valid_uid(uid) || !(INPUTS.contains(&input) || valid_ir) {
@@ -239,17 +290,18 @@ impl Bindings {
         }
         let mut next = self.assignments.clone();
         next.entry(uid.to_owned()).or_default().insert(
-            input.to_owned(), Assignment::Direct { target, note: note.trim().to_owned() },
+            input.to_owned(),
+            Assignment::Direct {
+                target,
+                note: note.trim().to_owned(),
+            },
         );
         self.save(&next)?;
         self.assignments = next;
         Ok(())
     }
 
-
-    pub fn rf_link(
-        &self, uid: &str, input: &str,
-    ) -> Option<&crate::ir_links::Target> {
+    pub fn rf_link(&self, uid: &str, input: &str) -> Option<&crate::ir_links::Target> {
         match self.assignments.get(uid)?.get(input)? {
             Assignment::RfLink { rf_target, .. } => Some(rf_target),
             _ => None,
@@ -282,10 +334,7 @@ impl Bindings {
         Ok(())
     }
 
-    pub fn tray_sources(&self) -> (
-        Vec<(String, String)>,
-        Vec<(String, String)>,
-    ) {
+    pub fn tray_sources(&self) -> (Vec<(String, String)>, Vec<(String, String)>) {
         let mut home = Vec::new();
         let mut computer_actions = Vec::new();
 
@@ -299,9 +348,7 @@ impl Bindings {
                 let input = key.strip_prefix("PC:").unwrap_or(key.as_str());
                 let action = item.action();
 
-                if action == Action::Disabled
-                    || matches!(action, Action::Pc(_)) != computer
-                {
+                if action == Action::Disabled || matches!(action, Action::Pc(_)) != computer {
                     continue;
                 }
 
@@ -311,10 +358,7 @@ impl Bindings {
                     continue;
                 }
 
-                let source = (
-                    label.to_owned(),
-                    format!("{uid}|{input}"),
-                );
+                let source = (label.to_owned(), format!("{uid}|{input}"));
 
                 if computer {
                     computer_actions.push(source);
@@ -333,7 +377,10 @@ impl Bindings {
             .into_iter()
             .flat_map(|items| items.iter())
             .filter_map(|(key, item)| {
-                let code = key.strip_prefix("PC:").unwrap_or(key).strip_prefix("IR1 HASH ")?;
+                let code = key
+                    .strip_prefix("PC:")
+                    .unwrap_or(key)
+                    .strip_prefix("IR1 HASH ")?;
                 Some((code.to_owned(), item.note().to_owned(), item.action()))
             })
             .collect()
@@ -394,7 +441,10 @@ mod tests {
     fn home_and_computer_bindings_are_independent() {
         let dir = std::env::temp_dir().join(format!("misty-bindings-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut b = Bindings { path: dir.join("actions.json"), assignments: BTreeMap::new() };
+        let mut b = Bindings {
+            path: dir.join("actions.json"),
+            assignments: BTreeMap::new(),
+        };
         let uid = "000000000000000000000001";
         let input = "IR1 HASH 12345678";
         let pc = Action::Pc(crate::pc::PcAction::ToggleMode);
@@ -413,12 +463,20 @@ mod tests {
     fn explicit_control_groups_survive_serialization() {
         let uid = "000000000000000000000001";
         let input = "IR1 HASH 12345678";
-        let group = Assignment::Group { action: Action::Increase, note: "Up".into(), rf2: true };
-        let restored: Assignment = serde_json::from_str(&serde_json::to_string(&group).unwrap()).unwrap();
+        let group = Assignment::Group {
+            action: Action::Increase,
+            note: "Up".into(),
+            rf2: true,
+        };
+        let restored: Assignment =
+            serde_json::from_str(&serde_json::to_string(&group).unwrap()).unwrap();
         assert_eq!(group, restored);
         let b = Bindings {
             path: PathBuf::new(),
-            assignments: BTreeMap::from([(uid.to_owned(), BTreeMap::from([(input.to_owned(), restored)]))]),
+            assignments: BTreeMap::from([(
+                uid.to_owned(),
+                BTreeMap::from([(input.to_owned(), restored)]),
+            )]),
         };
         assert!(b.group_rf2(uid, input));
         assert!(b.group_rf2(uid, "RF2 D0"));
@@ -430,13 +488,19 @@ mod tests {
     fn legacy_and_direct_bindings_round_trip() {
         let legacy: Assignment = serde_json::from_str("\"toggle_light1\"").unwrap();
         assert_eq!(legacy.action(), Action::ToggleStage1);
-        let old_ir: Assignment = serde_json::from_str(r#"{"action":"brighter","note":"Up"}"#).unwrap();
+        let old_ir: Assignment =
+            serde_json::from_str(r#"{"action":"brighter","note":"Up"}"#).unwrap();
         assert_eq!(old_ir.action(), Action::Increase);
         let direct = Assignment::Direct {
-            target: DirectBinding { server: "http://ha.local:8123".into(), entity: "switch.kitchen".into(), service: "toggle".into() },
+            target: DirectBinding {
+                server: "http://ha.local:8123".into(),
+                entity: "switch.kitchen".into(),
+                service: "toggle".into(),
+            },
             note: "Kitchen".into(),
         };
-        let restored: Assignment = serde_json::from_str(&serde_json::to_string(&direct).unwrap()).unwrap();
+        let restored: Assignment =
+            serde_json::from_str(&serde_json::to_string(&direct).unwrap()).unwrap();
         assert_eq!(direct, restored);
         assert_eq!(restored.action(), Action::Direct);
     }

@@ -11,13 +11,28 @@ use std::{cell::RefCell, fs, rc::Rc, sync::Arc};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrayAction {
-    Group { action: Action, rf2: bool },
+    Group {
+        action: Action,
+        rf2: bool,
+    },
 
     Direct(DirectBinding),
-    Binding { uid: String, input: String, computer: bool },
-    Computer { uid: String, action: Action },
-    Script { uid: String, input: String },
-    NamedScript { id: String },
+    Binding {
+        uid: String,
+        input: String,
+        computer: bool,
+    },
+    Computer {
+        uid: String,
+        action: Action,
+    },
+    Script {
+        uid: String,
+        input: String,
+    },
+    NamedScript {
+        id: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -46,19 +61,23 @@ fn model(values: Vec<SharedString>) -> ModelRc<SharedString> {
 
 fn update_tray(tray: &BridgeTray, items: &[Item]) {
     tray.set_action_labels(model(
-        items.iter()
-            .map(|item| item.menu_label().into())
-            .collect()
+        items.iter().map(|item| item.menu_label().into()).collect(),
     ));
 }
 
 fn refresh(window: &SettingsWindow, tray: &BridgeTray, items: &[Item]) {
     window.set_tray_aliases(model(
-        items.iter().map(|item| item.alias.as_str().into()).collect()
+        items
+            .iter()
+            .map(|item| item.alias.as_str().into())
+            .collect(),
     ));
 
     window.set_tray_items(model(
-        items.iter().map(|item| item.label.as_str().into()).collect()
+        items
+            .iter()
+            .map(|item| item.label.as_str().into())
+            .collect(),
     ));
 
     update_tray(tray, items);
@@ -74,12 +93,7 @@ fn persist(items: &[Item]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn save(
-    window: &SettingsWindow,
-    tray: &BridgeTray,
-    items: &Items,
-    next: Vec<Item>,
-) {
+fn save(window: &SettingsWindow, tray: &BridgeTray, items: &Items, next: Vec<Item>) {
     match persist(&next) {
         Ok(()) => {
             *items.borrow_mut() = next.clone();
@@ -103,19 +117,20 @@ fn script_item(window: &SettingsWindow, index: i32) -> Result<Item, String> {
         return Err("Select a script".into());
     }
 
-    let key = window.get_tray_script_inputs()
+    let key = window
+        .get_tray_script_inputs()
         .row_data(index as usize)
         .ok_or("Script not found")?;
 
-    let label = window.get_tray_script_labels()
+    let label = window
+        .get_tray_script_labels()
         .row_data(index as usize)
         .ok_or("Script not found")?;
 
     let action = if let Some(id) = key.strip_prefix("named|") {
         TrayAction::NamedScript { id: id.into() }
     } else {
-        let (uid, input) = key.split_once('|')
-            .ok_or("Invalid script source")?;
+        let (uid, input) = key.split_once('|').ok_or("Invalid script source")?;
         if !valid_uid(uid) {
             return Err("Invalid controller".into());
         }
@@ -132,11 +147,7 @@ fn script_item(window: &SettingsWindow, index: i32) -> Result<Item, String> {
     })
 }
 
-fn binding_item(
-    window: &SettingsWindow,
-    computer: bool,
-    index: i32,
-) -> Result<Item, String> {
+fn binding_item(window: &SettingsWindow, computer: bool, index: i32) -> Result<Item, String> {
     if index < 0 {
         return Err("Select an action".into());
     }
@@ -153,13 +164,12 @@ fn binding_item(
         )
     };
 
-    let label = labels.row_data(index as usize)
-        .ok_or("Action not found")?;
+    let label = labels.row_data(index as usize).ok_or("Action not found")?;
 
-    let key = keys.row_data(index as usize)
-        .ok_or("Action not found")?;
+    let key = keys.row_data(index as usize).ok_or("Action not found")?;
 
-    let (uid, input) = key.as_str()
+    let (uid, input) = key
+        .as_str()
         .split_once('|')
         .ok_or("Invalid action reference")?;
 
@@ -185,9 +195,7 @@ pub fn attach(
     general: General,
     dispatch: impl Fn(TrayAction) + 'static,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut initial: Vec<Item> = match fs::read(
-        general::config_dir().join("tray-menu.json")
-    ) {
+    let mut initial: Vec<Item> = match fs::read(general::config_dir().join("tray-menu.json")) {
         Ok(data) => serde_json::from_slice(&data)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e.into()),
@@ -195,13 +203,15 @@ pub fn attach(
 
     let previous_count = initial.len();
 
-    initial.retain(|item| matches!(
-        &item.action,
-        TrayAction::Direct(_)
-            | TrayAction::Script { .. }
-            | TrayAction::NamedScript { .. }
-            | TrayAction::Binding { .. }
-    ));
+    initial.retain(|item| {
+        matches!(
+            &item.action,
+            TrayAction::Direct(_)
+                | TrayAction::Script { .. }
+                | TrayAction::NamedScript { .. }
+                | TrayAction::Binding { .. }
+        )
+    });
 
     let mut migrated = initial.len() != previous_count;
 
@@ -260,7 +270,6 @@ pub fn attach(
     window.on_tray_add_home(move |target, action| {
         insert(home_item(&manager, target.as_str(), action.as_str()));
     });
-
 
     let insert = add.clone();
     let weak = window.as_weak();
@@ -402,7 +411,8 @@ pub fn attach(
             return;
         }
 
-        let action = items.borrow()
+        let action = items
+            .borrow()
             .get(index as usize)
             .map(|item| item.action.clone());
 

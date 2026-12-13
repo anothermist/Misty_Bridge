@@ -186,8 +186,7 @@ fn launcher_icon_path(p: &Preferences) -> Result<PathBuf> {
 }
 
 fn custom_image(p: &Preferences) -> slint::Image {
-    slint::Image::load_from_path(Path::new(&p.custom_icon))
-        .unwrap_or_default()
+    slint::Image::load_from_path(Path::new(&p.custom_icon)).unwrap_or_default()
 }
 
 fn apply_tray_icon(tray: &BridgeTray, p: &Preferences) {
@@ -201,7 +200,8 @@ fn apply_tray_icon(tray: &BridgeTray, p: &Preferences) {
 fn import_custom_icon(source: &Path) -> Result<PathBuf> {
     use std::hash::{Hash, Hasher};
 
-    let ext = source.extension()
+    let ext = source
+        .extension()
         .and_then(|v| v.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
@@ -214,8 +214,7 @@ fn import_custom_icon(source: &Path) -> Result<PathBuf> {
         return Err("Icon exceeds 8 MiB".into());
     }
 
-    slint::Image::load_from_path(source)
-        .map_err(|_| "Invalid image")?;
+    slint::Image::load_from_path(source).map_err(|_| "Invalid image")?;
 
     let bytes = fs::read(source)?;
     let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -386,8 +385,7 @@ impl General {
             config.key_sound = "Click".into();
         }
         if !ICON_STYLES.contains(&config.app_icon.as_str())
-            || (config.app_icon == "custom"
-                && !Path::new(&config.custom_icon).is_file())
+            || (config.app_icon == "custom" && !Path::new(&config.custom_icon).is_file())
         {
             config.app_icon = "purple".into();
         }
@@ -502,7 +500,10 @@ impl General {
         window.set_general_app_icon(icon_index(&p.app_icon) as i32);
         window.set_general_key_sounds(p.enable_key_sounds);
         window.set_general_key_sound(
-            SOUNDS.iter().position(|v| *v == p.key_sound.as_str()).unwrap_or(1) as i32,
+            SOUNDS
+                .iter()
+                .position(|v| *v == p.key_sound.as_str())
+                .unwrap_or(1) as i32,
         );
         window.set_general_sounds(p.enable_sounds);
         window.set_general_sound(
@@ -555,8 +556,14 @@ impl General {
     pub fn play_key(&self) {
         let p = self.get();
         if p.enable_key_sounds {
-            let index = SOUNDS.iter().position(|v| *v == p.key_sound.as_str()).unwrap_or(1);
-            let _ = self.audio.try_send(SoundRequest { index, feedback: None });
+            let index = SOUNDS
+                .iter()
+                .position(|v| *v == p.key_sound.as_str())
+                .unwrap_or(1);
+            let _ = self.audio.try_send(SoundRequest {
+                index,
+                feedback: None,
+            });
         }
     }
 
@@ -599,7 +606,9 @@ impl General {
         let icon_tray = tray.as_weak();
 
         window.on_choose_custom_icon(move || {
-            let Some(w) = weak.upgrade() else { return; };
+            let Some(w) = weak.upgrade() else {
+                return;
+            };
 
             let selected = rfd::FileDialog::new()
                 .set_title("Select custom icon")
@@ -810,9 +819,8 @@ mod sound_preferences_tests {
 
     #[test]
     fn legacy_sound_settings_keep_action_choice() {
-        let p: Preferences = serde_json::from_str(
-            r#"{"enable_sounds":false,"action_sound":"Chime"}"#,
-        ).unwrap();
+        let p: Preferences =
+            serde_json::from_str(r#"{"enable_sounds":false,"action_sound":"Chime"}"#).unwrap();
         assert!(!p.enable_sounds);
         assert_eq!(p.action_sound, "Chime");
         assert!(p.enable_key_sounds);
@@ -830,9 +838,8 @@ mod sound_preferences_tests {
                     key_sound: "Default".into(),
                     ..Preferences::default()
                 };
-                let restored: Preferences = serde_json::from_slice(
-                    &serde_json::to_vec(&p).unwrap(),
-                ).unwrap();
+                let restored: Preferences =
+                    serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
                 assert_eq!(restored.enable_sounds, action);
                 assert_eq!(restored.enable_key_sounds, key);
                 assert_eq!(restored.action_sound, "Chime");

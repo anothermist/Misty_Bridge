@@ -1,7 +1,6 @@
 use crate::{
     actions::{self, Bindings},
-    general,
-    macros,
+    general, macros,
     scripts::{NamedScripts, Row},
     tray_actions::TrayAction,
 };
@@ -28,14 +27,16 @@ impl Target {
     ) -> Result<Vec<TrayAction>, String> {
         match self {
             Self::Computer(key) => {
-                if !bindings.tray_sources().1.iter()
+                if !bindings
+                    .tray_sources()
+                    .1
+                    .iter()
                     .any(|(_, source)| source == key)
                 {
                     return Err("Computer action unavailable".into());
                 }
 
-                let (uid, input) = key.split_once('|')
-                    .ok_or("Invalid computer action")?;
+                let (uid, input) = key.split_once('|').ok_or("Invalid computer action")?;
 
                 Ok(vec![TrayAction::Binding {
                     uid: uid.into(),
@@ -49,10 +50,7 @@ impl Target {
             }
             Self::Macro { id, .. } => {
                 let sources = macros::sources(bindings, scripts);
-                store.edit_row(
-                    id, 9,
-                    0, 0, "", "", &sources,
-                )
+                store.edit_row(id, 9, 0, 0, "", "", &sources)
             }
         }
     }
@@ -75,8 +73,7 @@ impl Links {
         let path = general::config_dir().join("ir-links.json");
         let items = match fs::read(&path) {
             Ok(data) => serde_json::from_slice(&data)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound =>
-                Vec::new(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e.into()),
         };
         Ok(Self { path, items })
@@ -86,7 +83,8 @@ impl Links {
         let Some(input) = actions::ir_key(code) else {
             return Vec::new();
         };
-        self.items.iter()
+        self.items
+            .iter()
             .filter(|item| item.uid == uid && item.input == input)
             .map(|item| item.target.clone())
             .collect()
@@ -106,21 +104,21 @@ impl Links {
         let input = actions::ir_key(code).ok_or("Invalid IR code")?;
         let mut next = self.items.clone();
 
-        next.retain(|item| !(item.uid == uid
-            && item.input == input
-            && item.target.is_macro() == is_macro));
+        next.retain(|item| {
+            !(item.uid == uid && item.input == input && item.target.is_macro() == is_macro)
+        });
 
         if let Some(target) = target {
             next.push(Link {
-                uid: uid.into(), input, target,
+                uid: uid.into(),
+                input,
+                target,
             });
         }
 
-        let data = serde_json::to_vec_pretty(&next)
-            .map_err(|e| e.to_string())?;
+        let data = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
 
-        general::atomic_write(&self.path, &data, 0o600)
-            .map_err(|e| format!("Save failed: {e}"))?;
+        general::atomic_write(&self.path, &data, 0o600).map_err(|e| format!("Save failed: {e}"))?;
 
         self.items = next;
         Ok(())
@@ -135,22 +133,23 @@ impl Links {
     ) -> Vec<Row> {
         let names = store.choices();
 
-        self.items.iter()
-            .filter(|item| item.uid == uid
-                && item.target.is_macro() == is_macro)
+        self.items
+            .iter()
+            .filter(|item| item.uid == uid && item.target.is_macro() == is_macro)
             .map(|item| {
                 let (name, direction) = match &item.target {
-                    Target::Computer(key) => (
-                        key.clone(), String::new(),
-                    ),
+                    Target::Computer(key) => (key.clone(), String::new()),
                     Target::Script(id) => (
-                        scripts.get(id)
+                        scripts
+                            .get(id)
                             .map(|entry| entry.note.clone())
                             .unwrap_or_else(|| "Unavailable script".into()),
                         String::new(),
                     ),
                     Target::Macro { id, increase } => (
-                        names.iter().find(|(key, _)| key == id)
+                        names
+                            .iter()
+                            .find(|(key, _)| key == id)
                             .map(|(_, name)| name.clone())
                             .unwrap_or_else(|| "Unavailable macro".into()),
                         if *increase { "Increase" } else { "Decrease" }.into(),
@@ -163,6 +162,7 @@ impl Links {
                     note: name,
                     command: direction,
                 }
-            }).collect()
+            })
+            .collect()
     }
 }

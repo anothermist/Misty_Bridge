@@ -1,14 +1,17 @@
-mod firmware_check;
-mod neuronet;
-mod macros;
-mod ir_links;
 mod actions;
+mod firmware_check;
+mod firmware_update;
 mod general;
+mod gpu;
 mod ha_catalog;
 mod home_assistant;
+mod ir_links;
+mod macros;
+mod neuronet;
 mod pc;
-mod serial;
 mod scripts;
+mod serial;
+mod telemetry;
 mod tray_actions;
 
 use actions::{Action, HomeRequest};
@@ -38,13 +41,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     settings.on_contact_url(|| {
         let encoded: [u8; 21] = [
-            0x3b, 0x34, 0x35, 0x2e, 0x32, 0x3f, 0x28,
-            0x37, 0x33, 0x29, 0x2e, 0x1a, 0x3d, 0x37,
+            0x3b, 0x34, 0x35, 0x2e, 0x32, 0x3f, 0x28, 0x37, 0x33, 0x29, 0x2e, 0x1a, 0x3d, 0x37,
             0x3b, 0x33, 0x36, 0x74, 0x39, 0x35, 0x37,
         ];
-        let address: String = encoded.into_iter()
-            .map(|b| char::from(b ^ 0x5a))
-            .collect();
+        let address: String = encoded.into_iter().map(|b| char::from(b ^ 0x5a)).collect();
 
         format!("mailto:{address}").into()
     });
@@ -104,7 +104,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             action_general.play_action();
                             eprintln!("Action completed: {} / {}", binding.entity, binding.service);
                         }
-                        Err(error) => eprintln!("Action failed: {} / {}: {error}", binding.entity, binding.service),
+                        Err(error) => eprintln!(
+                            "Action failed: {} / {}: {error}",
+                            binding.entity, binding.service
+                        ),
                     }
                     continue;
                 }

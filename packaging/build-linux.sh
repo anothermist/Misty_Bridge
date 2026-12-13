@@ -53,7 +53,7 @@ Maintainer: Misty
 Homepage: https://github.com/anothermist/Misty_Bridge
 Section: utils
 Priority: optional
-Depends: libc6 (>= 2.41), libgcc-s1, libudev1, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libx11-6, libxcb1, libegl1, libgl1, libglib2.0-bin, curl, python3
+Depends: libc6 (>= 2.41), libgcc-s1, libudev1, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libx11-6, libxcb1, libegl1, libgl1, libglib2.0-bin, curl, python3, dfu-util
 Recommends: pipewire-bin | pulseaudio-utils | alsa-utils, libgl1-mesa-dri
 Description: Misty Bridge hardware and home automation bridge
  Rust desktop application for STM32 USB controllers and Home Assistant.
@@ -87,6 +87,7 @@ depend = libglvnd
 depend = glib2
 depend = curl
 depend = python
+depend = dfu-util
 optdepend = libpulse: paplay sound playback
 optdepend = pipewire: pw-play sound playback
 optdepend = alsa-utils: aplay sound playback

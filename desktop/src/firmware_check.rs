@@ -5,6 +5,9 @@ pub const REQUIRED: &str = env!("MISTY_FIRMWARE_REQUIRED");
 
 pub struct Check {
     pub installed: Option<Version>,
+    pub marked: Option<bool>,
+    bootloader_probe: Option<Instant>,
+    bootloader_attempts: u8,
     started: Instant,
     last_probe: Option<Instant>,
     attempts: u8,
@@ -14,6 +17,9 @@ impl Check {
     pub fn new() -> Self {
         Self {
             installed: None,
+            marked: None,
+            bootloader_probe: None,
+            bootloader_attempts: 0,
             started: Instant::now(),
             last_probe: None,
             attempts: 0,
@@ -23,9 +29,9 @@ impl Check {
     pub fn should_probe(&self) -> bool {
         self.installed.is_none()
             && self.attempts < 3
-            && self.last_probe.is_none_or(|t| {
-                t.elapsed() >= Duration::from_secs(2)
-            })
+            && self
+                .last_probe
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
     }
 
     pub fn probed(&mut self) {
@@ -33,25 +39,46 @@ impl Check {
         self.attempts += 1;
     }
 
+    pub fn should_probe_bootloader(&self) -> bool {
+        self.installed.is_some()
+            && self.marked.is_none()
+            && self.bootloader_attempts < 3
+            && self
+                .bootloader_probe
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+    }
+
+    pub fn bootloader_probed(&mut self) {
+        self.bootloader_probe = Some(Instant::now());
+        self.bootloader_attempts += 1;
+    }
+
+    pub fn bootloader_state(&self) -> i32 {
+        match self.marked {
+            Some(true) => 1,
+            Some(false) => 2,
+            None if self.bootloader_attempts >= 3 => 2,
+            None => 0,
+        }
+    }
+
     pub fn display(&self) -> (String, String, String, i32) {
-        let installed = self.installed.as_ref()
+        let installed = self
+            .installed
+            .as_ref()
             .map(ToString::to_string)
             .unwrap_or_else(|| "Unknown".into());
 
-        let required = Version::parse(REQUIRED)
-            .expect("Invalid embedded firmware version");
+        let required = Version::parse(REQUIRED).expect("Invalid embedded firmware version");
 
         let (status, level) = match &self.installed {
-            Some(current) => {
-                match current.cmp_precedence(&required) {
-                    std::cmp::Ordering::Less => ("Update required", 2),
-                    std::cmp::Ordering::Equal => ("Up to date", 1),
-                    std::cmp::Ordering::Greater => ("Newer firmware", 3),
-                }
-            }
+            Some(current) => match current.cmp_precedence(&required) {
+                std::cmp::Ordering::Less => ("Update required", 2),
+                std::cmp::Ordering::Equal => ("Up to date", 1),
+                std::cmp::Ordering::Greater => ("Newer firmware", 3),
+            },
 
-            None if self.started.elapsed() > Duration::from_secs(8) =>
-                ("No version response", 0),
+            None if self.started.elapsed() > Duration::from_secs(8) => ("No version response", 0),
 
             None => ("Checking...", 0),
         };
@@ -61,9 +88,7 @@ impl Check {
 }
 
 pub fn parse_info(line: &str) -> Option<Version> {
-    let version = line.trim()
-        .strip_prefix("RX > Misty Bridge STM32F103 v")?;
-
+    let version = line.trim().strip_prefix("RX > Misty Bridge STM32F103 v")?;
 
     if let Some(base) = version.strip_suffix("_pre_alpha") {
         return Version::parse(&format!("{base}-0.pre.alpha")).ok();

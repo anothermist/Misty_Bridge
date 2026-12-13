@@ -1,6 +1,60 @@
 #!/usr/bin/env bash
-exec openocd \
+set -euo pipefail
+
+check_only=false
+export_path=""
+
+if [[ "${1:-}" == "--export" ]]; then
+    export_path="$2"
+    shift 2
+fi
+
+if [[ "${1:-}" == "--check" ]]; then
+    check_only=true
+    shift
+fi
+
+[[ $# -eq 1 && -f "$1" ]]
+
+elf="$1"
+address=$(arm-none-eabi-objdump -h "$elf" |
+    awk '$2 == ".vector_table" {print $5}')
+
+if [[ "$address" != "08002000" ]]; then
+    echo "ERROR: Invalid firmware address: $address" >&2
+    exit 1
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+
+image="$tmp/firmware.bin"
+
+arm-none-eabi-objcopy -O binary --gap-fill 0xff \
+    -j .vector_table -j .text -j .rodata -j .data \
+    "$elf" "$image"
+
+size=$(stat -c%s "$image")
+echo "Firmware: $size / 57344 bytes"
+
+if (( size < 8 || size > 57344 )); then
+    echo "ERROR: Invalid firmware size" >&2
+    exit 1
+fi
+
+if [[ -n "$export_path" ]]; then
+    install -m 644 "$image" "$export_path"
+    exit 0
+fi
+
+if $check_only; then
+    exit 0
+fi
+
+openocd \
     -f interface/stlink.cfg \
     -f target/stm32f1x.cfg \
-    -c "adapter speed 1000" \
-    -c "program {$1} verify reset exit"
+    -c "adapter speed 1000; init; reset halt" \
+    -c "flash write_image erase {$image} 0x08002000 bin" \
+    -c "verify_image {$image} 0x08002000 bin" \
+    -c "reset run; shutdown"

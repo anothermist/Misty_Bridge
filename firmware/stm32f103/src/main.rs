@@ -5,11 +5,14 @@ use embassy_executor::Spawner;
 use embassy_stm32::usart;
 use embedded_io_async::{Read, Write};
 mod bme280;
+mod bootloader;
 mod display;
+mod eeprom;
 mod hid;
 mod ir;
 mod radio;
 mod radio_filter;
+mod rtc;
 
 use core::cell::Cell;
 use embassy_futures::join::{join, join4};
@@ -61,20 +64,19 @@ async fn main(_spawner: Spawner) {
     config.rcc.ahb_pre = AHBPrescaler::DIV1;
     config.rcc.apb1_pre = APBPrescaler::DIV2;
     config.rcc.apb2_pre = APBPrescaler::DIV1;
+    config.rcc.ls = embassy_stm32::rcc::LsConfig::off();
 
     let mut p = embassy_stm32::init(config);
 
     // SPI chip selects
-    let _spi_cs1 = Output::new(p.PB8, Level::High, Speed::Low);
+    let lcd_cs = Output::new(p.PB8, Level::High, Speed::Low);
     let _spi_cs2 = Output::new(p.PB9, Level::High, Speed::Low);
 
     // SPI1 master
     let mut spi_config = embassy_stm32::spi::Config::default();
-    spi_config.frequency = Hertz(36_000_000);
+    spi_config.frequency = Hertz(9_000_000);
 
-    let _spi = embassy_stm32::spi::Spi::new_blocking_txonly(
-        p.SPI1, p.PA5, p.PA7, spi_config,
-    );
+    let spi = embassy_stm32::spi::Spi::new_blocking_txonly(p.SPI1, p.PA5, p.PA7, spi_config);
 
     // Continuous hardware PWM
     use embassy_stm32::gpio::{AfioRemap, OutputType};
@@ -84,14 +86,14 @@ async fn main(_spawner: Spawner) {
         simple_pwm::{PwmPin, SimplePwm},
     };
 
-    let pwm_pin = PwmPin::<
-        peripherals::TIM2, Ch1, AfioRemap<0>
-    >::new(p.PA0, OutputType::PushPull);
+    let pwm_pin = PwmPin::<peripherals::TIM2, Ch1, AfioRemap<0>>::new(p.PA0, OutputType::PushPull);
 
     let mut pwm = SimplePwm::new(
         p.TIM2,
         Some(pwm_pin),
-        None, None, None,
+        None,
+        None,
+        None,
         Hertz(4_000),
         CountingMode::EdgeAlignedUp,
     );
@@ -99,12 +101,11 @@ async fn main(_spawner: Spawner) {
     pwm.ch1().set_duty_cycle_percent(0);
     pwm.ch1().enable();
 
-
     let mut i2c_config = embassy_stm32::i2c::Config::default();
     i2c_config.frequency = Hertz(100_000);
     i2c_config.timeout = Duration::from_millis(20);
 
-    let mut i2c = embassy_stm32::i2c::I2c::new_blocking(p.I2C1, p.PB6, p.PB7, i2c_config);
+    let i2c = embassy_stm32::i2c::I2c::new_blocking(p.I2C1, p.PB6, p.PB7, i2c_config);
 
     let mut uart_config = usart::Config::default();
     uart_config.baudrate = 115_200;
@@ -293,6 +294,7 @@ async fn main(_spawner: Spawner) {
         let mut was_connected = false;
         let mut sound_started = None;
         let mut sounding = false;
+        let mut led_on = false;
 
         loop {
             let now = Instant::now();
@@ -307,10 +309,13 @@ async fn main(_spawner: Spawner) {
                 Some(start) => {
                     let elapsed = now.as_millis() - start;
 
-                    if connected {
-                        elapsed < 500
+                    let duration = if connected { 500 } else { 2900 };
+
+                    if elapsed >= duration {
+                        sound_started = None;
+                        false
                     } else {
-                        elapsed < 2900 && elapsed % 1050 < 800
+                        connected || elapsed % 1050 < 800
                     }
                 }
                 None => false,
@@ -318,27 +323,28 @@ async fn main(_spawner: Spawner) {
 
             if sound != sounding {
                 sounding = sound;
-                pwm.ch1().set_duty_cycle_percent(
-                    if sound { 50 } else { 0 }
-                );
+                pwm.ch1().set_duty_cycle_percent(if sound { 50 } else { 0 });
             }
-
 
             let on = if now < ir_activity.get() {
                 let period = if ir_known.get() { 250 } else { 50 };
-                (now.as_millis() / period) % 2 == 0
+                (now.as_millis() / period).is_multiple_of(2)
             } else if active.get() != 0 || now < activity.get() {
-                (now.as_millis() / 250) % 2 == 0
+                (now.as_millis() / 250).is_multiple_of(2)
             } else if control.dtr() {
                 true
             } else {
-                (now.as_millis() / 500) % 2 == 0
+                (now.as_millis() / 500).is_multiple_of(2)
             };
 
-            if on {
-                led.set_low();
-            } else {
-                led.set_high();
+            if on != led_on {
+                led_on = on;
+
+                if on {
+                    led.set_low();
+                } else {
+                    led.set_high();
+                }
             }
 
             Timer::after_millis(10).await;
@@ -473,21 +479,89 @@ async fn main(_spawner: Spawner) {
     };
 
     let weather = Cell::new(None::<bme280::Reading>);
-    let clock = Cell::new(None::<(u32, Instant)>);
+
+    let i2c = embassy_sync::mutex::Mutex::<NoopRawMutex, _>::new(i2c);
+    let clock = Cell::new(None::<rtc::DateTime>);
 
     let bme_task = async {
+        let mut next_weather = Instant::now();
+        let mut temperature = 0i32;
+        let mut humidity = 0u32;
+        let mut pressure = 0u32;
+        let mut address = 0u8;
+        let mut samples = 0u32;
+        let mut attempts = 0u32;
+
         loop {
-            weather.set(bme280::read(&mut i2c).await);
-            Timer::after_millis(60_000).await;
+            {
+                let mut bus = i2c.lock().await;
+                clock.set(rtc::read(&mut bus));
+
+                if Instant::now() >= next_weather {
+                    if let Some(r) = bme280::read(&mut bus).await {
+                        if weather.get().is_none() {
+                            weather.set(Some(r));
+                        }
+
+                        if address != r.address {
+                            temperature = 0;
+                            humidity = 0;
+                            pressure = 0;
+                            samples = 0;
+                            address = r.address;
+                        }
+
+                        temperature += r.temperature;
+                        humidity += r.humidity;
+                        pressure += r.pressure;
+                        samples += 1;
+                    }
+
+                    attempts += 1;
+
+                    if attempts == 12 {
+                        weather.set(if samples > 0 {
+                            Some(bme280::Reading {
+                                address,
+                                temperature: temperature / samples as i32,
+                                humidity: humidity / samples,
+                                pressure: pressure / samples,
+                            })
+                        } else {
+                            None
+                        });
+
+                        temperature = 0;
+                        humidity = 0;
+                        pressure = 0;
+                        samples = 0;
+                        attempts = 0;
+                    }
+
+                    next_weather += Duration::from_secs(5);
+                }
+            }
+
+            Timer::after_millis(250).await;
         }
     };
 
+    let update_state = Cell::new(0u8);
     let pc_stats = display::Stats::new(None);
+    let network = display::Network::new(None);
     let lcd_dc = Output::new(p.PA6, Level::Low, Speed::Low);
     let display_task = display::run(
-        _spi, _spi_cs1, lcd_dc,
-        &pc_stats, &weather, &clock,
-        || control.dtr()
+        spi,
+        lcd_cs,
+        lcd_dc,
+        display::DisplayState {
+            stats: &pc_stats,
+            network: &network,
+            weather: &weather,
+            clock: &clock,
+            update_state: &update_state,
+        },
+        || control.dtr(),
     );
 
     let commands = async {
@@ -516,10 +590,43 @@ async fn main(_spawner: Spawner) {
                             b"ERR COMMAND TOO LONG\n"
                         } else {
                             match &line[..length] {
+                                b"BOOTLOADER INFO" => {
+                                    if bootloader::marked() {
+                                        b"BOOTLOADER MISTY V1\n"
+                                    } else {
+                                        b"BOOTLOADER LEGACY\n"
+                                    }
+                                }
+                                b"BOOTLOADER" => {
+                                    if bootloader::request() {
+                                        update_state.set(1);
+
+                                        let deadline = Instant::now() + Duration::from_secs(2);
+
+                                        while update_state.get() != 2 && Instant::now() < deadline {
+                                            Timer::after_millis(10).await;
+                                        }
+
+                                        let _ = events.try_send(b"OK BOOTLOADER\n");
+                                        Timer::after_millis(100).await;
+                                        cortex_m::peripheral::SCB::sys_reset();
+                                    }
+
+                                    b"ERR BOOTLOADER\n"
+                                }
                                 b"RESET" => {
                                     let _ = events.try_send(b"OK RESET\n");
                                     Timer::after_millis(100).await;
                                     cortex_m::peripheral::SCB::sys_reset();
+                                }
+                                b"NET INFO" => b"NET READY\n",
+                                command if command.starts_with(b"NET ") => {
+                                    if let Some(values) = display::parse_network(&command[4..]) {
+                                        network.set(Some((values, Instant::now())));
+                                        b"OK NET\n"
+                                    } else {
+                                        b"ERR NET\n"
+                                    }
                                 }
                                 command if command.starts_with(b"STATS ") => {
                                     if let Some(values) = display::parse(&command[6..]) {
@@ -529,11 +636,72 @@ async fn main(_spawner: Spawner) {
                                         b"ERR STATS\n"
                                     }
                                 }
+                                b"RTC READ" => {
+                                    let reading = {
+                                        let mut bus = i2c.lock().await;
+                                        rtc::read(&mut bus)
+                                    };
+
+                                    if let Some(dt) = reading {
+                                        clock.set(Some(dt));
+                                        data_events.send(rtc::frame(dt)).await;
+                                        length = 0;
+                                        overflow = false;
+                                        continue;
+                                    }
+
+                                    b"ERR RTC READ\n"
+                                }
+
+                                b"RTC INFO" => {
+                                    let mut bus = i2c.lock().await;
+
+                                    if rtc::present(&mut bus) {
+                                        if rtc::read(&mut bus).is_some() {
+                                            b"RTC DS3231 READY\n"
+                                        } else {
+                                            b"RTC DS3231 UNSYNCED\n"
+                                        }
+                                    } else {
+                                        b"ERR RTC NOT FOUND\n"
+                                    }
+                                }
+
+                                command if command.starts_with(b"RTC SET ") => {
+                                    let mut bus = i2c.lock().await;
+
+                                    if rtc::parse(&command[8..])
+                                        .and_then(|dt| rtc::set(&mut bus, dt))
+                                        .is_some()
+                                    {
+                                        clock.set(rtc::read(&mut bus));
+                                        b"OK RTC SET\n"
+                                    } else {
+                                        b"ERR RTC SET\n"
+                                    }
+                                }
+
+                                command if command.starts_with(b"EEPROM ") => {
+                                    let result = {
+                                        let mut bus = i2c.lock().await;
+                                        eeprom::command(&mut bus, command).await
+                                    };
+
+                                    if let Some(frame) = result {
+                                        data_events.send(frame).await;
+                                        length = 0;
+                                        overflow = false;
+                                        continue;
+                                    }
+
+                                    b"ERR EEPROM\n"
+                                }
+
                                 b"PING" => b"PONG\n",
                                 b"I2C INFO" => b"I2C1 PB6 PB7 100000\n",
                                 b"BME READ" => {
-                                    if let Some(frame) = weather.get()
-                                        .and_then(|reading| reading.frame())
+                                    if let Some(frame) =
+                                        weather.get().and_then(|reading| reading.frame())
                                     {
                                         data_events.send(frame).await;
                                         length = 0;
@@ -541,30 +709,14 @@ async fn main(_spawner: Spawner) {
                                         continue;
                                     }
 
-                                    b"ERR BME280 READ\\n"
+                                    b"ERR BME280 READ\n"
                                 }
 
-                                b"BME INFO" => {
-                                    match weather.get().map(|r| r.address) {
-                                        Some(0x76) => b"BME280 0x76 ID 0x60\\n",
-                                        Some(0x77) => b"BME280 0x77 ID 0x60\\n",
-                                        _ => b"ERR BME280 NOT FOUND\\n",
-                                    }
-                                }
-
-                                command if command.starts_with(b"TIME ") => {
-                                    let timestamp = core::str::from_utf8(&command[5..])
-                                        .ok()
-                                        .and_then(|s| s.parse::<u32>().ok());
-
-                                    match timestamp {
-                                        Some(t) if (946684800..4102444800).contains(&t) => {
-                                            clock.set(Some((t, Instant::now())));
-                                            b"OK TIME\\n"
-                                        }
-                                        _ => b"ERR TIME\\n",
-                                    }
-                                }
+                                b"BME INFO" => match weather.get().map(|r| r.address) {
+                                    Some(0x76) => b"BME280 0x76 ID 0x60\n",
+                                    Some(0x77) => b"BME280 0x77 ID 0x60\n",
+                                    _ => b"ERR BME280 NOT FOUND\n",
+                                },
 
                                 command if command.starts_with(b"UART TX ") => {
                                     let result = embassy_time::with_timeout(
@@ -642,7 +794,13 @@ async fn main(_spawner: Spawner) {
         writer,
         join(
             uart_receiver,
-            join(receiver, join(status, join(infrared, join(hid_task, join(display_task, bme_task))))),
+            join(
+                receiver,
+                join(
+                    status,
+                    join(infrared, join(hid_task, join(display_task, bme_task))),
+                ),
+            ),
         ),
     )
     .await;

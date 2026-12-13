@@ -15,6 +15,7 @@ slint = "=1.19.1"
 tokio = { version = "1.54.1", features = ["io-util", "macros", "rt-multi-thread", "sync", "time"] }
 tokio-serial = { version = "5.5.0", features = ["libudev"] }
 tokio-util = { version = "0.7.20", features = ["codec"] }
+libloading = "0.8.9"
 
 [build-dependencies]
 slint-build = "=1.19.1"

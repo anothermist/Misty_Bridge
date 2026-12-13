@@ -1,4 +1,8 @@
-use crate::{SettingsWindow, actions::DirectBinding, ha_catalog::{self, Catalog}};
+use crate::{
+    SettingsWindow,
+    actions::DirectBinding,
+    ha_catalog::{self, Catalog},
+};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -190,11 +194,21 @@ impl Manager {
 
     pub fn resolve_direct(&self, label: &str, action: &str) -> Result<DirectBinding> {
         let catalog = self.catalog();
-        let target = catalog.targets.iter().find(|t| t.label == label)
+        let target = catalog
+            .targets
+            .iter()
+            .find(|t| t.label == label)
             .ok_or_else(|| "Device is not currently discovered".to_owned())?;
-        let service = target.actions.iter().find(|a| a.label == action)
+        let service = target
+            .actions
+            .iter()
+            .find(|a| a.label == action)
             .ok_or_else(|| "Action is not available for this device".to_owned())?;
-        Ok(DirectBinding { server: catalog.server.clone(), entity: target.entity.clone(), service: service.service.clone() })
+        Ok(DirectBinding {
+            server: catalog.server.clone(),
+            entity: target.entity.clone(),
+            service: service.service.clone(),
+        })
     }
 
     pub async fn execute_direct(&self, binding: &DirectBinding) -> Result<()> {
@@ -203,33 +217,59 @@ impl Manager {
             return Err("The assigned Home Assistant server is disconnected or changed".into());
         }
         let catalog = self.catalog();
-        if catalog.server != binding.server || !catalog.targets.iter().any(|t| {
-            t.entity == binding.entity && t.actions.iter().any(|a| a.service == binding.service)
-        }) {
+        if catalog.server != binding.server
+            || !catalog.targets.iter().any(|t| {
+                t.entity == binding.entity && t.actions.iter().any(|a| a.service == binding.service)
+            })
+        {
             return Err("The assigned device or action is no longer available".into());
         }
         let (domain, _) = ha_catalog::split_entity(&binding.entity)
             .ok_or_else(|| "Invalid entity ID".to_owned())?;
-        let response = self.client.post(format!("{}/api/services/{}/{}", profile.url, domain, binding.service))
+        let response = self
+            .client
+            .post(format!(
+                "{}/api/services/{}/{}",
+                profile.url, domain, binding.service
+            ))
             .bearer_auth(&profile.token)
             .json(&serde_json::json!({"entity_id": &binding.entity}))
-            .send().await.map_err(api_error)?;
+            .send()
+            .await
+            .map_err(api_error)?;
         if !response.status().is_success() {
-            return Err(format!("Home Assistant returned HTTP {}", response.status().as_u16()));
+            return Err(format!(
+                "Home Assistant returned HTTP {}",
+                response.status().as_u16()
+            ));
         }
         Ok(())
     }
 
     async fn fetch_catalog(&self, profile: &Profile) -> Result<Catalog> {
-        async fn get(client: &Client, profile: &Profile, endpoint: &str) -> Result<serde_json::Value> {
-            let response = client.get(format!("{}/api/{}", profile.url, endpoint))
-                .bearer_auth(&profile.token).send().await.map_err(api_error)?;
+        async fn get(
+            client: &Client,
+            profile: &Profile,
+            endpoint: &str,
+        ) -> Result<serde_json::Value> {
+            let response = client
+                .get(format!("{}/api/{}", profile.url, endpoint))
+                .bearer_auth(&profile.token)
+                .send()
+                .await
+                .map_err(api_error)?;
             if !response.status().is_success() {
-                return Err(format!("Home Assistant returned HTTP {}", response.status().as_u16()));
+                return Err(format!(
+                    "Home Assistant returned HTTP {}",
+                    response.status().as_u16()
+                ));
             }
             response.json().await.map_err(api_error)
         }
-        let (states, services) = tokio::join!(get(&self.client, profile, "states"), get(&self.client, profile, "services"));
+        let (states, services) = tokio::join!(
+            get(&self.client, profile, "states"),
+            get(&self.client, profile, "services")
+        );
         ha_catalog::discover(profile.url.clone(), states?, services?)
     }
 
@@ -241,7 +281,9 @@ impl Manager {
             if !profile.enabled {
                 *self.catalog.lock().unwrap() = Catalog::default();
                 last_success = None;
-            } else if last_revision != revision || last_success.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+            } else if last_revision != revision
+                || last_success.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+            {
                 let result = self.fetch_catalog(&profile).await;
                 if self.snapshot().0 == revision {
                     match result {
@@ -251,7 +293,9 @@ impl Manager {
                         }
                         Err(error) => {
                             *self.catalog.lock().unwrap() = Catalog {
-                                server: profile.url.clone(), targets: Vec::new(), error: error.clone(),
+                                server: profile.url.clone(),
+                                targets: Vec::new(),
+                                error: error.clone(),
                             };
                             last_success = None;
                             eprintln!("Home Assistant discovery failed: {error}");
@@ -447,7 +491,12 @@ fn state_label(state: &str) -> &'static str {
 }
 
 fn set_entities(window: &SettingsWindow, profile: &Profile, mut ids: Vec<String>) {
-    for id in [&profile.stage_one, &profile.stage_two, &profile.rf2_stage_one, &profile.rf2_stage_two] {
+    for id in [
+        &profile.stage_one,
+        &profile.stage_two,
+        &profile.rf2_stage_one,
+        &profile.rf2_stage_two,
+    ] {
         if valid_entity(id) && !ids.contains(id) {
             ids.push(id.clone());
         }
@@ -557,8 +606,16 @@ pub fn attach(window: &SettingsWindow, runtime: Handle, manager: Arc<Manager>) {
             } else {
                 String::new()
             },
-            rf2_stage_one: if same_server { old.rf2_stage_one } else { String::new() },
-            rf2_stage_two: if same_server { old.rf2_stage_two } else { String::new() },
+            rf2_stage_one: if same_server {
+                old.rf2_stage_one
+            } else {
+                String::new()
+            },
+            rf2_stage_two: if same_server {
+                old.rf2_stage_two
+            } else {
+                String::new()
+            },
         };
         w.set_ha_busy(true);
         w.set_ha_message("Checking connection...".into());
