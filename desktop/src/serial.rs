@@ -1851,7 +1851,7 @@ pub fn setup(
                                 crate::firmware_check::parse_info(&line)
                             {
                                 if let Some(session) = sessions.get_mut(&key) {
-                                    session.firmware.installed = Some(version);
+                                    session.firmware.identify(version);
                                 }
                             }
 

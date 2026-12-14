@@ -3,7 +3,31 @@ use std::time::{Duration, Instant};
 
 pub const REQUIRED: &str = env!("MISTY_FIRMWARE_REQUIRED");
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    Stm32f103,
+    Esp32,
+    Esp32s3,
+}
+
+impl Platform {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Stm32f103 => "STM32F103",
+            Self::Esp32 => "ESP32",
+            Self::Esp32s3 => "ESP32-S3",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControllerInfo {
+    pub platform: Platform,
+    pub version: Version,
+}
+
 pub struct Check {
+    pub identity: Option<ControllerInfo>,
     pub dfu_version: u8,
     pub installed: Option<Version>,
     pub marked: Option<bool>,
@@ -17,6 +41,7 @@ pub struct Check {
 impl Check {
     pub fn new() -> Self {
         Self {
+            identity: None,
             installed: None,
             marked: None,
             dfu_version: 0,
@@ -29,7 +54,8 @@ impl Check {
     }
 
     pub fn should_probe(&self) -> bool {
-        self.installed.is_none()
+        self.identity.is_none()
+        && self.installed.is_none()
             && self.attempts < 3
             && self
                 .last_probe
@@ -65,11 +91,38 @@ impl Check {
         }
     }
 
+    pub fn identify(&mut self, info: ControllerInfo) {
+        self.installed = if info.platform == Platform::Stm32f103 {
+            Some(info.version.clone())
+        } else {
+            None
+        };
+
+        self.identity = Some(info);
+    }
+
     pub fn supports_image(&self, uid: &str) -> bool {
+        if !self.identity.as_ref().is_some_and(
+            |info| info.platform == Platform::Stm32f103
+        ) {
+            return false;
+        }
+
         self.marked == Some(true) && crate::firmware_update::compatible(uid, self.dfu_version)
     }
 
     pub fn display(&self) -> (String, String, String, i32) {
+        if let Some(info) = &self.identity {
+            if info.platform != Platform::Stm32f103 {
+                return (
+                    info.version.to_string(),
+                    "N/A".into(),
+                    format!("{}: firmware unavailable", info.platform.name()),
+                    0,
+                );
+            }
+        }
+
         let installed = self
             .installed
             .as_ref()
@@ -94,14 +147,24 @@ impl Check {
     }
 }
 
-pub fn parse_info(line: &str) -> Option<Version> {
-    let version = line.trim().strip_prefix("RX > Misty Bridge STM32F103 v")?;
+pub fn parse_info(line: &str) -> Option<ControllerInfo> {
+    let text = line.trim().strip_prefix("RX > Misty Bridge ")?;
+    let (model, version) = text.split_once(" v")?;
 
-    if let Some(base) = version.strip_suffix("_pre_alpha") {
-        return Version::parse(&format!("{base}-0.pre.alpha")).ok();
-    }
+    let platform = match model {
+        "STM32F103" => Platform::Stm32f103,
+        "ESP32" => Platform::Esp32,
+        "ESP32-S3" => Platform::Esp32s3,
+        _ => return None,
+    };
 
-    Version::parse(version).ok()
+    let version = if let Some(base) = version.strip_suffix("_pre_alpha") {
+        Version::parse(&format!("{base}-0.pre.alpha")).ok()?
+    } else {
+        Version::parse(version).ok()?
+    };
+
+    Some(ControllerInfo { platform, version })
 }
 
 #[cfg(test)]
@@ -112,9 +175,30 @@ mod tests {
     fn firmware_info() {
         assert_eq!(
             parse_info("RX > Misty Bridge STM32F103 v0.0.1-alpha"),
-            Some(Version::parse("0.0.1-alpha").unwrap())
+            Some(ControllerInfo {
+                platform: Platform::Stm32f103,
+                version: Version::parse("0.0.1-alpha").unwrap(),
+            })
         );
         assert!(parse_info("RX > PONG").is_none());
+    }
+
+    #[test]
+    fn esp32_identification() {
+        for platform in [Platform::Esp32, Platform::Esp32s3] {
+            let line = format!("RX > Misty Bridge {} v0.0.3", platform.name());
+
+            let mut check = Check::new();
+            check.identify(parse_info(&line).unwrap());
+
+            assert_eq!(check.identity.as_ref().unwrap().platform, platform);
+            assert!(check.installed.is_none());
+            assert!(!check.should_probe());
+            assert!(!check.should_probe_bootloader());
+            assert!(!check.supports_image("test"));
+        }
+
+        assert!(parse_info("RX > Misty Bridge Unknown v0.0.3").is_none());
     }
 
     #[test]
