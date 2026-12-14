@@ -268,6 +268,10 @@ export component SettingsWindow inherits Window {
     background: Palette.background;
     callback play-key-sound();
     callback contact-url() -> string;
+    min-width: 0px;
+    min-height: 0px;
+    max-width: 16384px;
+    max-height: 16384px;
     preferred-width: 1880px;
     preferred-height: 980px;
     title: "Misty Bridge - Settings";
@@ -2638,6 +2642,58 @@ export component SettingsWindow inherits Window {
                 padding: 24px;
                 spacing: 8px;
                 alignment: start;
+
+                Text {
+                    text: "Display Settings";
+                    font-size: 20px;
+                    font-weight: 600;
+                }
+
+                for item in root.firmware-rows: VerticalLayout {
+                    spacing: 8px;
+
+                    Text {
+                        text: item.uid;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        height: 36px;
+
+                        ComboBox {
+                            width: 240px;
+                            model: ["ILI9341 240x320", "ST7796S 320x480", "ILI9488 320x480", "ST7789 240x240", "ST7735 128x160", "Disabled"];
+                            current-index: 0;
+                            enabled: false;
+                        }
+
+                        ComboBox {
+                            width: 140px;
+                            model: ["Portrait", "Landscape"];
+                            current-index: 0;
+                            enabled: false;
+                        }
+
+                        ComboBox {
+                            width: 120px;
+                            model: ["36 MHz", "10 MHz", "20 MHz", "40 MHz", "80 MHz"];
+                            current-index: 0;
+                            enabled: false;
+                        }
+
+                        ComboBox {
+                            width: 140px;
+                            model: ["XPT2046", "Disabled"];
+                            current-index: 0;
+                            enabled: false;
+                        }
+                    }
+
+                    Text {
+                        text: "Display configuration not supported yet";
+                        color: #999999;
+                    }
+                }
 
                 Text {
                     text: "Display Calibration";
