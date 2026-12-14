@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 pub const REQUIRED: &str = env!("MISTY_FIRMWARE_REQUIRED");
 
 pub struct Check {
+    pub dfu_version: u8,
     pub installed: Option<Version>,
     pub marked: Option<bool>,
     bootloader_probe: Option<Instant>,
@@ -18,6 +19,7 @@ impl Check {
         Self {
             installed: None,
             marked: None,
+            dfu_version: 0,
             bootloader_probe: None,
             bootloader_attempts: 0,
             started: Instant::now(),
@@ -55,11 +57,16 @@ impl Check {
 
     pub fn bootloader_state(&self) -> i32 {
         match self.marked {
+            Some(true) if self.dfu_version == 2 => 5,
             Some(true) => 1,
             Some(false) => 2,
             None if self.bootloader_attempts >= 3 => 2,
             None => 0,
         }
+    }
+
+    pub fn supports_image(&self, uid: &str) -> bool {
+        self.marked == Some(true) && crate::firmware_update::compatible(uid, self.dfu_version)
     }
 
     pub fn display(&self) -> (String, String, String, i32) {

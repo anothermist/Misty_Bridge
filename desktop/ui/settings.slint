@@ -24,6 +24,11 @@ export struct ScriptBindingRow { input: string, code: string, note: string, comm
 
 
 export struct FirmwareRow {
+    flash-usage: float,
+    ram-usage: float,
+    flash-text: string,
+    ram-text: string,
+
     connected: bool,
     connect-enabled: bool,
     bootloader: int,
@@ -2451,7 +2456,7 @@ export component SettingsWindow inherits Window {
                     spacing: 6px;
 
                     for item in root.firmware-rows: HorizontalLayout {
-                        height: 36px;
+                        height: 48px;
                         spacing: 12px;
 
                         Rectangle {
@@ -2473,6 +2478,77 @@ export component SettingsWindow inherits Window {
                                 border-color: #727272;
                             }
                         }
+
+                        VerticalLayout {
+                            width: 380px;
+                            alignment: center;
+                            spacing: 5px;
+
+                            HorizontalLayout {
+                                height: 18px;
+                                spacing: 10px;
+
+                                Rectangle {
+                                    width: 140px;
+                                    height: 18px;
+                                    Rectangle {
+                                        width: 140px;
+                                        height: 8px;
+                                        y: (parent.height - self.height) / 2;
+                                        background: #353535;
+                                        border-radius: 4px;
+
+                                        Rectangle {
+                                            x: 0px;
+                                            y: 0px;
+                                            height: parent.height;
+                                            width: parent.width * item.flash-usage;
+                                            background: #d4a044;
+                                            border-radius: 4px;
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: "Flash: " + item.flash-text;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                height: 18px;
+                                spacing: 10px;
+
+                                Rectangle {
+                                    width: 140px;
+                                    height: 18px;
+                                    Rectangle {
+                                        width: 140px;
+                                        height: 8px;
+                                        y: (parent.height - self.height) / 2;
+                                        background: #353535;
+                                        border-radius: 4px;
+
+                                        Rectangle {
+                                            x: 0px;
+                                            y: 0px;
+                                            height: parent.height;
+                                            width: parent.width * item.ram-usage;
+                                            background: #5294e2;
+                                            border-radius: 4px;
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: "SRAM: " + item.ram-text;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
 
                         Text {
                             text: "Firmware: " + item.installed;
@@ -2506,9 +2582,10 @@ export component SettingsWindow inherits Window {
 
                         Text {
                             width: 110px;
-                            text: item.bootloader == 1 ? "DFU v1" :
+                            text: item.bootloader == 5 ? "DFU v2" :
+                                item.bootloader == 1 ? "DFU v1" :
                                 item.bootloader == 2 ? "Legacy" : "Unknown";
-                            color: item.bootloader == 1 ? #33d17a : #999999;
+                            color: item.bootloader == 1 || item.bootloader == 5 ? #33d17a : #999999;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }

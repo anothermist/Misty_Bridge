@@ -10,9 +10,11 @@ mod display;
 mod eeprom;
 mod hid;
 mod ir;
+mod memory;
 mod radio;
 mod radio_filter;
 mod rtc;
+mod touch;
 
 use core::cell::Cell;
 use embassy_futures::join::{join, join4};
@@ -41,7 +43,7 @@ use panic_halt as _;
 bind_interrupts!(struct Irqs {
     USART1 => usart::BufferedInterruptHandler<peripherals::USART1>;
     USB_LP_CAN1_RX0 => usb::InterruptHandler<peripherals::USB>;
-    EXTI9_5 => exti::InterruptHandler<typelevel::EXTI9_5>;
+    EXTI15_10 => exti::InterruptHandler<typelevel::EXTI15_10>;
 });
 
 #[embassy_executor::main]
@@ -70,13 +72,13 @@ async fn main(_spawner: Spawner) {
 
     // SPI chip selects
     let lcd_cs = Output::new(p.PB8, Level::High, Speed::Low);
-    let _spi_cs2 = Output::new(p.PB9, Level::High, Speed::Low);
+    let touch_cs = Output::new(p.PB9, Level::High, Speed::Low);
 
     // SPI1 master
     let mut spi_config = embassy_stm32::spi::Config::default();
     spi_config.frequency = Hertz(9_000_000);
 
-    let spi = embassy_stm32::spi::Spi::new_blocking_txonly(p.SPI1, p.PA5, p.PA7, spi_config);
+    let spi = embassy_stm32::spi::Spi::new_blocking(p.SPI1, p.PA5, p.PA7, p.PA6, spi_config);
 
     // Continuous hardware PWM
     use embassy_stm32::gpio::{AfioRemap, OutputType};
@@ -129,7 +131,8 @@ async fn main(_spawner: Spawner) {
 
     let data_events = Channel::<NoopRawMutex, ([u8; 137], usize), 4>::new();
 
-    let mut led = Output::new(p.PC13, Level::High, Speed::Low);
+    let touch_irq = ExtiInput::new(p.PC13, p.EXTI13, Pull::None, Irqs);
+    let _ir_tx = Output::new(p.PA8, Level::Low, Speed::Low);
 
     // Force USB re-enumeration.
     {
@@ -266,7 +269,7 @@ async fn main(_spawner: Spawner) {
         ),
     ];
 
-    let ir_input = ExtiInput::new(p.PA8, p.EXTI8, Pull::Up, Irqs);
+    let ir_input = ExtiInput::new(p.PC14, p.EXTI14, Pull::Up, Irqs);
 
     let (mut tx, mut rx, control) = serial.split_with_control();
 
@@ -290,11 +293,14 @@ async fn main(_spawner: Spawner) {
 
     let receiver = radio::monitor(rf_inputs, &active, &activity, &events, &control);
 
+    let touch_beep = Cell::new(Instant::now());
+
     let status = async {
+        let mut last_ir = ir_activity.get();
+        let mut ir_beep_until = Instant::now();
         let mut was_connected = false;
         let mut sound_started = None;
         let mut sounding = false;
-        let mut led_on = false;
 
         loop {
             let now = Instant::now();
@@ -321,30 +327,16 @@ async fn main(_spawner: Spawner) {
                 None => false,
             };
 
+            if ir_activity.get() != last_ir {
+                last_ir = ir_activity.get();
+                ir_beep_until = now + Duration::from_millis(45);
+            }
+
+            let sound = sound || now < ir_beep_until || now < touch_beep.get();
+
             if sound != sounding {
                 sounding = sound;
                 pwm.ch1().set_duty_cycle_percent(if sound { 50 } else { 0 });
-            }
-
-            let on = if now < ir_activity.get() {
-                let period = if ir_known.get() { 250 } else { 50 };
-                (now.as_millis() / period).is_multiple_of(2)
-            } else if active.get() != 0 || now < activity.get() {
-                (now.as_millis() / 250).is_multiple_of(2)
-            } else if control.dtr() {
-                true
-            } else {
-                (now.as_millis() / 500).is_multiple_of(2)
-            };
-
-            if on != led_on {
-                led_on = on;
-
-                if on {
-                    led.set_low();
-                } else {
-                    led.set_high();
-                }
             }
 
             Timer::after_millis(10).await;
@@ -546,15 +538,19 @@ async fn main(_spawner: Spawner) {
         }
     };
 
+    let calibration = Cell::new(0u8);
+    let calibration_points = Cell::new(None::<[[u16; 2]; 5]>);
     let update_state = Cell::new(0u8);
     let pc_stats = display::Stats::new(None);
     let network = display::Network::new(None);
-    let lcd_dc = Output::new(p.PA6, Level::Low, Speed::Low);
+    let lcd_dc = Output::new(p.PC15, Level::Low, Speed::Low);
     let display_task = display::run(
         spi,
         lcd_cs,
         lcd_dc,
         display::DisplayState {
+            calibration: &calibration,
+            calibration_points: &calibration_points,
             stats: &pc_stats,
             network: &network,
             weather: &weather,
@@ -562,6 +558,25 @@ async fn main(_spawner: Spawner) {
             update_state: &update_state,
         },
         || control.dtr(),
+        touch::Touch::new(touch_cs, touch_irq),
+        |raw| {
+            touch_beep.set(Instant::now() + Duration::from_millis(45));
+
+            if control.dtr() {
+                let mut frame = [0u8; 137];
+                let line = b"TOUCH RAW 0000 0000 0000 0000\n";
+                frame[..line.len()].copy_from_slice(line);
+
+                for (offset, mut value) in [10, 15, 20, 25].into_iter().zip(raw) {
+                    for digit in (offset..offset + 4).rev() {
+                        frame[digit] = b'0' + (value % 10) as u8;
+                        value /= 10;
+                    }
+                }
+
+                let _ = data_events.try_send((frame, line.len()));
+            }
+        },
     );
 
     let commands = async {
@@ -590,13 +605,11 @@ async fn main(_spawner: Spawner) {
                             b"ERR COMMAND TOO LONG\n"
                         } else {
                             match &line[..length] {
-                                b"BOOTLOADER INFO" => {
-                                    if bootloader::marked() {
-                                        b"BOOTLOADER MISTY V1\n"
-                                    } else {
-                                        b"BOOTLOADER LEGACY\n"
-                                    }
-                                }
+                                b"BOOTLOADER INFO" => match bootloader::version() {
+                                    2 => b"BOOTLOADER MISTY V2\n",
+                                    1 => b"BOOTLOADER MISTY V1\n",
+                                    _ => b"BOOTLOADER LEGACY\n",
+                                },
                                 b"BOOTLOADER" => {
                                     if bootloader::request() {
                                         update_state.set(1);
@@ -651,6 +664,32 @@ async fn main(_spawner: Spawner) {
                                     }
 
                                     b"ERR RTC READ\n"
+                                }
+
+                                b"TOUCH CAL START" => {
+                                    calibration_points.set(None);
+                                    calibration.set(1);
+                                    b"OK TOUCH CAL START\n"
+                                }
+
+                                b"TOUCH CAL CANCEL" => {
+                                    calibration.set(0);
+                                    b"OK TOUCH CAL CANCEL\n"
+                                }
+
+                                b"TOUCH CAL INFO" => match calibration.get() {
+                                    1 | 2 => b"TOUCH CAL RUNNING\n",
+                                    _ if calibration_points.get().is_some() => {
+                                        b"TOUCH CAL CAPTURED\n"
+                                    }
+                                    _ => b"TOUCH CAL REQUIRED\n",
+                                },
+
+                                b"MEM INFO" => {
+                                    data_events.send(memory::frame()).await;
+                                    length = 0;
+                                    overflow = false;
+                                    continue;
                                 }
 
                                 b"RTC INFO" => {

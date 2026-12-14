@@ -66,6 +66,9 @@ enum Event {
 }
 
 struct Session {
+    memory_report: Option<[u32; 4]>,
+    memory_requested: bool,
+    rtc_sync_sent: bool,
     bme_poll: Option<Instant>,
     bme_data: Option<(String, i32, u32, u32)>,
     bme_error: bool,
@@ -939,6 +942,9 @@ pub fn setup(
                             });
 
                             sessions.insert(key, Session {
+    memory_report: None,
+    memory_requested: false,
+    rtc_sync_sent: false,
                                 bme_poll: None,
                                 bme_data: None,
                                 bme_error: false,
@@ -1650,6 +1656,9 @@ pub fn setup(
                         Event::Opened => {
                             if let Some(session) = sessions.get_mut(&key) {
                                 session.connected = true;
+    session.memory_report = None;
+    session.memory_requested = false;
+    session.rtc_sync_sent = false;
                                 session.firmware = crate::firmware_check::Check::new();
                             }
 
@@ -1661,10 +1670,27 @@ pub fn setup(
                         }
 
                         Event::Line(line) => {
-                            if let Some(session) = sessions.get_mut(&key) {
+    if let Some(data) = line.strip_prefix("RX > MEM DATA ")
+        && let Some(session) = sessions.get_mut(&key)
+        && let Ok(values) = data.split_whitespace()
+            .map(str::parse::<u32>)
+            .collect::<Result<Vec<_>, _>>()
+        && let [fu, ft, ru, rt] = values.as_slice()
+        && *ft > 0 && *rt > 0
+        && fu <= ft && ru <= rt
+    {
+        session.memory_report = Some([*fu, *ft, *ru, *rt]);
+    }
+
+    if let Some(session) = sessions.get_mut(&key) {
                                 match line.as_str() {
                                     "RX > BOOTLOADER MISTY V1" => {
                                         session.firmware.marked = Some(true);
+                                        session.firmware.dfu_version = 1;
+                                    }
+                                    "RX > BOOTLOADER MISTY V2" => {
+                                        session.firmware.marked = Some(true);
+                                        session.firmware.dfu_version = 2;
                                     }
                                     "RX > BOOTLOADER LEGACY" => {
                                         session.firmware.marked = Some(false);
@@ -1856,7 +1882,7 @@ pub fn setup(
             if let Some(job) = update.as_mut() {
                 let ready = sessions.get(&job.uid).is_some_and(|session| {
                     session.connected
-                        && session.firmware.marked == Some(true)
+                        && session.firmware.supports_image(&job.uid)
                         && session.firmware.installed.as_ref() == Some(&required)
                         && crate::firmware_update::controller_port(
                             &session.path, &job.uid
@@ -1887,7 +1913,7 @@ pub fn setup(
 
                     sessions.iter().find(|(uid, session)| {
                         session.connected
-                            && session.firmware.marked == Some(true)
+                            && session.firmware.supports_image(uid)
                             && !attempted.contains(*uid)
                             && session.firmware.installed.as_ref()
                                 .is_some_and(|v| v < &required)
@@ -1900,7 +1926,7 @@ pub fn setup(
                     let port = sessions.get(&uid)
                         .filter(|session| {
                             session.connected
-                                && session.firmware.marked == Some(true)
+                                && session.firmware.supports_image(&uid)
                                 && session.firmware.installed.as_ref()
                                     .is_some_and(|v| v <= &required)
                         })
@@ -1936,6 +1962,8 @@ pub fn setup(
                 } else if mode == Mode::Auto {
                     if let Some(device) = previous_dfu.iter().find(|d| {
                         !attempted.contains(&d.uid)
+                            && !disabled.contains(&d.uid)
+                            && crate::firmware_update::compatible(&d.uid, d.version)
                             && !sessions.contains_key(&d.uid)
                             && previous_dfu.iter()
                                 .filter(|other| other.uid == d.uid)
@@ -1972,7 +2000,38 @@ pub fn setup(
                 row_uids.insert(job.uid.clone());
             }
 
-            let firmware_rows = row_uids.into_iter().map(|uid| {
+            for session in sessions.values_mut() {
+                if session.connected
+                    && !session.rtc_sync_sent
+                    && session.firmware.installed.as_ref()
+                        .is_some_and(|v| v >= &semver::Version::new(0, 0, 3))
+                {
+                    let command = chrono::Local::now()
+                        .format("RTC SET %Y %m %d %H %M %S")
+                        .to_string();
+
+                    if session.sender.try_send(command).is_ok() {
+                        session.rtc_sync_sent = true;
+                    }
+                }
+            }
+
+            for session in sessions.values_mut() {
+        if session.connected
+            && !session.memory_requested
+            && session.firmware.installed.as_ref()
+                .is_some_and(|v| v >= &semver::Version::new(0, 0, 3))
+            && session.sender.try_send("MEM INFO".into()).is_ok()
+        {
+            session.memory_requested = true;
+        }
+    }
+
+    let firmware_rows = row_uids.into_iter().map(|uid| {
+        let memory = sessions.get(&uid)
+            .filter(|s| s.connected)
+            .and_then(|s| s.memory_report);
+
                 let connected = sessions.get(&uid)
                     .is_some_and(|session| session.connected);
 
@@ -2004,7 +2063,7 @@ pub fn setup(
                 }
 
                 (uid, installed, latest, status, level,
-                    connected, enabled, bootloader, updating)
+                    connected, enabled, bootloader, updating, memory)
             }).collect::<Vec<_>>();
 
             let firmware_changed =
@@ -2271,7 +2330,7 @@ pub fn setup(
             let update_ready = update.is_none()
                 && sessions.get(&uid).is_some_and(|session| {
                     session.connected
-                        && session.firmware.marked == Some(true)
+                        && session.firmware.supports_image(&uid)
                         && session.firmware.installed.as_ref()
                             .is_some_and(|v| v <= &required)
                         && crate::firmware_update::controller_port(
@@ -2304,8 +2363,25 @@ pub fn setup(
                     if firmware_changed {
                         window.set_firmware_rows(ModelRc::new(VecModel::from(
                             firmware_rows.into_iter().map(
-                                |(uid, installed, latest, status, level, connected, enabled, bootloader, updating)| {
+                                |(uid, installed, latest, status, level, connected, enabled, bootloader, updating, memory)| {
                                     crate::FirmwareRow {
+        flash_usage: memory.map_or(0.0, |m| m[0] as f32 / m[1] as f32),
+        ram_usage: memory.map_or(0.0, |m| m[2] as f32 / m[3] as f32),
+        flash_text: memory.map_or_else(
+            || "Not reported".to_owned(),
+            |m| format!("{:.1} / {:.0} KiB ({:.1}%)",
+                m[0] as f64 / 1024.0,
+                m[1] as f64 / 1024.0,
+                m[0] as f64 * 100.0 / m[1] as f64)
+        ).into(),
+        ram_text: memory.map_or_else(
+            || "Not reported".to_owned(),
+            |m| format!("{:.1} / {:.0} KiB ({:.1}%)",
+                m[2] as f64 / 1024.0,
+                m[3] as f64 / 1024.0,
+                m[2] as f64 * 100.0 / m[3] as f64)
+        ).into(),
+
                                         connected,
                                         connect_enabled: enabled,
                                         bootloader,

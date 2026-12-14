@@ -205,6 +205,8 @@ fn width(text: &str) -> i32 {
 }
 
 pub struct DisplayState<'a> {
+    pub calibration: &'a Cell<u8>,
+    pub calibration_points: &'a Cell<Option<[[u16; 2]; 5]>>,
     pub stats: &'a Stats,
     pub network: &'a Network,
     pub weather: &'a Cell<Option<crate::bme280::Reading>>,
@@ -218,6 +220,8 @@ pub async fn run(
     mut dc: Output<'_>,
     state: DisplayState<'_>,
     connected: impl Fn() -> bool,
+    mut touch: crate::touch::Touch<'_>,
+    on_touch: impl Fn([u16; 4]),
 ) {
     let DisplayState {
         stats,
@@ -225,6 +229,8 @@ pub async fn run(
         weather,
         clock,
         update_state,
+        calibration,
+        calibration_points,
     } = state;
 
     command(&mut spi, &mut cs, &mut dc, 0x01, &[]);
@@ -252,6 +258,17 @@ pub async fn run(
     Timer::after_millis(100).await;
 
     let mut band = Band::new();
+
+    const TARGETS: [(usize, u8); 5] = [(24, 36), (296, 36), (296, 204), (24, 204), (160, 120)];
+
+    let mut calibration_index = 0usize;
+    let mut points = [[0u16; 2]; 5];
+    let mut calibration_visible = false;
+    let mut target_visible = false;
+
+    let mut touch_down = false;
+    let mut released = false;
+    let _ = touch.read(&mut spi);
 
     let mut previous_weather = None;
     let mut previous_clock = None;
@@ -282,6 +299,80 @@ pub async fn run(
 
             update_state.set(2);
             core::future::pending::<()>().await;
+        }
+
+        if calibration.get() == 1 {
+            calibration.set(2);
+            calibration_index = 0;
+            target_visible = false;
+            touch_down = true;
+            released = false;
+        }
+
+        if calibration.get() == 2 && !target_visible {
+            band.clear();
+
+            for y in (0..240).step_by(24) {
+                flush(&mut spi, &mut cs, &mut dc, y, &band).await;
+            }
+
+            let (x, y) = TARGETS[calibration_index];
+
+            for i in 0..21 {
+                band.set(x - 10 + i, 12, Rgb565::WHITE);
+                band.set(x, 2 + i, Rgb565::WHITE);
+            }
+
+            flush(&mut spi, &mut cs, &mut dc, y - 12, &band).await;
+
+            target_visible = true;
+            calibration_visible = true;
+        }
+
+        // Touch input
+        if touch.irq.is_low() {
+            released = false;
+
+            if !touch_down && let Some(raw) = touch.read(&mut spi) {
+                touch_down = true;
+                on_touch(raw);
+
+                if calibration.get() == 2 && target_visible {
+                    points[calibration_index] = [raw[0], raw[1]];
+                    calibration_index += 1;
+                    target_visible = false;
+
+                    if calibration_index == TARGETS.len() {
+                        calibration_points.set(Some(points));
+                        calibration.set(3);
+                    }
+                }
+            }
+        } else if touch_down {
+            if released {
+                touch_down = false;
+            } else {
+                released = true;
+            }
+        }
+
+        if calibration.get() == 2 {
+            Timer::after_millis(20).await;
+            continue;
+        }
+
+        if calibration_visible {
+            band.clear();
+
+            for y in (0..240).step_by(24) {
+                flush(&mut spi, &mut cs, &mut dc, y, &band).await;
+            }
+
+            previous_weather = None;
+            previous_clock = None;
+            previous_load = None;
+            previous_network = None;
+            calibration_visible = false;
         }
 
         let online = connected();
@@ -525,6 +616,11 @@ pub async fn run(
             previous_load = Some(current);
         }
 
-        Timer::after_millis(250).await;
+        if touch_down || touch.irq.is_low() {
+            Timer::after_millis(20).await;
+        } else {
+            embassy_futures::select::select(touch.irq.wait_for_low(), Timer::after_millis(250))
+                .await;
+        }
     }
 }

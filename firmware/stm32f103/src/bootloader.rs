@@ -38,7 +38,16 @@ fn contains_marker(marker: &[u8]) -> bool {
     })
 }
 
-pub fn marked() -> bool {
-    contains_marker(b"Misty Bridge STM32F103 Bootloader\0")
-        && contains_marker(b"Misty Bridge STM32F103 DFU v1\0")
+pub fn version() -> u8 {
+    if !contains_marker(b"Misty Bridge STM32F103 Bootloader\0") {
+        return 0;
+    }
+
+    if contains_marker(b"Misty Bridge STM32F103 DFU v2\0") {
+        2
+    } else if contains_marker(b"Misty Bridge STM32F103 DFU v1\0") {
+        1
+    } else {
+        0
+    }
 }

@@ -3,10 +3,22 @@ use std::{fs, path::Path};
 pub const IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/misty-bridge-stm32f103.bin"));
 
 const PRODUCT: &str = "Misty Bridge STM32F103 Bootloader";
-const INTERFACE: &str = "Misty Bridge STM32F103 DFU v1";
+const INTERFACE_V1: &str = "Misty Bridge STM32F103 DFU v1";
+const INTERFACE_V2: &str = "Misty Bridge STM32F103 DFU v2";
+
+pub fn compatible(uid: &str, version: u8) -> bool {
+    let capacity = match version {
+        1 => 57344,
+        2 if uid == "51FF74064970515631122487" => 122880,
+        _ => return false,
+    };
+
+    (8..=capacity).contains(&IMAGE.len())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
+    pub version: u8,
     pub port: String,
     pub serial: String,
     pub uid: String,
@@ -38,14 +50,21 @@ fn identify(path: &Path) -> Option<Device> {
     let port = path.file_name()?.to_str()?.to_owned();
     let interface = path.join(format!("{port}:1.0"));
 
-    if read(&interface, "interface")?.as_str() != INTERFACE {
-        return None;
-    }
+    let version = match read(&interface, "interface")?.as_str() {
+        INTERFACE_V1 => 1,
+        INTERFACE_V2 => 2,
+        _ => return None,
+    };
 
     let serial = read(path, "serial")?;
     let uid = normalize_uid(&serial)?;
 
-    Some(Device { port, serial, uid })
+    Some(Device {
+        port,
+        serial,
+        uid,
+        version,
+    })
 }
 
 pub fn scan() -> Vec<Device> {
@@ -87,8 +106,8 @@ pub fn transfer(device: &Device) -> Result<(), String> {
         return Err("DFU identity verification failed".into());
     }
 
-    if !(8..=57344).contains(&IMAGE.len()) {
-        return Err("Invalid embedded firmware size".into());
+    if !compatible(&device.uid, device.version) {
+        return Err("Firmware exceeds verified controller capacity".into());
     }
 
     let dir = std::env::temp_dir().join(format!(
@@ -162,6 +181,7 @@ mod tests {
     #[test]
     fn reject_unknown_device() {
         let device = Device {
+            version: 0,
             port: "invalid".into(),
             serial: "invalid".into(),
             uid: "invalid".into(),
@@ -172,7 +192,7 @@ mod tests {
 
     #[test]
     fn embedded_firmware() {
-        assert!((8..=57344).contains(&IMAGE.len()));
+        assert!((8..=122880).contains(&IMAGE.len()));
     }
 
     #[test]
