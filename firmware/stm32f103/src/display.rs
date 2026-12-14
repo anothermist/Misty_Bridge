@@ -54,10 +54,7 @@ pub fn parse_network(data: &[u8]) -> Option<[u32; 2]> {
     Some([rx, tx])
 }
 
-const ANIMATED_BORDER: bool = false;
-
 struct Band {
-    border_phase: u8,
     frame: Rgb565,
     pixels: [u8; 320 * 24 / 2],
     palette: [u16; 16],
@@ -71,7 +68,6 @@ impl Band {
             palette: [0; 16],
             used: 1,
             frame: Rgb565::WHITE,
-            border_phase: 0,
         }
     }
 
@@ -112,68 +108,6 @@ fn command(spi: &mut Bus<'_>, cs: &mut Output<'_>, dc: &mut Output<'_>, cmd: u8,
     cs.set_high();
 }
 
-fn border_pixel(band: &Band, x: usize, y: usize) -> u16 {
-    if !ANIMATED_BORDER {
-        return band.frame.0;
-    }
-
-    let position = if y == 0 {
-        x
-    } else if x == 319 {
-        319 + y
-    } else if y == 239 {
-        558 + 319 - x
-    } else {
-        877 + 239 - y
-    };
-
-    let phase = ((position * 256 / 1116) as u8).wrapping_sub(band.border_phase) as u16;
-
-    let mix = if phase < 128 { phase } else { 255 - phase };
-
-    Rgb565::new(
-        (23 * (127 - mix) + 63) / 127,
-        (23 * (127 - mix) + 57 * mix + 63) / 127,
-        31,
-    )
-    .0
-}
-
-async fn draw_border(spi: &mut Bus<'_>, cs: &mut Output<'_>, dc: &mut Output<'_>, band: &Band) {
-    let mut line = [0u8; 640];
-
-    for (x, y, len, horizontal) in [
-        (0usize, 0usize, 320usize, true),
-        (319, 1, 238, false),
-        (0, 239, 320, true),
-        (0, 1, 238, false),
-    ] {
-        for i in 0..len {
-            let px = x + if horizontal { i } else { 0 };
-            let py = y + if horizontal { 0 } else { i };
-
-            line[i * 2..i * 2 + 2].copy_from_slice(&border_pixel(band, px, py).to_be_bytes());
-        }
-
-        let xe = x + if horizontal { len - 1 } else { 0 };
-        let ye = y + if horizontal { 0 } else { len - 1 };
-
-        command(
-            spi,
-            cs,
-            dc,
-            0x2a,
-            &[(x >> 8) as u8, x as u8, (xe >> 8) as u8, xe as u8],
-        );
-
-        command(spi, cs, dc, 0x2b, &[0, y as u8, 0, ye as u8]);
-
-        command(spi, cs, dc, 0x2c, &line[..len * 2]);
-
-        embassy_futures::yield_now().await;
-    }
-}
-
 async fn flush(spi: &mut Bus<'_>, cs: &mut Output<'_>, dc: &mut Output<'_>, y: u8, band: &Band) {
     let mut line = [0u8; 640];
 
@@ -185,7 +119,7 @@ async fn flush(spi: &mut Bus<'_>, cs: &mut Output<'_>, dc: &mut Output<'_>, y: u
             let pixel = ((band.pixels[offset / 2] >> ((offset % 2) * 4)) & 15) as usize;
             let gy = y as usize + row;
             let color = if x == 0 || x == 319 || gy == 0 || gy == 239 {
-                border_pixel(band, x, gy)
+                band.frame.0
             } else {
                 band.palette[pixel]
             };
@@ -244,6 +178,396 @@ impl HaStatus {
     }
 }
 
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct AiStatus {
+    name: [u8; 34],
+    len: usize,
+}
+
+impl AiStatus {
+    pub fn parse(data: &[u8]) -> Option<Self> {
+        let mut name = [0u8; 34];
+
+        if data == b"0 -" {
+            return Some(Self { name, len: 0 });
+        }
+
+        let text = data.strip_prefix(b"1 ")?;
+        if text.is_empty() || text.len() > name.len()
+            || !text.iter().all(|b| (32..127).contains(b))
+        {
+            return None;
+        }
+
+        name[..text.len()].copy_from_slice(text);
+        Some(Self { name, len: text.len() })
+    }
+}
+
+
+pub struct PublicIp {
+    local4: [u8; 15],
+    local6: [u8; 39],
+    local_revision: u32,
+    address: [u8; 39],
+    address_v6: [u8; 39],
+    len_v6: usize,
+    len: usize,
+    flag: [u8; 560],
+    flag_v6: [u8; 560],
+    rows: u32,
+    fresh: bool,
+    ready: bool,
+    revision: u32,
+}
+
+impl PublicIp {
+    pub const fn new() -> Self {
+        Self {
+            local4: [0; 15],
+            local6: [0; 39],
+            local_revision: 0,
+            address: [0; 39],
+            address_v6: [0; 39],
+            len_v6: 0,
+            len: 0,
+            flag: [0; 560],
+            flag_v6: [0; 560],
+            rows: 0,
+            fresh: false,
+            ready: true,
+            revision: 0,
+        }
+    }
+
+    pub fn receive(&mut self, data: &[u8]) -> Option<()> {
+        let text = core::str::from_utf8(data).ok()?;
+        let mut fields = text.split_ascii_whitespace();
+
+        match fields.next()? {
+            "LOCAL" => {
+                let v4 = fields.next()?;
+                let v6 = fields.next()?;
+
+                if fields.next().is_some() {
+                    return None;
+                }
+
+                let mut local4 = [0u8; 15];
+                let mut local6 = [0u8; 39];
+
+                if v4 != "-" {
+                    v4.parse::<core::net::Ipv4Addr>().ok()?;
+                    if v4.len() > local4.len() {
+                        return None;
+                    }
+                    local4[..v4.len()].copy_from_slice(v4.as_bytes());
+                }
+
+                if v6 != "-" {
+                    v6.parse::<core::net::Ipv6Addr>().ok()?;
+                    if v6.len() > local6.len() {
+                        return None;
+                    }
+                    local6[..v6.len()].copy_from_slice(v6.as_bytes());
+                }
+
+                if self.local4 != local4 || self.local6 != local6 {
+                    self.local4 = local4;
+                    self.local6 = local6;
+                    self.local_revision = self.local_revision.wrapping_add(1);
+                }
+            }
+
+            "BEGIN" => {
+                let ip = fields.next()?;
+                let primary = ip.parse::<core::net::IpAddr>().ok()?;
+
+                let fresh = match fields.next()? {
+                    "0" => false,
+                    "1" => true,
+                    _ => return None,
+                };
+
+                let secondary = fields.next();
+
+                if let Some(ipv6) = secondary {
+                    if !primary.is_ipv4()
+                        || !ipv6.parse::<core::net::IpAddr>().ok()?.is_ipv6()
+                        || ipv6.len() > self.address_v6.len()
+                    {
+                        return None;
+                    }
+                }
+
+                if ip.len() > self.address.len() || fields.next().is_some() {
+                    return None;
+                }
+
+                self.address_v6.fill(0);
+                self.len_v6 = 0;
+
+                if let Some(ipv6) = secondary {
+                    self.address_v6[..ipv6.len()]
+                        .copy_from_slice(ipv6.as_bytes());
+                    self.len_v6 = ipv6.len();
+                }
+
+                self.address.fill(0);
+                self.address[..ip.len()].copy_from_slice(ip.as_bytes());
+                self.len = ip.len();
+                self.fresh = fresh;
+                self.rows = 0;
+                self.ready = false;
+            }
+
+            "ROW" => {
+                let y = fields.next()?.parse::<usize>().ok()?;
+                let hex = fields.next()?;
+
+                if self.ready
+                    || y >= if self.len_v6 == 0 { 14 } else { 28 }
+                    || hex.len() != 80
+                    || !hex.is_ascii() || fields.next().is_some()
+                {
+                    return None;
+                }
+
+                let flag = if y < 14 {
+                    &mut self.flag
+                } else {
+                    &mut self.flag_v6
+                };
+
+                for x in 0..40 {
+                    flag[(y % 14) * 40 + x] =
+                        u8::from_str_radix(&hex[x * 2..x * 2 + 2], 16).ok()?;
+                }
+
+                self.rows |= 1u32 << y;
+            }
+
+            "END" => {
+                let expected = if self.len_v6 == 0 {
+                    0x3fff
+                } else {
+                    0x0fff_ffff
+                };
+
+                if self.rows != expected || fields.next().is_some() {
+                    return None;
+                }
+
+                self.ready = true;
+                self.revision = self.revision.wrapping_add(1);
+            }
+
+            "CLEAR" => {
+                self.len = 0;
+                self.len_v6 = 0;
+                self.rows = 0;
+                self.fresh = false;
+                self.ready = true;
+                self.revision = self.revision.wrapping_add(1);
+            }
+
+            _ => return None,
+        }
+
+        Some(())
+    }
+}
+
+async fn public_ip_footer(
+    spi: &mut Bus<'_>,
+    cs: &mut Output<'_>,
+    dc: &mut Output<'_>,
+    state: &core::cell::RefCell<PublicIp>,
+    online: bool,
+    local: bool,
+) {
+    const FONT: &[u8; 2660] = include_bytes!("address_font_8.bin");
+    let mut line = [0u8; 596];
+
+    command(spi, cs, dc, 0x2a, &[0, 4, 1, 45]);
+
+    for row in 0..48usize {
+        line.fill(0);
+
+        {
+            let s = state.borrow();
+            let y = row % 24;
+
+            if online {
+                let primary = &s.address[..s.len];
+                let primary_v6 = primary.contains(&b':');
+
+                let (text, flag): (&[u8], Option<&[u8; 560]>) =
+                    if local {
+                        let address: &[u8] = if row < 24 {
+                            &s.local4
+                        } else {
+                            &s.local6
+                        };
+
+                        let len = address.iter()
+                            .position(|&b| b == 0)
+                            .unwrap_or(address.len());
+
+                        (&address[..len], None)
+                    } else if row < 24 && !primary_v6 {
+                        (primary, Some(&s.flag))
+                    } else if row >= 24 && s.len_v6 != 0 {
+                        (&s.address_v6[..s.len_v6], Some(&s.flag_v6))
+                    } else if row >= 24 && primary_v6 {
+                        (primary, Some(&s.flag))
+                    } else {
+                        (b"", None)
+                    };
+
+                if !text.is_empty() {
+                    if local {
+                        let color = Rgb565::new(0, 55, 17).0.to_be_bytes();
+
+                        for x in 0..20usize {
+                            let frame = (1..19).contains(&x)
+                                && (y == 2 || y == 12);
+                            let sides = (2..=12).contains(&y)
+                                && (x == 1 || x == 18);
+                            let stand = (13..=15).contains(&y)
+                                && (9..=10).contains(&x);
+                            let base = y == 16 && (5..15).contains(&x);
+
+                            if frame || sides || stand || base {
+                                line[x * 2..x * 2 + 2]
+                                    .copy_from_slice(&color);
+                            }
+                        }
+                    } else if let Some(flag) = flag {
+                        if (3..17).contains(&y) {
+                            let offset = (y - 3) * 40;
+                            line[..40].copy_from_slice(
+                                &flag[offset..offset + 40]
+                            );
+                        }
+                    }
+                }
+
+                let color = if local || s.fresh {
+                    Rgb565::new(27, 57, 29)
+                } else {
+                    Rgb565::new(14, 28, 14)
+                };
+
+                if (5..19).contains(&y) {
+                    for (i, &c) in text.iter().enumerate() {
+                        if !(32..127).contains(&c) {
+                            continue;
+                        }
+
+                        let offset =
+                            ((c - 32) as usize * 14 + y - 5) * 2;
+
+                        let bits = u16::from_le_bytes([
+                            FONT[offset], FONT[offset + 1]
+                        ]);
+
+                        for x in 0..8 {
+                            let alpha = (bits >> (x * 2)) & 3;
+                            let px = (24 + i * 7 + x) * 2;
+
+                            if alpha != 0 {
+                                line[px..px + 2].copy_from_slice(
+                                    &color.shade(alpha).0.to_be_bytes()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let y = (if local { 95 } else { 143 }) + row as u8;
+        command(spi, cs, dc, 0x2b, &[0, y, 0, y]);
+        command(spi, cs, dc, 0x2c, &line);
+        embassy_futures::yield_now().await;
+    }
+}
+
+async fn ai_footer(
+    spi: &mut Bus<'_>,
+    cs: &mut Output<'_>,
+    dc: &mut Output<'_>,
+    status: Option<AiStatus>,
+    active: bool,
+) {
+    const ICON: [u32; 20] = [
+        0x00000, 0x02480, 0x02480, 0x02480,
+        0x07FE0, 0x08010, 0x08010, 0x7A11E,
+        0x0A290, 0x0A290, 0x7A7DE, 0x0A450,
+        0x0A450, 0x7801E, 0x08010, 0x07FE0,
+        0x02480, 0x02480, 0x02480, 0x00000,
+    ];
+
+    const FONT: &[u8; 2660] = include_bytes!("address_font_8.bin");
+
+    let name = if active {
+        status.as_ref().map(|s| &s.name[..s.len])
+            .unwrap_or(&b"-"[..])
+    } else {
+        &b"Disconnected"[..]
+    };
+
+    let icon_color = if active {
+        Rgb565::new(31, 0, 31)
+    } else {
+        Rgb565::new(12, 24, 12)
+    };
+
+    let mut line = [0u8; 570];
+
+    command(spi, cs, dc, 0x2a, &[0, 4, 1, 32]);
+
+    for y in 0..24usize {
+        line.fill(0);
+        if active {
+
+
+        if (0..20).contains(&y) {
+            for x in 0..20 {
+                if ICON[y] & (1 << x) != 0 {
+                    line[x * 2..x * 2 + 2]
+                        .copy_from_slice(&icon_color.0.to_be_bytes());
+                }
+            }
+        }
+
+        if (5..19).contains(&y) {
+            for (i, &c) in name.iter().enumerate() {
+                let offset = ((c - 32) as usize * 14 + y - 5) * 2;
+                let bits = u16::from_le_bytes([FONT[offset], FONT[offset + 1]]);
+
+                for x in 0..8 {
+                    let alpha = (bits >> (x * 2)) & 3;
+                    if alpha != 0 {
+                        let color = Rgb565::new(27, 57, 29).shade(alpha);
+                        let px = (24 + i * 7 + x) * 2;
+                        line[px..px + 2]
+                            .copy_from_slice(&color.0.to_be_bytes());
+                    }
+                }
+            }
+        }
+        }
+
+        let row = 215 + y as u8;
+        command(spi, cs, dc, 0x2b, &[0, row, 0, row]);
+        command(spi, cs, dc, 0x2c, &line);
+        embassy_futures::yield_now().await;
+    }
+}
+
 async fn home_assistant_footer(
     spi: &mut Bus<'_>,
     cs: &mut Output<'_>,
@@ -251,92 +575,92 @@ async fn home_assistant_footer(
     status: Option<HaStatus>,
     active: bool,
 ) {
+    const TEXT_X: usize = 24;
+
     let icon = include_bytes!("home_assistant.bin");
-    let addresses = status.map(|s| s.addresses).unwrap_or([[0; 47]; 2]);
     let mut line = [0u8; 570];
+    const FONT_SMALL: &[u8; 2280] = include_bytes!("address_font_6.bin");
+    const FONT_LARGE: &[u8; 2660] = include_bytes!("address_font_8.bin");
+
+    let address = status
+        .as_ref()
+        .and_then(|s| s.addresses.iter().find(|a| a[0] != 0))
+        .map(|a| &a[..a.iter().position(|&b| b == 0).unwrap_or(a.len())])
+        .unwrap_or(b"-");
+
+    let (font, height, advance, glyph_width, top):
+        (&[u8], usize, usize, usize, usize) =
+        if address.len() <= 37 {
+            (FONT_LARGE, 14, 7, 8, 5)
+        } else {
+            (FONT_SMALL, 12, 6, 6, 6)
+        };
 
     command(spi, cs, dc, 0x2a, &[0, 4, 1, 32]);
 
-    for y in 0..38usize {
+    for y in 0..24usize {
         line.fill(0);
+        if active {
 
-        for x in 0..28 {
-            if !(8..36).contains(&y) {
-                continue;
+
+        if (0..20).contains(&y) {
+            for x in 0..20 {
+                let sx = x * 28 / 20;
+                let sy = y * 28 / 20;
+                let i = (sy * 28 + sx) * 2;
+                let rgb = u16::from_be_bytes([icon[i], icon[i + 1]]);
+
+                let color = if active {
+                    if (rgb & 31) >= 8 { 0x073F } else { 0x0000 }
+                } else {
+                    let r = ((rgb >> 11) & 31) as u32 * 255 / 31;
+                    let g = ((rgb >> 5) & 63) as u32 * 255 / 63;
+                    let b = (rgb & 31) as u32 * 255 / 31;
+                    let gray = (r * 54 + g * 183 + b * 19) / 384;
+                    Rgb565::from_rgb888((gray << 16) | (gray << 8) | gray).0
+                };
+
+                line[x * 2..x * 2 + 2].copy_from_slice(&color.to_be_bytes());
             }
-            let i = ((y - 8) * 28 + x) * 2;
-            let rgb = u16::from_be_bytes([icon[i], icon[i + 1]]);
-
-            let color = if active {
-                rgb
-            } else {
-                let r = ((rgb >> 11) & 31) as u32 * 255 / 31;
-                let g = ((rgb >> 5) & 63) as u32 * 255 / 63;
-                let b = (rgb & 31) as u32 * 255 / 31;
-                let gray = (r * 54 + g * 183 + b * 19) / 384;
-
-                Rgb565::from_rgb888((gray << 16) | (gray << 8) | gray).0
-            };
-
-            line[x * 2..x * 2 + 2].copy_from_slice(&color.to_be_bytes());
         }
 
         if !active {
-            if (12..36).contains(&y) {
+            if (0..24).contains(&y) {
                 let bitmap = include_bytes!("ha_waiting.bin");
 
                 for x in 0..240 {
-                    let i = (y - 12) * 240 + x;
+                    let i = y * 240 + x;
                     let alpha = (bitmap[i / 4] >> ((i % 4) * 2)) & 3;
                     let color = Rgb565::new(27, 57, 29).shade(alpha as u16);
-                    let px = (32 + x) * 2;
-
+                    let px = (TEXT_X + x) * 2;
                     line[px..px + 2].copy_from_slice(&color.0.to_be_bytes());
                 }
             }
-        } else if (8..36).contains(&y) {
-            let text: &[u8] = if y < 22 {
-                b"Home Assistant IP"
-            } else if let Some(address) = addresses.iter().find(|a| a[0] != 0) {
-                let len = address
-                    .iter()
-                    .position(|&b| b == 0)
-                    .unwrap_or(address.len());
-
-                &address[..len]
-            } else {
-                b"-"
-            };
-
-            let advance = if text.len() <= 30 { 8 } else { 5 };
-
-            let font: &[u8] = if advance == 8 {
-                include_bytes!("address_font_8.bin")
-            } else {
-                include_bytes!("address_font_5.bin")
-            };
-
-            for (i, c) in text.iter().enumerate() {
-                if !(32..127).contains(c) {
+        } else if (top..top + height).contains(&y) {
+            for (i, &c) in address.iter()
+                .take((line.len() / 2 - TEXT_X - glyph_width) / advance + 1)
+                .enumerate() {
+                if !(32..127).contains(&c) {
                     continue;
                 }
 
-                let glyph = (*c - 32) as usize;
-
-                let offset = (glyph * 14 + (y - 8) % 14) * 2;
+                let offset = ((c - 32) as usize * height + y - top) * 2;
                 let bits = u16::from_le_bytes([font[offset], font[offset + 1]]);
 
-                for x in 0..advance {
+                for x in 0..glyph_width {
                     let alpha = (bits >> (x * 2)) & 3;
+                    if alpha == 0 {
+                        continue;
+                    }
                     let color = Rgb565::new(27, 57, 29).shade(alpha);
-                    let px = (32 + i * advance + x) * 2;
-
+                    let px = (TEXT_X + i * advance + x) * 2;
                     line[px..px + 2].copy_from_slice(&color.0.to_be_bytes());
                 }
             }
         }
+        }
 
-        let row = 201 + y as u8;
+        let row = 191 + y as u8;
         command(spi, cs, dc, 0x2b, &[0, row, 0, row]);
         command(spi, cs, dc, 0x2c, &line);
 
@@ -477,6 +801,8 @@ fn outermost(samples: &[[[u16; 2]; 10]; 4]) -> [[u16; 2]; 4] {
 
 pub struct DisplayState<'a> {
     pub gear_preview: &'a Cell<bool>,
+    pub public_ip: &'a core::cell::RefCell<PublicIp>,
+    pub ai_status: &'a Cell<Option<(AiStatus, Instant)>>,
     pub ha_status: &'a Cell<Option<(HaStatus, Instant)>>,
     pub display_color: &'a Cell<u32>,
     pub calibration: &'a Cell<u8>,
@@ -506,6 +832,8 @@ pub async fn run(
         calibration,
         calibration_points,
         display_color,
+        public_ip,
+        ai_status,
         ha_status,
         gear_preview,
     } = state;
@@ -535,7 +863,6 @@ pub async fn run(
     Timer::after_millis(100).await;
 
     let mut band = Band::new();
-    let mut border_tick = Instant::now();
     let mut current_color = display_color.get();
     band.frame = Rgb565::from_rgb888(current_color);
 
@@ -556,8 +883,11 @@ pub async fn run(
     let mut previous_weather = None;
     let mut previous_clock = None;
     let mut previous_load = None;
+    let mut previous_public = None;
+    let mut previous_local = None;
+    let mut previous_online = false;
+    let mut previous_ai = None;
     let mut previous_ha = None;
-    let mut previous_network = None;
     let mut ever_connected = false;
 
     for y in (0..240).step_by(24) {
@@ -778,11 +1108,22 @@ pub async fn run(
             previous_weather = None;
             previous_clock = None;
             previous_load = None;
-            previous_network = None;
+            previous_public = None;
+            previous_local = None;
+            previous_ai = None;
+            previous_ha = None;
             calibration_visible = false;
         }
 
         let online = connected();
+
+        if previous_online && !online {
+            let mut s = public_ip.borrow_mut();
+            let _ = s.receive(b"CLEAR");
+            let _ = s.receive(b"LOCAL - -");
+        }
+
+        previous_online = online;
 
         if online {
             ever_connected = true;
@@ -893,62 +1234,8 @@ pub async fn run(
                 );
             }
 
-            flush(&mut spi, &mut cs, &mut dc, 32, &band).await;
+            flush(&mut spi, &mut cs, &mut dc, 24, &band).await;
             previous_weather = Some(reading);
-        }
-
-        // Network throughput
-        let rates = network
-            .get()
-            .filter(|(_, t)| t.elapsed().as_secs() < 20)
-            .map(|(values, _)| values);
-
-        if previous_network != Some((online, rates)) {
-            for (i, (name, color)) in [
-                ("DWL", Rgb565::new(9, 48, 31)),
-                ("UPL", Rgb565::new(13, 60, 21)),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                band.clear();
-
-                if online {
-                    label(&mut band, name, 4, Rgb565::WHITE);
-
-                    let value = rates.map(|v| v[i]);
-
-                    let text = match value {
-                        Some(v) if v < 100_000 => {
-                            format(format_args!("{}.{}M", v / 1000, v / 100 % 10))
-                        }
-                        Some(v) => format(format_args!("{}M", v / 1000)),
-                        None => format(format_args!("--")),
-                    };
-
-                    label(&mut band, text.text(), 244, color);
-
-                    let filled = value.unwrap_or(0).min(100_000) as usize * 180 / 100_000;
-
-                    for row in 7..17 {
-                        for x in 56..236 {
-                            band.set(
-                                x,
-                                row,
-                                if x < 56 + filled {
-                                    color
-                                } else {
-                                    Rgb565::new(4, 8, 4)
-                                },
-                            );
-                        }
-                    }
-                }
-
-                flush(&mut spi, &mut cs, &mut dc, 136 + i as u8 * 24, &band).await;
-            }
-
-            previous_network = Some((online, rates));
         }
 
         // System load
@@ -957,76 +1244,91 @@ pub async fn run(
         let current = (online, values, fresh.is_some());
 
         if previous_load.is_none() {
+            previous_ai = None;
             previous_ha = None;
         }
 
         if previous_load != Some(current) {
-            for (i, (name, color)) in [
-                ("CPU", Rgb565::new(14, 49, 28)),
-                ("RAM", Rgb565::new(17, 52, 19)),
-                ("GPU", Rgb565::new(24, 40, 27)),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                band.clear();
+            band.clear();
 
-                if online && fresh.is_some() {
-                    label(&mut band, name, 4, Rgb565::WHITE);
-
-                    let value = values[i];
-                    let text = if value <= 100 {
-                        format(format_args!("{}%", value))
+            if online && fresh.is_some() {
+                for (i, (center, color)) in [
+                    (54, Rgb565::new(14, 49, 28)),
+                    (160, Rgb565::new(17, 52, 19)),
+                    (266, Rgb565::new(24, 40, 27)),
+                ].into_iter().enumerate() {
+                    let text = if values[i] <= 100 {
+                        format(format_args!("{}%", values[i]))
                     } else {
                         format(format_args!("--"))
                     };
 
-                    label(&mut band, text.text(), 244, color);
-
-                    let bar_left = 56;
-                    let bar_right = 236usize;
-
-                    let filled = if value <= 100 {
-                        value as usize * (bar_right - bar_left) / 100
-                    } else {
-                        0
-                    };
-
-                    for row in 7..17 {
-                        for x in bar_left..bar_right {
-                            let c = if x < bar_left + filled {
-                                color
-                            } else {
-                                Rgb565::new(4, 8, 4)
-                            };
-                            band.set(x, row, c);
-                        }
-                    }
+                    label(
+                        &mut band,
+                        text.text(),
+                        center - width(text.text()) / 2,
+                        color,
+                    );
                 }
-
-                flush(&mut spi, &mut cs, &mut dc, 64 + i as u8 * 24, &band).await;
-            }
-
-            band.clear();
-
-            let (message, color) = if !online {
-                if ever_connected {
-                    ("DISCONNECTED", Rgb565::RED)
-                } else {
-                    ("WAITING FOR PC", Rgb565::YELLOW)
-                }
-            } else if fresh.is_none() {
-                ("WAITING FOR DATA", Rgb565::YELLOW)
             } else {
-                ("", Rgb565::new(17, 52, 19))
-            };
+                let (message, color) = if !online {
+                    if ever_connected {
+                        ("DISCONNECTED", Rgb565::RED)
+                    } else {
+                        ("WAITING FOR PC", Rgb565::YELLOW)
+                    }
+                } else {
+                    ("WAITING FOR DATA", Rgb565::YELLOW)
+                };
 
-            if !message.is_empty() {
-                label(&mut band, message, (320 - width(message)) / 2, color);
-                flush(&mut spi, &mut cs, &mut dc, 88, &band).await;
+                label(
+                    &mut band,
+                    message,
+                    (320 - width(message)) / 2,
+                    color,
+                );
             }
-            settings_gear(&mut spi, &mut cs, &mut dc, Rgb565::new(27, 57, 29)).await;
+
+            flush(&mut spi, &mut cs, &mut dc, 48, &band).await;
+
+            settings_gear(
+                &mut spi, &mut cs, &mut dc,
+                Rgb565::new(27, 57, 29)
+            ).await;
+
             previous_load = Some(current);
+        }
+
+        let ai_report = ai_status.get();
+        let ai = ai_report.map(|(s, _)| s);
+        let ai_active = online && ai_report.is_some_and(
+            |(s, t)| s.len != 0 && t.elapsed().as_secs() < 25
+        );
+
+        if previous_ai != Some((ai, ai_active)) {
+            ai_footer(&mut spi, &mut cs, &mut dc, ai, ai_active).await;
+            previous_ai = Some((ai, ai_active));
+        }
+
+        let local_state = (public_ip.borrow().local_revision, online);
+
+        if previous_local != Some(local_state) {
+            public_ip_footer(
+                &mut spi, &mut cs, &mut dc, public_ip, online, true
+            ).await;
+            previous_local = Some(local_state);
+        }
+
+        let public_state = {
+            let s = public_ip.borrow();
+            (s.ready || !online).then_some((s.revision, online))
+        };
+
+        if let Some(key) = public_state {
+            if previous_public != Some(key) {
+                public_ip_footer(&mut spi, &mut cs, &mut dc, public_ip, online, false).await;
+                previous_public = Some(key);
+            }
         }
 
         let report = ha_status.get();
@@ -1040,14 +1342,7 @@ pub async fn run(
             previous_ha = Some((status, active));
         }
 
-        if ANIMATED_BORDER && border_tick.elapsed().as_millis() >= 40 {
-            border_tick = Instant::now();
-            band.border_phase = band.border_phase.wrapping_add(2);
-
-            draw_border(&mut spi, &mut cs, &mut dc, &band).await;
-        }
-
-        if touch_down || touch.irq.is_low() {
+        if touch_down {
             Timer::after_millis(20).await;
         } else {
             Timer::after_millis(40).await;

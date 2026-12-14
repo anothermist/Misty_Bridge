@@ -132,7 +132,6 @@ async fn main(_spawner: Spawner) {
 
     let data_events = Channel::<NoopRawMutex, ([u8; 137], usize), 4>::new();
 
-    let touch_irq = ExtiInput::new(p.PC13, p.EXTI13, Pull::None, Irqs);
     let _ir_tx = Output::new(p.PA8, Level::Low, Speed::Low);
 
     // Force USB re-enumeration.
@@ -488,10 +487,12 @@ async fn main(_spawner: Spawner) {
         calibration.set(1);
     }
 
+    let public_ip = core::cell::RefCell::new(display::PublicIp::new());
+    let ai_status = Cell::new(None);
     let ha_status = Cell::new(None);
     let display_color = Cell::new({
         let mut bus = i2c.lock().await;
-        eeprom::load_color(&mut bus).unwrap_or(0xFFFFFF)
+        eeprom::load_color(&mut bus).unwrap_or(0xFF00FF)
     });
 
     let bme_task = async {
@@ -587,6 +588,8 @@ async fn main(_spawner: Spawner) {
             calibration: &calibration,
             calibration_points: &calibration_points,
             display_color: &display_color,
+            public_ip: &public_ip,
+            ai_status: &ai_status,
             ha_status: &ha_status,
             gear_preview: &gear_preview,
             stats: &pc_stats,
@@ -596,7 +599,7 @@ async fn main(_spawner: Spawner) {
             update_state: &update_state,
         },
         || control.dtr(),
-        touch::Touch::new(touch_cs, touch_irq),
+        touch::Touch::new(touch_cs),
         |raw| {
             touch_beep.set(Instant::now() + Duration::from_millis(45));
 
@@ -758,6 +761,23 @@ async fn main(_spawner: Spawner) {
                                 b"GEAR PREVIEW OFF" => {
                                     gear_preview.set(false);
                                     b"OK GEAR PREVIEW OFF\n"
+                                }
+
+                                command if command.starts_with(b"PUBLIC ") => {
+                                    if public_ip.borrow_mut().receive(&command[7..]).is_some() {
+                                        b"OK PUBLIC\n"
+                                    } else {
+                                        b"ERR PUBLIC\n"
+                                    }
+                                }
+
+                                command if command.starts_with(b"AI STATUS ") => {
+                                    if let Some(status) = display::AiStatus::parse(&command[10..]) {
+                                        ai_status.set(Some((status, embassy_time::Instant::now())));
+                                        b"OK AI STATUS\n"
+                                    } else {
+                                        b"ERR AI STATUS\n"
+                                    }
                                 }
 
                                 command if command.starts_with(b"HA STATUS ") => {

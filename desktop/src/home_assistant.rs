@@ -570,6 +570,7 @@ fn current_ids(window: &SettingsWindow) -> Vec<String> {
 }
 
 pub fn attach(window: &SettingsWindow, runtime: Handle, manager: Arc<Manager>) {
+    attach_extra_servers(window, runtime.clone(), manager.clone());
     runtime.spawn(manager.clone().refresh_catalog());
     let (_, profile) = manager.snapshot();
     window.set_ha_url(profile.url.clone().into());
@@ -809,6 +810,427 @@ pub fn attach(window: &SettingsWindow, runtime: Handle, manager: Arc<Manager>) {
                 break;
             }
             tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+    });
+}
+
+
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExtraHa {
+    url: String,
+    token: String,
+    #[serde(default = "extra_enabled")]
+    enabled: bool,
+}
+
+fn extra_enabled() -> bool {
+    true
+}
+
+fn clear_ha_form(w: &SettingsWindow) {
+    w.set_ha_edit_target("".into());
+    w.set_ha_new_url("".into());
+    w.set_ha_new_port("8123".into());
+    w.set_ha_new_token("".into());
+    w.set_ha_add_message("".into());
+}
+
+fn extra_rows(w: &SettingsWindow, entries: &[ExtraHa]) {
+    w.set_ha_extra_rows(ModelRc::new(VecModel::from(
+        entries.iter().map(|entry| crate::HaServerRow {
+            url: entry.url.as_str().into(),
+            enabled: entry.enabled,
+            status: if entry.enabled {
+                "Checking..."
+            } else {
+                "Disabled"
+            }.into(),
+        }).collect::<Vec<_>>(),
+    )));
+}
+
+fn save_primary(
+    w: &SettingsWindow,
+    manager: &Manager,
+    next: Profile,
+) -> bool {
+    let (_, old) = manager.snapshot();
+
+    let ids = if old.url == next.url {
+        current_ids(w)
+    } else {
+        Vec::new()
+    };
+
+    match manager.save(next.clone()) {
+        Ok(()) => {
+            w.set_ha_url(next.url.clone().into());
+            w.set_ha_active(next.enabled);
+            w.set_ha_token("".into());
+            w.set_ha_message("".into());
+            w.set_ha_add_message("".into());
+
+            w.set_ha_status(if next.enabled {
+                "Connecting..."
+            } else {
+                "Disabled"
+            }.into());
+
+            set_entities(w, &next, ids);
+            true
+        }
+        Err(e) => {
+            w.set_ha_add_message(e.into());
+            false
+        }
+    }
+}
+
+fn attach_extra_servers(
+    window: &SettingsWindow,
+    runtime: Handle,
+    manager: Arc<Manager>,
+) {
+    let path = manager.path.with_file_name(
+        "home-assistant-servers.json"
+    );
+
+    let entries: Vec<ExtraHa> = match fs::read(&path) {
+        Ok(data) => {
+            if fs::set_permissions(
+                &path, fs::Permissions::from_mode(0o600)
+            ).is_err() {
+                window.set_ha_add_message(
+                    "Cannot secure server configuration".into()
+                );
+                return;
+            }
+
+            match serde_json::from_slice(&data) {
+                Ok(entries) => entries,
+                Err(_) => {
+                    window.set_ha_add_message(
+                        "Invalid server configuration".into()
+                    );
+                    return;
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => {
+            window.set_ha_add_message(
+                "Cannot read server configuration".into()
+            );
+            return;
+        }
+    };
+
+    let entries = Arc::new(Mutex::new(entries));
+    let notify = Arc::new(tokio::sync::Notify::new());
+
+    extra_rows(window, &entries.lock().unwrap());
+
+    let state = entries.clone();
+    let changed = notify.clone();
+    let weak = window.as_weak();
+
+    let save = std::rc::Rc::new(move |next: Vec<ExtraHa>| -> bool {
+        let Some(w) = weak.upgrade() else { return false; };
+
+        let result = (|| -> std::result::Result<
+            (), Box<dyn std::error::Error>
+        > {
+            crate::general::atomic_write(
+                &path,
+                &serde_json::to_vec_pretty(&next)?,
+                0o600,
+            )?;
+            Ok(())
+        })();
+
+        match result {
+            Ok(()) => {
+                *state.lock().unwrap() = next.clone();
+                extra_rows(&w, &next);
+                w.set_ha_add_message("".into());
+                changed.notify_one();
+                true
+            }
+            Err(_) => {
+                w.set_ha_add_message(
+                    "Cannot save server configuration".into()
+                );
+                false
+            }
+        }
+    });
+
+    // Add or edit a server.
+    let weak = window.as_weak();
+    let state = entries.clone();
+    let persist = save.clone();
+    let m = manager.clone();
+
+    window.on_ha_server_add(move |url, token| {
+        let Some(w) = weak.upgrade() else { return; };
+        if w.get_ha_busy() { return; }
+
+        let port = match w.get_ha_new_port().trim().parse::<u16>() {
+            Ok(port) if port != 0 => port,
+            _ => {
+                w.set_ha_add_message("Invalid port".into());
+                return;
+            }
+        };
+
+        let mut endpoint = match Url::parse(url.trim()) {
+            Ok(endpoint) => endpoint,
+            Err(_) => {
+                w.set_ha_add_message("Invalid server URL".into());
+                return;
+            }
+        };
+
+        if endpoint.port().is_some_and(|p| p != port)
+            || endpoint.set_port(Some(port)).is_err()
+        {
+            w.set_ha_add_message("Invalid or conflicting port".into());
+            return;
+        }
+
+        let url = match canonical_url(endpoint.as_str()) {
+            Ok(url) => url,
+            Err(e) => {
+                w.set_ha_add_message(e.into());
+                return;
+            }
+        };
+
+        let target = w.get_ha_edit_target().to_string();
+        let (_, primary) = m.snapshot();
+        let mut next = state.lock().unwrap().clone();
+
+        let primary_edit =
+            !target.is_empty() && target == primary.url;
+
+        let index = next.iter()
+            .position(|e| e.url == target);
+
+        if !target.is_empty() && !primary_edit && index.is_none() {
+            w.set_ha_add_message("Server no longer exists".into());
+            return;
+        }
+
+        if (!primary_edit && primary.url == url)
+            || next.iter().enumerate().any(|(i, e)| {
+                Some(i) != index && e.url == url
+            })
+        {
+            w.set_ha_add_message("Server already exists".into());
+            return;
+        }
+
+        let mut token = token.trim().to_owned();
+
+        if token.is_empty() && target == url {
+            if primary_edit {
+                token = primary.token.clone();
+            } else if let Some(i) = index {
+                token = next[i].token.clone();
+            }
+        }
+
+        if token.is_empty()
+            || token.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            w.set_ha_add_message(
+                "Enter a valid access token".into()
+            );
+            return;
+        }
+
+        if primary_edit || (target.is_empty() && primary.url.is_empty()) {
+            let profile = if primary_edit && primary.url == url {
+                Profile { token, ..primary }
+            } else {
+                Profile {
+                    url,
+                    token,
+                    enabled: if primary_edit {
+                        primary.enabled
+                    } else {
+                        true
+                    },
+                    ..Profile::default()
+                }
+            };
+
+            if save_primary(&w, &m, profile) {
+                clear_ha_form(&w);
+            }
+            return;
+        }
+
+        if let Some(i) = index {
+            let enabled = next[i].enabled;
+            next[i] = ExtraHa { url, token, enabled };
+        } else {
+            next.push(ExtraHa {
+                url, token, enabled: true
+            });
+        }
+
+        if persist(next) {
+            clear_ha_form(&w);
+        }
+    });
+
+    // Edit.
+    let weak = window.as_weak();
+    let state = entries.clone();
+    let m = manager.clone();
+
+    window.on_ha_server_edit(move |url| {
+        let Some(w) = weak.upgrade() else { return; };
+
+        let (_, primary) = m.snapshot();
+
+        if primary.url != url.as_str()
+            && !state.lock().unwrap().iter().any(
+                |e| e.url == url.as_str()
+            )
+        {
+            return;
+        }
+
+        w.set_ha_edit_target(url.clone());
+        if let Ok(mut endpoint) = Url::parse(url.as_str()) {
+            let port = endpoint.port_or_known_default().unwrap_or(8123);
+            let _ = endpoint.set_port(None);
+
+            w.set_ha_new_port(port.to_string().into());
+            w.set_ha_new_url(
+                endpoint.as_str().trim_end_matches('/').into()
+            );
+        }
+        w.set_ha_new_token("".into());
+        w.set_ha_add_message("".into());
+    });
+
+    // Enable or disable.
+    let weak = window.as_weak();
+    let state = entries.clone();
+    let persist = save.clone();
+    let m = manager.clone();
+
+    window.on_ha_server_toggle(move |url, enabled| {
+        let Some(w) = weak.upgrade() else { return; };
+        let (_, mut primary) = m.snapshot();
+
+        if primary.url == url.as_str() {
+            primary.enabled = enabled;
+            save_primary(&w, &m, primary);
+            return;
+        }
+
+        let mut next = state.lock().unwrap().clone();
+
+        if let Some(entry) = next.iter_mut()
+            .find(|e| e.url == url.as_str())
+        {
+            entry.enabled = enabled;
+            persist(next);
+        }
+    });
+
+    // Remove.
+    let weak = window.as_weak();
+    let state = entries.clone();
+    let m = manager.clone();
+
+    window.on_ha_server_remove(move |url| {
+        let Some(w) = weak.upgrade() else { return; };
+        let (_, primary) = m.snapshot();
+
+        let removed = if primary.url == url.as_str() {
+            save_primary(&w, &m, Profile::default())
+        } else {
+            let mut next = state.lock().unwrap().clone();
+            next.retain(|entry| entry.url != url.as_str());
+            save(next)
+        };
+
+        if removed && w.get_ha_edit_target() == url {
+            clear_ha_form(&w);
+        }
+    });
+
+    // Automatic connection monitoring.
+    let weak = window.as_weak();
+
+    runtime.spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(10));
+
+        tick.set_missed_tick_behavior(
+            tokio::time::MissedTickBehavior::Skip
+        );
+
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {},
+                _ = notify.notified() => {},
+            }
+
+            let snapshot = entries.lock().unwrap().clone();
+
+            let results = futures_util::future::join_all(
+                snapshot.iter().map(|entry| {
+                    let profile = Profile {
+                        url: entry.url.clone(),
+                        token: entry.token.clone(),
+                        enabled: entry.enabled,
+                        ..Profile::default()
+                    };
+
+                    let connection = manager.make_connection(profile);
+
+                    async move {
+                        let status = if !entry.enabled {
+                            "Disabled"
+                        } else if canonical_url(&entry.url).as_deref()
+                            != Ok(entry.url.as_str())
+                            || entry.token.is_empty()
+                        {
+                            "Invalid configuration"
+                        } else if connection.health().await.is_ok() {
+                            "Connected"
+                        } else {
+                            "Disconnected"
+                        };
+
+                        crate::HaServerRow {
+                            url: entry.url.clone().into(),
+                            enabled: entry.enabled,
+                            status: status.into(),
+                        }
+                    }
+                })
+            ).await;
+
+            let state = entries.clone();
+
+            if weak.upgrade_in_event_loop(move |w| {
+                if *state.lock().unwrap() != snapshot {
+                    return;
+                }
+
+                w.set_ha_extra_rows(
+                    ModelRc::new(VecModel::from(results))
+                );
+            }).is_err() {
+                break;
+            }
         }
     });
 }

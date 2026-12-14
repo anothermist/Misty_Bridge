@@ -1,7 +1,6 @@
 use embassy_stm32::{
-    exti::ExtiInput,
     gpio::Output,
-    mode::{Async, Blocking},
+    mode::Blocking,
     spi::{Spi, mode::Master},
     time::Hertz,
 };
@@ -9,13 +8,12 @@ use embassy_stm32::{
 type Bus<'a> = Spi<'a, Blocking, Master>;
 
 pub struct Touch<'a> {
-    pub irq: ExtiInput<'a, Async>,
     cs: Output<'a>,
 }
 
 impl<'a> Touch<'a> {
-    pub fn new(cs: Output<'a>, irq: ExtiInput<'a, Async>) -> Self {
-        Self { cs, irq }
+    pub fn new(cs: Output<'a>) -> Self {
+        Self { cs }
     }
 
     fn adc(&mut self, spi: &mut Bus<'_>, command: u8) -> Option<u16> {

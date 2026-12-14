@@ -488,6 +488,8 @@ pub fn setup(
     mut bindings: Bindings,
     general: crate::general::General,
     ha: Arc<Manager>,
+    ai: tokio::sync::watch::Receiver<String>,
+    public_ip: tokio::sync::watch::Receiver<Arc<Vec<String>>>,
     mut scripts: crate::scripts::Scripts,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let groups: Vec<(String, Vec<String>)> = crate::pc::GROUPS
@@ -839,6 +841,10 @@ pub fn setup(
 
         let mut ticker = interval(Duration::from_secs(2));
         let mut telemetry = crate::telemetry::Collector::default();
+        let mut public_sent = BTreeMap::<
+            String, (mpsc::Sender<String>, Arc<Vec<String>>)
+        >::new();
+
         let mut telemetry_tick = interval(Duration::from_secs(5));
         telemetry_tick.set_missed_tick_behavior(
             tokio::time::MissedTickBehavior::Skip
@@ -855,9 +861,53 @@ pub fn setup(
                     };
 
                     let ha_command = ha.display_command();
+                    let ai_command = ai.borrow().clone();
 
                     for session in sessions.values().filter(|s| supported(s)) {
                         let _ = session.sender.try_send(ha_command.clone());
+                        let _ = session.sender.try_send(ai_command.clone());
+                    }
+
+                    if sessions.values().any(supported) {
+                        if let Ok(command) = tokio::task::spawn_blocking(
+                            crate::public_ip::local_command
+                        ).await {
+                            for session in sessions.values().filter(|s| supported(s)) {
+                                let _ = session.sender.try_send(command.clone());
+                            }
+                        }
+                    }
+
+                    let frames = public_ip.borrow().clone();
+
+                    public_sent.retain(|uid, (sender, _)| {
+                        sessions.get(uid).is_some_and(|s|
+                            s.connected && s.sender.same_channel(sender)
+                        )
+                    });
+
+                    for (uid, session) in &sessions {
+                        if !supported(session) {
+                            continue;
+                        }
+
+                        let sent = public_sent.get(uid)
+                            .is_some_and(|(_, old)| Arc::ptr_eq(old, &frames));
+
+                        if !sent {
+                            if let Ok(permits) =
+                                session.sender.try_reserve_many(frames.len())
+                            {
+                                for (permit, frame) in permits.zip(frames.iter()) {
+                                    permit.send(frame.clone());
+                                }
+
+                                public_sent.insert(
+                                    uid.clone(),
+                                    (session.sender.clone(), frames.clone())
+                                );
+                            }
+                        }
                     }
 
                     if sessions.values().any(supported) {
@@ -926,7 +976,7 @@ pub fn setup(
                             next_id += 1;
                             let id = next_id;
 
-                            let (sender, receiver) = mpsc::channel(32);
+                            let (sender, receiver) = mpsc::channel(64);
                             let worker_path = path.clone();
                             let worker_key = key.clone();
                             let event_tx = event_tx.clone();
@@ -1078,7 +1128,7 @@ pub fn setup(
                                     let id = monitor_id;
                                     let worker_path = path.clone();
                                     let event_tx = monitor_events_tx.clone();
-                                    let (sender, receiver) = mpsc::channel(32);
+                                    let (sender, receiver) = mpsc::channel(64);
 
                                     monitor_status = "Connecting...".into();
 

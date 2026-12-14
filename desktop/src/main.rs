@@ -8,6 +8,7 @@ mod home_assistant;
 mod ir_links;
 mod macros;
 mod neuronet;
+mod public_ip;
 mod pc;
 mod scripts;
 mod serial;
@@ -37,7 +38,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     slint::set_xdg_app_id("net.mistyhome.Bridge")?;
     let tray = BridgeTray::new()?;
     let settings = SettingsWindow::new()?;
-    neuronet::attach(&settings)?;
+    let ai_changed = Arc::new(tokio::sync::Notify::new());
+    neuronet::attach(&settings, ai_changed.clone())?;
+    let ai = neuronet::start_monitor(
+        runtime.handle(),
+        settings.as_weak(),
+        ai_changed,
+    )?;
+    let public_ip = public_ip::start(runtime.handle())?;
 
     settings.on_contact_url(|| {
         let encoded: [u8; 21] = [
@@ -75,6 +83,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         actions::Bindings::load()?,
         general.clone(),
         ha.clone(),
+        ai,
+        public_ip,
         scripts::Scripts::load()?,
     )?;
 

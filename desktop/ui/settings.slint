@@ -41,7 +41,15 @@ export struct FirmwareRow {
     level: int,
 }
 
+export struct HaServerRow {
+    enabled: bool,
+    url: string,
+    status: string,
+}
+
 export struct NeuronetRow {
+    enabled: bool,
+    status: string,
     kind: string,
     name: string,
     endpoint: string,
@@ -300,6 +308,20 @@ export component SettingsWindow inherits Window {
     in-out property <int> ha-rf2-stage-two: 0;
     callback ha-connect(string, string);
     callback ha-disconnect();
+    in-out property <string> ha-new-url;
+    in-out property <string> ha-new-port: "8123";
+    in-out property <string> ha-new-token;
+    in property <string> ha-add-message;
+    in property <[HaServerRow]> ha-extra-rows;
+
+    callback ha-server-add(string, string);
+
+    callback ha-server-remove(string);
+    callback ha-server-edit(string);
+    callback ha-server-toggle(string, bool);
+    in-out property <string> ha-edit-target;
+
+
     callback ha-select(int, string);
 
     in property <string> action-uid;
@@ -445,9 +467,15 @@ export component SettingsWindow inherits Window {
     in property <[string]> neuronet-baud-options;
     in property <[NeuronetRow]> neuronet-rows;
     in property <string> neuronet-status;
+    in property <int> neuronet-status-target: -3;
 
     callback neuronet-submit(bool, bool);
+
     callback neuronet-row(int, bool);
+    callback neuronet-edit(int);
+    callback neuronet-toggle(int, bool);
+    in-out property <string> neuronet-edit-target;
+
 
 
     in property <[string]> script-catalog-labels;
@@ -503,13 +531,13 @@ export component SettingsWindow inherits Window {
         tabs := HorizontalLayout {
             spacing: 8px;
             height: 40px;
-            for label[index] in ["General", "Network", "IR Remote", "RF 315/433", "Scripts", "Macros", "Schedule", "Peripherals", "Console", "Information"]: Button {
+            for label[index] in ["General", "IR Remote", "RF 315/433", "Scripts", "Macros", "Schedule", "Peripherals", "Home Assistant", "Neuronets", "Console", "Information"]: Button {
                 text: label;
                 preferred-width: 120px;
                 min-width: 90px;
                 horizontal-stretch: 1;
-                primary: root.active-page == index;
-                clicked => { root.play-key-sound(); root.active-page = index; }
+                primary: root.active-page == (index == 0 ? 0 : index < 7 ? index + 1 : index == 7 ? 1 : index == 8 ? 10 : index - 1);
+                clicked => { root.play-key-sound(); root.active-page = (index == 0 ? 0 : index < 7 ? index + 1 : index == 7 ? 1 : index == 8 ? 10 : index - 1); }
             }
         }
         Rectangle {
@@ -976,7 +1004,85 @@ export component SettingsWindow inherits Window {
                             }
                         }
                     }
-                    Rectangle { horizontal-stretch: 1; }
+                    if root.console-transport == 1: HorizontalLayout {
+                        height: 36px;
+                        spacing: 12px;
+
+                        generic-port := ComboBox {
+                            model: root.serial-ports;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            horizontal-stretch: 1;
+                            enabled: !root.monitor-active;
+
+                            selected(value) => {
+                                root.play-key-sound();
+                                generic-path.text = value;
+                            }
+                        }
+
+                        generic-path := LineEdit {
+                            placeholder-text: "Enter serial port path";
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            horizontal-stretch: 1;
+                            enabled: !root.monitor-active;
+
+                            accepted(value) => {
+                                if value != "" && !root.monitor-active {
+                                    root.play-key-sound();
+                                    root.monitor-connect(
+                                        value, generic-baud.current-value
+                                    );
+                                }
+                            }
+                        }
+
+                        generic-baud := ComboBox {
+                            model: root.neuronet-baud-options;
+                            current-index: 16;
+                            width: 150px;
+                            enabled: !root.monitor-active;
+                            selected(value) => { root.play-key-sound(); }
+                        }
+
+                        Text {
+                            text: "Connect";
+                            vertical-alignment: center;
+                        }
+
+                        Switch {
+                            checked <=> root.monitor-active;
+                            enabled: generic-path.text != "" || root.monitor-active;
+
+                            toggled => {
+                                root.play-key-sound();
+
+                                if root.monitor-active {
+                                    root.monitor-connect(
+                                        generic-path.text,
+                                        generic-baud.current-value
+                                    );
+                                } else {
+                                    root.monitor-disconnect();
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: root.monitor-status;
+                            font-size: 20px;
+                            font-weight: 600;
+                            horizontal-stretch: 0;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                            color: root.monitor-connected ? #33d17a :
+                                root.monitor-active ? #e5a50a : #ff5f56;
+                        }
+                    }
+                    if root.console-transport != 1: Rectangle {
+                        horizontal-stretch: 1;
+                    }
                 }
 
                 console-scroll-timer := Timer {
@@ -1867,274 +1973,374 @@ export component SettingsWindow inherits Window {
             height: parent.height;
 
             VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
                 padding: 24px;
                 spacing: 12px;
 
-
-                HorizontalLayout {
-                    height: 28px;
-                    alignment: start;
-                    spacing: 8px;
-
-                    Image {
-                        width: 28px;
-                        height: 28px;
-                        source: root.ha-status == "Connected"
-                            ? @image-url("assets/icons/home-assistant.svg")
-                            : @image-url("assets/icons/home-assistant-offline.svg");
-                    }
-
-                    Text {
-                        text: "Home Assistant";
-                        font-size: 20px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                }
-
-                HorizontalLayout {
+                ha-add-row := HorizontalLayout {
+                    height: 36px;
                     spacing: 8px;
 
                     LineEdit {
-                        text <=> root.ha-url;
+                        text <=> root.ha-new-url;
                         placeholder-text: "Server URL";
-                        enabled: !root.ha-busy;
-                        horizontal-stretch: 1;
+                        width: (ha-add-row.width - 430px) / 2 + 228px;
                     }
 
                     LineEdit {
-                        text <=> root.ha-token;
-                        input-type: password;
+                        text <=> root.ha-new-port;
+                        placeholder-text: "Port";
+                        input-type: number;
+                        width: 90px;
+                    }
+
+                    LineEdit {
+                        text <=> root.ha-new-token;
                         placeholder-text: "Access token";
-                        enabled: !root.ha-busy;
+                        input-type: password;
                         horizontal-stretch: 1;
                     }
 
                     Button {
-                        text: "Connect";
-                        enabled: !root.ha-busy && root.ha-url != "";
+                        text: root.ha-edit-target == "" ? "Add" : "Save";
+                        width: 88px;
+                        enabled: !root.ha-busy;
                         clicked => {
                             root.play-key-sound();
-                            root.ha-connect(root.ha-url, root.ha-token);
+                            root.ha-server-add(root.ha-new-url, root.ha-new-token);
                         }
                     }
 
-                    Button {
-                        text: "Disconnect";
-                        enabled: root.ha-active && !root.ha-busy;
+                    if root.ha-edit-target != "": Button {
+                        text: "Cancel";
+                        width: 88px;
                         clicked => {
-                            root.play-key-sound();
-                            root.ha-disconnect();
+                            root.ha-edit-target = "";
+                            root.ha-new-url = "";
+                            root.ha-new-token = "";
                         }
                     }
                 }
 
-                Text {
-                    text: root.ha-status;
-                    color: root.ha-status == "Connected" ? #33d17a : #ff5f56;
+                if root.ha-add-message != "": Text {
+                    text: root.ha-add-message;
+                    color: #ff5f56;
                 }
 
-                Text {
-                    text: root.ha-message;
-                    visible: root.ha-message != "" && root.ha-message != "Saved token available for this server. Leave the token field empty to reuse it.";
-                    wrap: word-wrap;
+                if root.ha-url != "": VerticalLayout {
+                    height: 44px;
+                    padding-top: 4px;
+
+        HorizontalLayout {
+            height: 36px;
+            spacing: 8px;
+
+            Image {
+                width: 28px;
+                height: 28px;
+                source: root.ha-status == "Connected"
+                    ? @image-url("assets/icons/home-assistant.svg")
+                    : @image-url("assets/icons/home-assistant-offline.svg");
+            }
+
+            LineEdit {
+                text: "Primary";
+                read-only: true;
+                width: 220px;
+            }
+
+            LineEdit {
+                text: root.ha-url;
+                read-only: true;
+                horizontal-stretch: 1;
+            }
+
+            Button {
+                text: "Edit";
+                width: 72px;
+                clicked => {
+                    root.play-key-sound();
+                    root.ha-server-edit(root.ha-url);
                 }
+            }
 
-                Rectangle { height: 12px; }
-
-                Text {
-                    text: "Neuronet";
-                    font-size: 20px;
-                    font-weight: 600;
+            Button {
+                text: "Remove";
+                width: 88px;
+                clicked => {
+                    root.play-key-sound();
+                    root.ha-server-remove(root.ha-url);
                 }
+            }
 
+            Text {
+                text: "Connect";
+                vertical-alignment: center;
+            }
 
-                Text { text: "API"; font-size: 18px; font-weight: 600; }
-
-                HorizontalLayout {
-                    spacing: 8px;
-
-                    LineEdit { text <=> root.api-name; placeholder-text: "Name"; width: 220px; }
-                    LineEdit { text <=> root.api-host; width: 200px; }
-                    LineEdit { text <=> root.api-port; width: 90px; input-type: number; }
-                    LineEdit { text <=> root.api-path; width: 160px; }
-
-                    Rectangle { horizontal-stretch: 1; }
-
-                    Button {
-                        text: "Test"; width: 72px;
-                        clicked => { root.play-key-sound(); root.neuronet-submit(true, false); }
-                    }
-
-                    Button {
-                        text: "Add"; width: 72px;
-                        clicked => { root.play-key-sound(); root.neuronet-submit(true, true); }
-                    }
+            Switch {
+                checked: root.ha-active;
+                toggled => {
+                    root.play-key-sound();
+                    root.ha-server-toggle(root.ha-url, self.checked);
                 }
+            }
 
-                Text { text: "Serial"; font-size: 18px; font-weight: 600; }
+            Text {
+                text: !(root.ha-active) ? "Disabled" :
+                    root.ha-status == "Connected" ? "Connected" :
+                    root.ha-status == "Checking..." ||
+                    root.ha-status == "Connecting..." ? "Checking..." :
+                    "Disconnected";
+                width: 150px;
+                font-size: 18px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+                color: !(root.ha-active) ? #888888 :
+                    self.text == "Connected" ? #33d17a :
+                    self.text == "Checking..." ? #e5a50a : #ff5f56;
+            }
+        }
 
-                HorizontalLayout {
-                    spacing: 8px;
-
-                    LineEdit {
-                        text <=> root.serial-name;
-                        placeholder-text: "Name";
-                        width: 220px;
-                    }
-
-                    ComboBox {
-                        model: root.serial-ports;
-                        current-index <=> root.neuronet-port-index;
-                        width: 200px;
-                    }
-
-                    ComboBox {
-                        model: root.neuronet-baud-options;
-                        current-index <=> root.neuronet-baud-index;
-                        width: 120px;
-                    }
-
-                    Rectangle { horizontal-stretch: 1; }
-
-                    Button {
-                        text: "Test"; width: 72px;
-                        clicked => { root.play-key-sound(); root.neuronet-submit(false, false); }
-                    }
-
-                    Button {
-                        text: "Add"; width: 72px;
-                        clicked => { root.play-key-sound(); root.neuronet-submit(false, true); }
-                    }
-                }
-
-                Rectangle { height: 8px; }
-
-                Text { text: "Connections"; font-size: 18px; font-weight: 600; }
-
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text { text: "Type"; width: 90px; }
-                    Text { text: "Name"; width: 220px; }
-                    Text { text: "Endpoint"; horizontal-stretch: 1; }
-                    Rectangle { width: 72px; }
-                    Rectangle { width: 88px; }
                 }
 
                 ListView {
                     vertical-stretch: 1;
-
-                    for item[index] in root.neuronet-rows: Rectangle {
+                    for item[index] in root.ha-extra-rows: Rectangle {
                         height: 44px;
-
-                        HorizontalLayout {
+                        VerticalLayout {
                             width: parent.width;
                             height: 36px;
                             y: 4px;
-                            spacing: 8px;
 
-                            Text { text: item.kind; width: 90px; vertical-alignment: center; }
-                            LineEdit { text: item.name; read-only: true; width: 220px; }
-                            LineEdit { text: item.endpoint; read-only: true; horizontal-stretch: 1; }
+        HorizontalLayout {
+            height: 36px;
+            spacing: 8px;
 
-                            Button {
-                                text: "Test"; width: 72px;
-                                clicked => { root.play-key-sound(); root.neuronet-row(index, false); }
-                            }
+            Image {
+                width: 28px;
+                height: 28px;
+                source: item.status == "Connected"
+                    ? @image-url("assets/icons/home-assistant.svg")
+                    : @image-url("assets/icons/home-assistant-offline.svg");
+            }
 
-                            Button {
-                                text: "Remove"; width: 88px;
-                                clicked => { root.play-key-sound(); root.neuronet-row(index, true); }
-                            }
+            LineEdit {
+                text: "Secondary";
+                read-only: true;
+                width: 220px;
+            }
+
+            LineEdit {
+                text: item.url;
+                read-only: true;
+                horizontal-stretch: 1;
+            }
+
+            Button {
+                text: "Edit";
+                width: 72px;
+                clicked => {
+                    root.play-key-sound();
+                    root.ha-server-edit(item.url);
+                }
+            }
+
+            Button {
+                text: "Remove";
+                width: 88px;
+                clicked => {
+                    root.play-key-sound();
+                    root.ha-server-remove(item.url);
+                }
+            }
+
+            Text {
+                text: "Connect";
+                vertical-alignment: center;
+            }
+
+            Switch {
+                checked: item.enabled;
+                toggled => {
+                    root.play-key-sound();
+                    root.ha-server-toggle(item.url, self.checked);
+                }
+            }
+
+            Text {
+                text: !(item.enabled) ? "Disabled" :
+                    item.status == "Connected" ? "Connected" :
+                    item.status == "Checking..." ||
+                    item.status == "Connecting..." ? "Checking..." :
+                    "Disconnected";
+                width: 150px;
+                font-size: 18px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+                color: !(item.enabled) ? #888888 :
+                    self.text == "Connected" ? #33d17a :
+                    self.text == "Checking..." ? #e5a50a : #ff5f56;
+            }
+        }
+
                         }
                     }
                 }
 
-                Text {
-                    text: root.neuronet-status;
-                    visible: root.neuronet-status != "";
-                }
+            }
+        }
 
-                Text {
-                    text: "Serial";
-                    font-size: 18px;
-                    font-weight: 600;
-                }
+        Rectangle {
+            visible: root.active-page == 10;
+            width: parent.width;
+            height: parent.height;
 
-                HorizontalLayout {
+            VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                padding: 24px;
+                spacing: 12px;
+
+                ai-add-row := HorizontalLayout {
                     height: 36px;
-                    spacing: 12px;
+                    spacing: 8px;
 
-                    generic-port := ComboBox {
-                        model: root.serial-ports;
-                        min-width: 0px;
-                        preferred-width: 0px;
+                    LineEdit {
+                        text <=> root.api-name;
+                        placeholder-text: "Name";
+                        width: 220px;
+                    }
+
+                    LineEdit {
+                        text <=> root.api-host;
+                        width: (ai-add-row.width - 430px) / 2;
+                    }
+
+                    LineEdit {
+                        text <=> root.api-port;
+                        width: 90px;
+                        input-type: number;
+                    }
+
+                    LineEdit {
+                        text <=> root.api-path;
                         horizontal-stretch: 1;
-                        enabled: !root.monitor-active;
+                    }
 
-                        selected(value) => {
+                    Button {
+                        text: root.neuronet-edit-target == "" ? "Add" : "Save";
+                        width: 88px;
+                        clicked => {
                             root.play-key-sound();
-                            generic-path.text = value;
+                            root.neuronet-submit(true, true);
                         }
                     }
 
-                    generic-path := LineEdit {
-                        placeholder-text: "Enter serial port path";
-                        min-width: 0px;
-                        preferred-width: 0px;
-                        horizontal-stretch: 1;
-                        enabled: !root.monitor-active;
-
-                        accepted(value) => {
-                            if value != "" && !root.monitor-active {
-                                root.play-key-sound();
-                                root.monitor-connect(
-                                    value, generic-baud.current-value
-                                );
-                            }
+                    if root.neuronet-edit-target != "": Button {
+                        text: "Cancel";
+                        width: 88px;
+                        clicked => {
+                            root.neuronet-edit-target = "";
+                            root.api-name = "";
                         }
                     }
+                }
 
-                    generic-baud := ComboBox {
-                        model: root.neuronet-baud-options;
-                        current-index: 16;
-                        width: 150px;
-                        enabled: !root.monitor-active;
-                        selected(value) => { root.play-key-sound(); }
-                    }
+                if root.neuronet-status != "": Text {
+                    text: root.neuronet-status;
+                    color: #ff5f56;
+                }
 
-                    Text {
-                        text: "Connect";
-                        vertical-alignment: center;
-                    }
+                ListView {
+                    vertical-stretch: 1;
+                    for item[index] in root.neuronet-rows: Rectangle {
+                        height: 44px;
+                        VerticalLayout {
+                            width: parent.width;
+                            height: 36px;
+                            y: 4px;
 
-                    Switch {
-                        checked <=> root.monitor-active;
-                        enabled: generic-path.text != "" || root.monitor-active;
+        HorizontalLayout {
+            height: 36px;
+            spacing: 8px;
 
-                        toggled => {
-                            root.play-key-sound();
+            Image {
+                width: 28px;
+                height: 28px;
+                source: item.status == "Connected"
+                    ? @image-url("assets/icons/ai.svg")
+                    : @image-url("assets/icons/ai-offline.svg");
+            }
 
-                            if root.monitor-active {
-                                root.monitor-connect(
-                                    generic-path.text,
-                                    generic-baud.current-value
-                                );
-                            } else {
-                                root.monitor-disconnect();
-                            }
+            LineEdit {
+                text: item.name;
+                read-only: true;
+                width: 220px;
+            }
+
+            LineEdit {
+                text: item.endpoint;
+                read-only: true;
+                horizontal-stretch: 1;
+            }
+
+            Button {
+                text: "Edit";
+                width: 72px;
+                clicked => {
+                    root.play-key-sound();
+                    root.neuronet-edit(index);
+                }
+            }
+
+            Button {
+                text: "Remove";
+                width: 88px;
+                clicked => {
+                    root.play-key-sound();
+                    root.neuronet-row(index, true);
+                }
+            }
+
+            Text {
+                text: "Connect";
+                vertical-alignment: center;
+            }
+
+            Switch {
+                checked: item.enabled;
+                toggled => {
+                    root.play-key-sound();
+                    root.neuronet-toggle(index, self.checked);
+                }
+            }
+
+            Text {
+                text: !(item.enabled) ? "Disabled" :
+                    item.status == "Connected" ? "Connected" :
+                    item.status == "Checking..." ||
+                    item.status == "Connecting..." ? "Checking..." :
+                    "Disconnected";
+                width: 150px;
+                font-size: 18px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+                color: !(item.enabled) ? #888888 :
+                    self.text == "Connected" ? #33d17a :
+                    self.text == "Checking..." ? #e5a50a : #ff5f56;
+            }
+        }
+
                         }
-                    }
-
-                    Text {
-                        text: root.monitor-status;
-                        font-size: 20px;
-                        font-weight: 600;
-                        horizontal-stretch: 0;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                        color: root.monitor-connected ? #33d17a :
-                            root.monitor-active ? #e5a50a : #ff5f56;
                     }
                 }
 
