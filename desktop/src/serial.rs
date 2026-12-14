@@ -66,6 +66,8 @@ enum Event {
 }
 
 struct Session {
+    calibration_status: &'static str,
+    calibration_poll: Option<Instant>,
     memory_report: Option<[u32; 4]>,
     memory_requested: bool,
     rtc_sync_sent: bool,
@@ -852,6 +854,12 @@ pub fn setup(
                                 .is_some_and(|v| v >= &semver::Version::new(0, 0, 3))
                     };
 
+                    let ha_command = ha.display_command();
+
+                    for session in sessions.values().filter(|s| supported(s)) {
+                        let _ = session.sender.try_send(ha_command.clone());
+                    }
+
                     if sessions.values().any(supported) {
                         if let Some(command) = telemetry.sample() {
                             for session in sessions.values().filter(|s| supported(s)) {
@@ -942,6 +950,8 @@ pub fn setup(
                             });
 
                             sessions.insert(key, Session {
+        calibration_status: "Not reported",
+        calibration_poll: None,
     memory_report: None,
     memory_requested: false,
     rtc_sync_sent: false,
@@ -1656,6 +1666,8 @@ pub fn setup(
                         Event::Opened => {
                             if let Some(session) = sessions.get_mut(&key) {
                                 session.connected = true;
+        session.calibration_status = "Not reported";
+        session.calibration_poll = None;
     session.memory_report = None;
     session.memory_requested = false;
     session.rtc_sync_sent = false;
@@ -1684,7 +1696,16 @@ pub fn setup(
 
     if let Some(session) = sessions.get_mut(&key) {
                                 match line.as_str() {
-                                    "RX > BOOTLOADER MISTY V1" => {
+                                    "RX > OK TOUCH CAL START" | "RX > TOUCH CAL RUNNING" => {
+        session.calibration_status = "Running";
+    }
+    "RX > TOUCH CAL CAPTURED" => {
+        session.calibration_status = "Captured";
+    }
+    "RX > TOUCH CAL REQUIRED" | "RX > OK TOUCH CAL CANCEL" => {
+        session.calibration_status = "Required";
+    }
+    "RX > BOOTLOADER MISTY V1" => {
                                         session.firmware.marked = Some(true);
                                         session.firmware.dfu_version = 1;
                                     }
@@ -2027,7 +2048,24 @@ pub fn setup(
         }
     }
 
+    for session in sessions.values_mut() {
+        if session.connected
+            && session.firmware.installed.is_some()
+            && (session.calibration_poll.is_none()
+                || (session.calibration_status == "Running"
+                    && session.calibration_poll.is_some_and(
+                        |t| t.elapsed() >= Duration::from_secs(2))))
+            && session.sender.try_send("TOUCH CAL INFO".into()).is_ok()
+        {
+            session.calibration_poll = Some(Instant::now());
+        }
+    }
+
     let firmware_rows = row_uids.into_iter().map(|uid| {
+        let calibration_status = sessions.get(&uid)
+            .filter(|s| s.connected)
+            .map_or("Disconnected", |s| s.calibration_status);
+
         let memory = sessions.get(&uid)
             .filter(|s| s.connected)
             .and_then(|s| s.memory_report);
@@ -2063,7 +2101,7 @@ pub fn setup(
                 }
 
                 (uid, installed, latest, status, level,
-                    connected, enabled, bootloader, updating, memory)
+                    connected, enabled, bootloader, updating, memory, calibration_status)
             }).collect::<Vec<_>>();
 
             let firmware_changed =
@@ -2363,8 +2401,9 @@ pub fn setup(
                     if firmware_changed {
                         window.set_firmware_rows(ModelRc::new(VecModel::from(
                             firmware_rows.into_iter().map(
-                                |(uid, installed, latest, status, level, connected, enabled, bootloader, updating, memory)| {
+                                |(uid, installed, latest, status, level, connected, enabled, bootloader, updating, memory, calibration_status)| {
                                     crate::FirmwareRow {
+        calibration_status: calibration_status.into(),
         flash_usage: memory.map_or(0.0, |m| m[0] as f32 / m[1] as f32),
         ram_usage: memory.map_or(0.0, |m| m[2] as f32 / m[3] as f32),
         flash_text: memory.map_or_else(

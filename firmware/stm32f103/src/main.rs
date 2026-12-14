@@ -6,6 +6,7 @@ use embassy_stm32::usart;
 use embedded_io_async::{Read, Write};
 mod bme280;
 mod bootloader;
+mod calibration;
 mod display;
 mod eeprom;
 mod hid;
@@ -76,7 +77,7 @@ async fn main(_spawner: Spawner) {
 
     // SPI1 master
     let mut spi_config = embassy_stm32::spi::Config::default();
-    spi_config.frequency = Hertz(9_000_000);
+    spi_config.frequency = Hertz(36_000_000);
 
     let spi = embassy_stm32::spi::Spi::new_blocking(p.SPI1, p.PA5, p.PA7, p.PA6, spi_config);
 
@@ -475,6 +476,24 @@ async fn main(_spawner: Spawner) {
     let i2c = embassy_sync::mutex::Mutex::<NoopRawMutex, _>::new(i2c);
     let clock = Cell::new(None::<rtc::DateTime>);
 
+    let calibration = Cell::new(0u8);
+    let calibration_points = Cell::new(None::<calibration::Points>);
+
+    let calibration_data = Cell::new({
+        let mut bus = i2c.lock().await;
+        eeprom::load_calibration(&mut bus)
+    });
+
+    if calibration_data.get().is_none() {
+        calibration.set(1);
+    }
+
+    let ha_status = Cell::new(None);
+    let display_color = Cell::new({
+        let mut bus = i2c.lock().await;
+        eeprom::load_color(&mut bus).unwrap_or(0xFFFFFF)
+    });
+
     let bme_task = async {
         let mut next_weather = Instant::now();
         let mut temperature = 0i32;
@@ -485,6 +504,23 @@ async fn main(_spawner: Spawner) {
         let mut attempts = 0u32;
 
         loop {
+            if calibration.get() == 3
+                && let Some(points) = calibration_points.take()
+            {
+                if !calibration::valid(points) {
+                    calibration.set(5);
+                } else {
+                    let mut bus = i2c.lock().await;
+
+                    if eeprom::save_calibration(&mut bus, points).await.is_some() {
+                        calibration_data.set(Some(points));
+                        calibration.set(4);
+                    } else {
+                        calibration.set(6);
+                    }
+                }
+            }
+
             {
                 let mut bus = i2c.lock().await;
                 clock.set(rtc::read(&mut bus));
@@ -538,8 +574,7 @@ async fn main(_spawner: Spawner) {
         }
     };
 
-    let calibration = Cell::new(0u8);
-    let calibration_points = Cell::new(None::<[[u16; 2]; 5]>);
+    let gear_preview = Cell::new(false);
     let update_state = Cell::new(0u8);
     let pc_stats = display::Stats::new(None);
     let network = display::Network::new(None);
@@ -551,6 +586,9 @@ async fn main(_spawner: Spawner) {
         display::DisplayState {
             calibration: &calibration,
             calibration_points: &calibration_points,
+            display_color: &display_color,
+            ha_status: &ha_status,
+            gear_preview: &gear_preview,
             stats: &pc_stats,
             network: &network,
             weather: &weather,
@@ -575,6 +613,23 @@ async fn main(_spawner: Spawner) {
                 }
 
                 let _ = data_events.try_send((frame, line.len()));
+                if let Some(position) = calibration_data
+                    .get()
+                    .and_then(|p| calibration::position(p, [raw[0], raw[1]]))
+                {
+                    let mut frame = [0u8; 137];
+                    let line = b"TOUCH XY 000 000\\n";
+                    frame[..line.len()].copy_from_slice(line);
+
+                    for (offset, mut value) in [9, 13].into_iter().zip(position) {
+                        for digit in (offset..offset + 3).rev() {
+                            frame[digit] = b'0' + (value % 10) as u8;
+                            value /= 10;
+                        }
+                    }
+
+                    let _ = data_events.try_send((frame, line.len()));
+                }
             }
         },
     );
@@ -667,23 +722,83 @@ async fn main(_spawner: Spawner) {
                                 }
 
                                 b"TOUCH CAL START" => {
-                                    calibration_points.set(None);
-                                    calibration.set(1);
-                                    b"OK TOUCH CAL START\n"
+                                    if calibration.get() == 3 {
+                                        b"TOUCH CAL RUNNING\n"
+                                    } else {
+                                        calibration_points.set(None);
+                                        calibration.set(1);
+                                        b"OK TOUCH CAL START\n"
+                                    }
                                 }
 
                                 b"TOUCH CAL CANCEL" => {
-                                    calibration.set(0);
-                                    b"OK TOUCH CAL CANCEL\n"
+                                    if calibration.get() == 3 {
+                                        b"TOUCH CAL RUNNING\n"
+                                    } else {
+                                        calibration.set(0);
+                                        b"OK TOUCH CAL CANCEL\n"
+                                    }
                                 }
 
                                 b"TOUCH CAL INFO" => match calibration.get() {
-                                    1 | 2 => b"TOUCH CAL RUNNING\n",
-                                    _ if calibration_points.get().is_some() => {
+                                    1..=3 => b"TOUCH CAL RUNNING\n",
+                                    5 => b"TOUCH CAL INVALID\n",
+                                    6 => b"TOUCH CAL EEPROM ERROR\n",
+                                    _ if calibration_data.get().is_some() => {
                                         b"TOUCH CAL CAPTURED\n"
                                     }
                                     _ => b"TOUCH CAL REQUIRED\n",
                                 },
+
+                                b"GEAR PREVIEW" => {
+                                    gear_preview.set(true);
+                                    b"OK GEAR PREVIEW\n"
+                                }
+
+                                b"GEAR PREVIEW OFF" => {
+                                    gear_preview.set(false);
+                                    b"OK GEAR PREVIEW OFF\n"
+                                }
+
+                                command if command.starts_with(b"HA STATUS ") => {
+                                    if let Some(status) = display::HaStatus::parse(&command[10..]) {
+                                        ha_status.set(Some((status, embassy_time::Instant::now())));
+
+                                        b"OK HA STATUS\n"
+                                    } else {
+                                        b"ERR HA STATUS\n"
+                                    }
+                                }
+
+                                b"DISPLAY COLOR INFO" => {
+                                    data_events
+                                        .send(eeprom::color_frame(display_color.get()))
+                                        .await;
+                                    length = 0;
+                                    overflow = false;
+                                    continue;
+                                }
+
+                                command if command.starts_with(b"DISPLAY COLOR SET ") => {
+                                    let value = core::str::from_utf8(&command[18..])
+                                        .ok()
+                                        .filter(|s| s.len() == 6)
+                                        .and_then(|s| u32::from_str_radix(s, 16).ok());
+
+                                    if let Some(color) = value {
+                                        let mut bus = i2c.lock().await;
+
+                                        if eeprom::save_color(&mut bus, color).await.is_some() {
+                                            display_color.set(color);
+                                            data_events.send(eeprom::color_frame(color)).await;
+                                            length = 0;
+                                            overflow = false;
+                                            continue;
+                                        }
+                                    }
+
+                                    b"ERR DISPLAY COLOR\n"
+                                }
 
                                 b"MEM INFO" => {
                                     data_events.send(memory::frame()).await;

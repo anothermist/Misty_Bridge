@@ -91,6 +91,7 @@ pub struct Manager {
     path: PathBuf,
     state: Mutex<(u64, Profile)>,
     catalog: Mutex<Catalog>,
+    display_health: Mutex<Option<u64>>,
 }
 
 impl Manager {
@@ -141,6 +142,7 @@ impl Manager {
             path,
             state: Mutex::new((0, profile)),
             catalog: Mutex::new(Catalog::default()),
+            display_health: Mutex::new(None),
         })
     }
 
@@ -179,6 +181,30 @@ impl Manager {
         Connection {
             client: self.client.clone(),
             profile,
+        }
+    }
+
+    pub fn display_command(&self) -> String {
+        let (revision, profile) = self.snapshot();
+
+        if !profile.enabled || *self.display_health.lock().unwrap() != Some(revision) {
+            return "HA STATUS 0 - -".into();
+        }
+
+        let address = Url::parse(&profile.url).ok().and_then(|url| {
+            let ip = url
+                .host_str()?
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .ok()?;
+
+            Some(std::net::SocketAddr::new(ip, url.port_or_known_default()?))
+        });
+
+        match address {
+            Some(addr) if addr.is_ipv4() => format!("HA STATUS 1 {addr} -"),
+            Some(addr) => format!("HA STATUS 1 - {addr}"),
+            None => "HA STATUS 1 - -".into(),
         }
     }
 
@@ -765,6 +791,8 @@ pub fn attach(window: &SettingsWindow, runtime: Handle, manager: Arc<Manager>) {
                 }
             }
             let m = manager.clone();
+            *manager.display_health.lock().unwrap() = (status == "Connected").then_some(revision);
+
             let model_ids = ids.clone();
             if weak
                 .upgrade_in_event_loop(move |w| {

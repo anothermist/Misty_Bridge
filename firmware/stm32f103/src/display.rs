@@ -22,6 +22,14 @@ impl Rgb565 {
         Self((r << 11) | (g << 5) | b)
     }
 
+    fn from_rgb888(rgb: u32) -> Self {
+        Self::new(
+            ((rgb >> 19) & 31) as u16,
+            ((rgb >> 10) & 63) as u16,
+            ((rgb >> 3) & 31) as u16,
+        )
+    }
+
     fn shade(self, alpha: u16) -> Self {
         Self::new(
             (((self.0 >> 11) & 31) * alpha + 1) / 3,
@@ -46,7 +54,11 @@ pub fn parse_network(data: &[u8]) -> Option<[u32; 2]> {
     Some([rx, tx])
 }
 
+const ANIMATED_BORDER: bool = false;
+
 struct Band {
+    border_phase: u8,
+    frame: Rgb565,
     pixels: [u8; 320 * 24 / 2],
     palette: [u16; 16],
     used: usize,
@@ -58,6 +70,8 @@ impl Band {
             pixels: [0; 320 * 24 / 2],
             palette: [0; 16],
             used: 1,
+            frame: Rgb565::WHITE,
+            border_phase: 0,
         }
     }
 
@@ -98,6 +112,68 @@ fn command(spi: &mut Bus<'_>, cs: &mut Output<'_>, dc: &mut Output<'_>, cmd: u8,
     cs.set_high();
 }
 
+fn border_pixel(band: &Band, x: usize, y: usize) -> u16 {
+    if !ANIMATED_BORDER {
+        return band.frame.0;
+    }
+
+    let position = if y == 0 {
+        x
+    } else if x == 319 {
+        319 + y
+    } else if y == 239 {
+        558 + 319 - x
+    } else {
+        877 + 239 - y
+    };
+
+    let phase = ((position * 256 / 1116) as u8).wrapping_sub(band.border_phase) as u16;
+
+    let mix = if phase < 128 { phase } else { 255 - phase };
+
+    Rgb565::new(
+        (23 * (127 - mix) + 63) / 127,
+        (23 * (127 - mix) + 57 * mix + 63) / 127,
+        31,
+    )
+    .0
+}
+
+async fn draw_border(spi: &mut Bus<'_>, cs: &mut Output<'_>, dc: &mut Output<'_>, band: &Band) {
+    let mut line = [0u8; 640];
+
+    for (x, y, len, horizontal) in [
+        (0usize, 0usize, 320usize, true),
+        (319, 1, 238, false),
+        (0, 239, 320, true),
+        (0, 1, 238, false),
+    ] {
+        for i in 0..len {
+            let px = x + if horizontal { i } else { 0 };
+            let py = y + if horizontal { 0 } else { i };
+
+            line[i * 2..i * 2 + 2].copy_from_slice(&border_pixel(band, px, py).to_be_bytes());
+        }
+
+        let xe = x + if horizontal { len - 1 } else { 0 };
+        let ye = y + if horizontal { 0 } else { len - 1 };
+
+        command(
+            spi,
+            cs,
+            dc,
+            0x2a,
+            &[(x >> 8) as u8, x as u8, (xe >> 8) as u8, xe as u8],
+        );
+
+        command(spi, cs, dc, 0x2b, &[0, y as u8, 0, ye as u8]);
+
+        command(spi, cs, dc, 0x2c, &line[..len * 2]);
+
+        embassy_futures::yield_now().await;
+    }
+}
+
 async fn flush(spi: &mut Bus<'_>, cs: &mut Output<'_>, dc: &mut Output<'_>, y: u8, band: &Band) {
     let mut line = [0u8; 640];
 
@@ -107,12 +183,189 @@ async fn flush(spi: &mut Bus<'_>, cs: &mut Output<'_>, dc: &mut Output<'_>, y: u
         for x in 0..320usize {
             let offset = row * 320 + x;
             let pixel = ((band.pixels[offset / 2] >> ((offset % 2) * 4)) & 15) as usize;
-            line[x * 2..x * 2 + 2].copy_from_slice(&band.palette[pixel].to_be_bytes());
+            let gy = y as usize + row;
+            let color = if x == 0 || x == 319 || gy == 0 || gy == 239 {
+                border_pixel(band, x, gy)
+            } else {
+                band.palette[pixel]
+            };
+
+            line[x * 2..x * 2 + 2].copy_from_slice(&color.to_be_bytes());
         }
 
         let target = y + row as u8;
 
         command(spi, cs, dc, 0x2b, &[0, target, 0, target]);
+        command(spi, cs, dc, 0x2c, &line);
+
+        embassy_futures::yield_now().await;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct HaStatus {
+    active: bool,
+    addresses: [[u8; 47]; 2],
+}
+
+impl HaStatus {
+    pub fn parse(data: &[u8]) -> Option<Self> {
+        let mut fields = core::str::from_utf8(data).ok()?.split_ascii_whitespace();
+
+        let active = match fields.next()? {
+            "1" => true,
+            "0" => false,
+            _ => return None,
+        };
+
+        let mut addresses = [[0u8; 47]; 2];
+
+        for (i, dst) in addresses.iter_mut().enumerate() {
+            let text = fields.next()?;
+
+            if text == "-" {
+                continue;
+            }
+
+            let addr = text.parse::<core::net::SocketAddr>().ok()?;
+
+            if addr.is_ipv4() != (i == 0) || text.len() > dst.len() || text.contains('%') {
+                return None;
+            }
+
+            dst[..text.len()].copy_from_slice(text.as_bytes());
+        }
+
+        if fields.next().is_some() {
+            return None;
+        }
+
+        Some(Self { active, addresses })
+    }
+}
+
+async fn home_assistant_footer(
+    spi: &mut Bus<'_>,
+    cs: &mut Output<'_>,
+    dc: &mut Output<'_>,
+    status: Option<HaStatus>,
+    active: bool,
+) {
+    let icon = include_bytes!("home_assistant.bin");
+    let addresses = status.map(|s| s.addresses).unwrap_or([[0; 47]; 2]);
+    let mut line = [0u8; 570];
+
+    command(spi, cs, dc, 0x2a, &[0, 4, 1, 32]);
+
+    for y in 0..38usize {
+        line.fill(0);
+
+        for x in 0..28 {
+            if !(8..36).contains(&y) {
+                continue;
+            }
+            let i = ((y - 8) * 28 + x) * 2;
+            let rgb = u16::from_be_bytes([icon[i], icon[i + 1]]);
+
+            let color = if active {
+                rgb
+            } else {
+                let r = ((rgb >> 11) & 31) as u32 * 255 / 31;
+                let g = ((rgb >> 5) & 63) as u32 * 255 / 63;
+                let b = (rgb & 31) as u32 * 255 / 31;
+                let gray = (r * 54 + g * 183 + b * 19) / 384;
+
+                Rgb565::from_rgb888((gray << 16) | (gray << 8) | gray).0
+            };
+
+            line[x * 2..x * 2 + 2].copy_from_slice(&color.to_be_bytes());
+        }
+
+        if !active {
+            if (12..36).contains(&y) {
+                let bitmap = include_bytes!("ha_waiting.bin");
+
+                for x in 0..240 {
+                    let i = (y - 12) * 240 + x;
+                    let alpha = (bitmap[i / 4] >> ((i % 4) * 2)) & 3;
+                    let color = Rgb565::new(27, 57, 29).shade(alpha as u16);
+                    let px = (32 + x) * 2;
+
+                    line[px..px + 2].copy_from_slice(&color.0.to_be_bytes());
+                }
+            }
+        } else if (8..36).contains(&y) {
+            let text: &[u8] = if y < 22 {
+                b"Home Assistant IP"
+            } else if let Some(address) = addresses.iter().find(|a| a[0] != 0) {
+                let len = address
+                    .iter()
+                    .position(|&b| b == 0)
+                    .unwrap_or(address.len());
+
+                &address[..len]
+            } else {
+                b"-"
+            };
+
+            let advance = if text.len() <= 30 { 8 } else { 5 };
+
+            let font: &[u8] = if advance == 8 {
+                include_bytes!("address_font_8.bin")
+            } else {
+                include_bytes!("address_font_5.bin")
+            };
+
+            for (i, c) in text.iter().enumerate() {
+                if !(32..127).contains(c) {
+                    continue;
+                }
+
+                let glyph = (*c - 32) as usize;
+
+                let offset = (glyph * 14 + (y - 8) % 14) * 2;
+                let bits = u16::from_le_bytes([font[offset], font[offset + 1]]);
+
+                for x in 0..advance {
+                    let alpha = (bits >> (x * 2)) & 3;
+                    let color = Rgb565::new(27, 57, 29).shade(alpha);
+                    let px = (32 + i * advance + x) * 2;
+
+                    line[px..px + 2].copy_from_slice(&color.0.to_be_bytes());
+                }
+            }
+        }
+
+        let row = 201 + y as u8;
+        command(spi, cs, dc, 0x2b, &[0, row, 0, row]);
+        command(spi, cs, dc, 0x2c, &line);
+
+        embassy_futures::yield_now().await;
+    }
+}
+
+async fn settings_gear(
+    spi: &mut Bus<'_>,
+    cs: &mut Output<'_>,
+    dc: &mut Output<'_>,
+    accent: Rgb565,
+) {
+    let icon = include_bytes!("settings_gear.bin");
+    let mut line = [0u8; 56];
+
+    command(spi, cs, dc, 0x2a, &[1, 33, 1, 60]);
+
+    for y in 0..28usize {
+        for x in 0..28usize {
+            let i = y * 28 + x;
+            let alpha = (icon[i / 4] >> ((i % 4) * 2)) & 3;
+            let color = accent.shade(alpha as u16);
+
+            line[x * 2..x * 2 + 2].copy_from_slice(&color.0.to_be_bytes());
+        }
+
+        let row = 209 + y as u8;
+        command(spi, cs, dc, 0x2b, &[0, row, 0, row]);
         command(spi, cs, dc, 0x2c, &line);
 
         embassy_futures::yield_now().await;
@@ -204,9 +457,30 @@ fn width(text: &str) -> i32 {
     (text.chars().count() * font::ADVANCE) as i32
 }
 
+fn outermost(samples: &[[[u16; 2]; 10]; 4]) -> [[u16; 2]; 4] {
+    let sums: [[i32; 2]; 4] = core::array::from_fn(|i| {
+        core::array::from_fn(|axis| samples[i].iter().map(|p| p[axis] as i32).sum())
+    });
+
+    let center: [i32; 2] = core::array::from_fn(|axis| sums.iter().map(|p| p[axis]).sum::<i32>());
+
+    core::array::from_fn(|i| {
+        let dx = (sums[i][0] * 4 - center[0]).signum();
+        let dy = (sums[i][1] * 4 - center[1]).signum();
+
+        *samples[i]
+            .iter()
+            .max_by_key(|p| dx * p[0] as i32 + dy * p[1] as i32)
+            .unwrap()
+    })
+}
+
 pub struct DisplayState<'a> {
+    pub gear_preview: &'a Cell<bool>,
+    pub ha_status: &'a Cell<Option<(HaStatus, Instant)>>,
+    pub display_color: &'a Cell<u32>,
     pub calibration: &'a Cell<u8>,
-    pub calibration_points: &'a Cell<Option<[[u16; 2]; 5]>>,
+    pub calibration_points: &'a Cell<Option<[[u16; 2]; 4]>>,
     pub stats: &'a Stats,
     pub network: &'a Network,
     pub weather: &'a Cell<Option<crate::bme280::Reading>>,
@@ -231,6 +505,9 @@ pub async fn run(
         update_state,
         calibration,
         calibration_points,
+        display_color,
+        ha_status,
+        gear_preview,
     } = state;
 
     command(&mut spi, &mut cs, &mut dc, 0x01, &[]);
@@ -258,13 +535,19 @@ pub async fn run(
     Timer::after_millis(100).await;
 
     let mut band = Band::new();
+    let mut border_tick = Instant::now();
+    let mut current_color = display_color.get();
+    band.frame = Rgb565::from_rgb888(current_color);
 
-    const TARGETS: [(usize, u8); 5] = [(24, 36), (296, 36), (296, 204), (24, 204), (160, 120)];
+    const TARGETS: [(usize, u8); 4] = [(8, 8), (311, 8), (311, 231), (8, 231)];
 
     let mut calibration_index = 0usize;
-    let mut points = [[0u16; 2]; 5];
+    let mut samples = [[[0u16; 2]; 10]; 4];
+    let mut taps = 0u8;
+
     let mut calibration_visible = false;
-    let mut target_visible = false;
+    let mut preview_drawn = false;
+    let mut rendered = None;
 
     let mut touch_down = false;
     let mut released = false;
@@ -273,6 +556,7 @@ pub async fn run(
     let mut previous_weather = None;
     let mut previous_clock = None;
     let mut previous_load = None;
+    let mut previous_ha = None;
     let mut previous_network = None;
     let mut ever_connected = false;
 
@@ -281,6 +565,14 @@ pub async fn run(
     }
 
     loop {
+        if current_color != display_color.get() {
+            current_color = display_color.get();
+            band.frame = Rgb565::from_rgb888(current_color);
+            calibration_visible = true;
+            rendered = None;
+            preview_drawn = false;
+        }
+
         if update_state.get() == 1 {
             for y in (0..240).step_by(24) {
                 band.clear();
@@ -301,50 +593,165 @@ pub async fn run(
             core::future::pending::<()>().await;
         }
 
+        if matches!(calibration.get(), 1..=3) {
+            gear_preview.set(false);
+        }
+
+        if gear_preview.get() {
+            if !preview_drawn {
+                let icons = include_bytes!("gear_preview.bin");
+
+                for y in (0..240usize).step_by(24) {
+                    band.clear();
+
+                    let row = y / 48;
+
+                    for col in 0..8 {
+                        let index = row * 8 + col;
+
+                        if y % 48 == 0 {
+                            for pixel in 0..576 {
+                                let alpha =
+                                    (icons[index * 144 + pixel / 4] >> ((pixel % 4) * 2)) & 3;
+
+                                if alpha != 0 {
+                                    band.set(
+                                        col * 40 + 8 + pixel % 24,
+                                        pixel / 24,
+                                        Rgb565::WHITE.shade(alpha as u16),
+                                    );
+                                }
+                            }
+                        } else {
+                            let number = format(format_args!("{}", index + 1));
+                            label(
+                                &mut band,
+                                number.text(),
+                                (col * 40 + 20) as i32 - width(number.text()) / 2,
+                                Rgb565::WHITE,
+                            );
+                        }
+                    }
+
+                    flush(&mut spi, &mut cs, &mut dc, y as u8, &band).await;
+                }
+
+                preview_drawn = true;
+                calibration_visible = true;
+            }
+
+            Timer::after_millis(50).await;
+            continue;
+        }
+
+        preview_drawn = false;
+
         if calibration.get() == 1 {
             calibration.set(2);
             calibration_index = 0;
-            target_visible = false;
-            touch_down = true;
+            taps = 0;
+            rendered = None;
+            touch_down = false;
             released = false;
         }
 
-        if calibration.get() == 2 && !target_visible {
-            band.clear();
+        if calibration.get() == 2 && rendered != Some((calibration_index, taps)) {
+            let full = rendered.is_none_or(|(index, _)| index != calibration_index);
 
-            for y in (0..240).step_by(24) {
-                flush(&mut spi, &mut cs, &mut dc, y, &band).await;
+            let (tx, ty) = TARGETS[calibration_index];
+            let ty = ty as usize;
+
+            let start = if full { 0 } else { 144 };
+            let end = if full { 240 } else { 168 };
+
+            for y in (start..end).step_by(24) {
+                band.clear();
+
+                for py in 0..24usize {
+                    let gy = y + py;
+
+                    for x in 0..320usize {
+                        let cross =
+                            (x.abs_diff(tx) <= 7 && gy == ty) || (x == tx && gy.abs_diff(ty) <= 7);
+
+                        let dx = if tx < 160 {
+                            x as i32 - tx as i32
+                        } else {
+                            tx as i32 - x as i32
+                        };
+
+                        let dy = if ty < 120 {
+                            gy as i32 - ty as i32
+                        } else {
+                            ty as i32 - gy as i32
+                        };
+
+                        let arrow = ((16..=48).contains(&dx) && dx.abs_diff(dy) <= 1)
+                            || (dx == 16 && (16..=30).contains(&dy))
+                            || (dy == 16 && (16..=30).contains(&dx));
+
+                        if cross || arrow {
+                            band.set(x, py, Rgb565::YELLOW);
+                        } else if x == 0 || x == 319 || gy == 0 || gy == 239 {
+                            band.set(x, py, Rgb565::new(6, 12, 6));
+                        }
+                    }
+                }
+
+                let message = match y {
+                    72 => format(format_args!("TOUCH THE CROSS")),
+                    96 => format(format_args!("CORNER {}/4", calibration_index + 1)),
+                    144 => format(format_args!("{}/10", taps)),
+                    _ => format(format_args!("")),
+                };
+
+                let text = message.text();
+                let x = (320 - width(text)) / 2;
+
+                label(&mut band, text, x, Rgb565::WHITE);
+
+                for (i, c) in text.chars().enumerate() {
+                    if c == '/' {
+                        for n in 0..16usize {
+                            band.set(
+                                x as usize + i * font::ADVANCE + 11 - n / 2,
+                                4 + n,
+                                Rgb565::WHITE,
+                            );
+                        }
+                    }
+                }
+
+                flush(&mut spi, &mut cs, &mut dc, y as u8, &band).await;
             }
 
-            let (x, y) = TARGETS[calibration_index];
-
-            for i in 0..21 {
-                band.set(x - 10 + i, 12, Rgb565::WHITE);
-                band.set(x, 2 + i, Rgb565::WHITE);
-            }
-
-            flush(&mut spi, &mut cs, &mut dc, y - 12, &band).await;
-
-            target_visible = true;
+            rendered = Some((calibration_index, taps));
             calibration_visible = true;
         }
 
         // Touch input
-        if touch.irq.is_low() {
+        let (pressed, sample) = touch.calibration_read(&mut spi);
+
+        if pressed {
             released = false;
 
-            if !touch_down && let Some(raw) = touch.read(&mut spi) {
+            if !touch_down && let Some(raw) = sample {
                 touch_down = true;
                 on_touch(raw);
 
-                if calibration.get() == 2 && target_visible {
-                    points[calibration_index] = [raw[0], raw[1]];
-                    calibration_index += 1;
-                    target_visible = false;
+                if calibration.get() == 2 && rendered == Some((calibration_index, taps)) {
+                    samples[calibration_index][taps as usize] = [raw[0], raw[1]];
 
-                    if calibration_index == TARGETS.len() {
-                        calibration_points.set(Some(points));
-                        calibration.set(3);
+                    taps += 1;
+
+                    if taps == 10 {
+                        calibration_index += 1;
+                        taps = 0;
+
+                        if calibration_index == TARGETS.len() {
+                            calibration_points.set(Some(outermost(&samples)));
+                            calibration.set(3);
+                        }
                     }
                 }
             }
@@ -392,7 +799,7 @@ pub async fn run(
 
             let text = match now {
                 Some(dt) => format(format_args!(
-                    "{:02}{}{:02}  {:02}.{:02}.{:04}  {}",
+                    "{:02}{}{:02}  {:02}.{:02}.{:02}  {}",
                     dt.hour,
                     if dt.second.is_multiple_of(2) {
                         ":"
@@ -402,10 +809,10 @@ pub async fn run(
                     dt.minute,
                     dt.day,
                     dt.month,
-                    dt.year,
+                    dt.year % 100,
                     dt.weekday_name()
                 )),
-                None => format(format_args!("--:--  --.--.----  ---")),
+                None => format(format_args!("--:--  --.--.--  ---")),
             };
 
             label(
@@ -549,6 +956,10 @@ pub async fn run(
         let values = fresh.map(|(v, _)| v).unwrap_or([255; 3]);
         let current = (online, values, fresh.is_some());
 
+        if previous_load.is_none() {
+            previous_ha = None;
+        }
+
         if previous_load != Some(current) {
             for (i, (name, color)) in [
                 ("CPU", Rgb565::new(14, 49, 28)),
@@ -560,7 +971,7 @@ pub async fn run(
             {
                 band.clear();
 
-                if online {
+                if online && fresh.is_some() {
                     label(&mut band, name, 4, Rgb565::WHITE);
 
                     let value = values[i];
@@ -610,17 +1021,36 @@ pub async fn run(
                 ("", Rgb565::new(17, 52, 19))
             };
 
-            label(&mut band, message, (320 - width(message)) / 2, color);
-
-            flush(&mut spi, &mut cs, &mut dc, 200, &band).await;
+            if !message.is_empty() {
+                label(&mut band, message, (320 - width(message)) / 2, color);
+                flush(&mut spi, &mut cs, &mut dc, 88, &band).await;
+            }
+            settings_gear(&mut spi, &mut cs, &mut dc, Rgb565::new(27, 57, 29)).await;
             previous_load = Some(current);
+        }
+
+        let report = ha_status.get();
+        let status = report.map(|(s, _)| s);
+
+        let active = online && report.is_some_and(|(s, t)| s.active && t.elapsed().as_secs() < 15);
+
+        if previous_ha != Some((status, active)) {
+            home_assistant_footer(&mut spi, &mut cs, &mut dc, status, active).await;
+
+            previous_ha = Some((status, active));
+        }
+
+        if ANIMATED_BORDER && border_tick.elapsed().as_millis() >= 40 {
+            border_tick = Instant::now();
+            band.border_phase = band.border_phase.wrapping_add(2);
+
+            draw_border(&mut spi, &mut cs, &mut dc, &band).await;
         }
 
         if touch_down || touch.irq.is_low() {
             Timer::after_millis(20).await;
         } else {
-            embassy_futures::select::select(touch.irq.wait_for_low(), Timer::after_millis(250))
-                .await;
+            Timer::after_millis(40).await;
         }
     }
 }

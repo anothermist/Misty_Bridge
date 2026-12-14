@@ -24,6 +24,7 @@ export struct ScriptBindingRow { input: string, code: string, note: string, comm
 
 
 export struct FirmwareRow {
+    calibration-status: string,
     flash-usage: float,
     ram-usage: float,
     flash-text: string,
@@ -978,18 +979,31 @@ export component SettingsWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                 }
 
+                console-scroll-timer := Timer {
+                    interval: 50ms;
+                    running: false;
+
+                    triggered => {
+                        self.running = false;
+                        if root.console-auto-scroll {
+                            console-log.content-y = min(0px,
+                                console-log.visible-height - console-log.content-height);
+                        }
+                    }
+                }
+
                 console-log := TextEdit {
                     text: root.serial-log;
 
                     changed text => {
                         if root.console-auto-scroll {
-                            self.content-y = min(0px, self.visible-height - self.content-height);
+                            console-scroll-timer.running = true;
                         }
                     }
 
                     changed content-height => {
                         if root.console-auto-scroll {
-                            self.content-y = min(0px, self.visible-height - self.content-height);
+                            console-scroll-timer.running = true;
                         }
                     }
 
@@ -1857,10 +1871,25 @@ export component SettingsWindow inherits Window {
                 spacing: 12px;
 
 
-                Text {
-                    text: "Home Assistant";
-                    font-size: 20px;
-                    font-weight: 600;
+                HorizontalLayout {
+                    height: 28px;
+                    alignment: start;
+                    spacing: 8px;
+
+                    Image {
+                        width: 28px;
+                        height: 28px;
+                        source: root.ha-status == "Connected"
+                            ? @image-url("assets/icons/home-assistant.svg")
+                            : @image-url("assets/icons/home-assistant-offline.svg");
+                    }
+
+                    Text {
+                        text: "Home Assistant";
+                        font-size: 20px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
                 }
 
                 HorizontalLayout {
@@ -2403,6 +2432,45 @@ export component SettingsWindow inherits Window {
                 padding: 24px;
                 spacing: 8px;
                 alignment: start;
+
+                Text {
+                    text: "Display Calibration";
+                    font-size: 20px;
+                    font-weight: 600;
+                }
+
+                for item in root.firmware-rows: HorizontalLayout {
+                    height: 36px;
+                    spacing: 12px;
+
+                    Text {
+                        width: 320px;
+                        text: item.uid;
+                        vertical-alignment: center;
+                    }
+
+                    Button {
+                        width: 130px;
+                        text: "Calibrate";
+                        enabled: item.connected && !item.updating;
+                        clicked => {
+                            root.play-key-sound();
+                            root.send-command(item.uid, "TOUCH CAL START");
+                        }
+                    }
+
+
+
+                    Text {
+                        text: item.calibration-status;
+                        color: item.calibration-status == "Captured" ? #33d17a :
+                            item.calibration-status == "Required" ? #ff5f56 :
+                            item.calibration-status == "Running" ? #5294e2 :
+                            #999999;
+                        vertical-alignment: center;
+                    }
+                }
+
 
             }
         }

@@ -39,6 +39,39 @@ impl<'a> Touch<'a> {
         ])
     }
 
+    pub fn calibration_read(&mut self, spi: &mut Bus<'_>) -> (bool, Option<[u16; 4]>) {
+        let original = spi.get_current_config();
+        let mut slow = spi.get_current_config();
+        slow.frequency = Hertz(562_500);
+
+        if spi.set_config(&slow).is_err() {
+            return (true, None);
+        }
+
+        let first = self.sample(spi);
+        let second = self.sample(spi);
+
+        if spi.set_config(&original).is_err() {
+            return (true, None);
+        }
+
+        let (Some(a), Some(b)) = (first, second) else {
+            return (true, None);
+        };
+
+        let pressure = |v: [u16; 4]| v[2] >= 40 && v[3] > v[2] && v[2] + 4095 - v[3] >= 100;
+
+        let pressed = pressure(a) || pressure(b);
+
+        let stable =
+            pressure(a) && pressure(b) && a[0].abs_diff(b[0]) <= 200 && a[1].abs_diff(b[1]) <= 200;
+
+        (
+            pressed,
+            stable.then(|| core::array::from_fn(|i| (a[i] + b[i]) / 2)),
+        )
+    }
+
     pub fn read(&mut self, spi: &mut Bus<'_>) -> Option<[u16; 4]> {
         const TOUCH_ENABLED: bool = true;
 
