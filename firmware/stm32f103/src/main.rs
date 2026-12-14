@@ -575,7 +575,6 @@ async fn main(_spawner: Spawner) {
         }
     };
 
-    let gear_preview = Cell::new(false);
     let update_state = Cell::new(0u8);
     let pc_stats = display::Stats::new(None);
     let network = display::Network::new(None);
@@ -591,7 +590,6 @@ async fn main(_spawner: Spawner) {
             public_ip: &public_ip,
             ai_status: &ai_status,
             ha_status: &ha_status,
-            gear_preview: &gear_preview,
             stats: &pc_stats,
             network: &network,
             weather: &weather,
@@ -752,16 +750,6 @@ async fn main(_spawner: Spawner) {
                                     }
                                     _ => b"TOUCH CAL REQUIRED\n",
                                 },
-
-                                b"GEAR PREVIEW" => {
-                                    gear_preview.set(true);
-                                    b"OK GEAR PREVIEW\n"
-                                }
-
-                                b"GEAR PREVIEW OFF" => {
-                                    gear_preview.set(false);
-                                    b"OK GEAR PREVIEW OFF\n"
-                                }
 
                                 command if command.starts_with(b"PUBLIC ") => {
                                     if public_ip.borrow_mut().receive(&command[7..]).is_some() {

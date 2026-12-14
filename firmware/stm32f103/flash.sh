@@ -59,8 +59,14 @@ if (( size > 57344 )); then
     guard_options=(-c 'set uid [read_memory 0x1FFFF7E8 32 3]; if {[lindex $uid 0] != 0x0674FF51 || [lindex $uid 1] != 0x56517049 || [lindex $uid 2] != 0x87241231} {error "128 KiB Flash not verified for this controller"}')
 fi
 
+case "${MISTY_DEBUG_ADAPTER:-stlink}" in
+    stlink) adapter=(-f interface/stlink.cfg) ;;
+    jlink) adapter=(-f interface/jlink.cfg -c "transport select swd") ;;
+    *) echo "ERROR: Unsupported debug adapter" >&2; exit 1 ;;
+esac
+
 openocd \
-    -f interface/stlink.cfg \
+    "${adapter[@]}" \
     "${flash_options[@]}" \
     -f target/stm32f1x.cfg \
     -c "adapter speed 1000; init; reset halt" \

@@ -2,7 +2,6 @@ mod actions;
 mod firmware_check;
 mod firmware_update;
 mod general;
-mod gpu;
 mod ha_catalog;
 mod home_assistant;
 mod ir_links;

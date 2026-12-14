@@ -845,6 +845,17 @@ pub fn setup(
             String, (mpsc::Sender<String>, Arc<Vec<String>>)
         >::new();
 
+        type SentStatus = BTreeMap<
+            String, (mpsc::Sender<String>, String, Instant)
+        >;
+
+        let mut ha_sent = SentStatus::new();
+        let mut ai_sent = SentStatus::new();
+        let mut local_sent = SentStatus::new();
+
+        let mut local_cache = None::<String>;
+        let mut local_checked = None::<Instant>;
+
         let mut telemetry_tick = interval(Duration::from_secs(5));
         telemetry_tick.set_missed_tick_behavior(
             tokio::time::MissedTickBehavior::Skip
@@ -860,21 +871,67 @@ pub fn setup(
                                 .is_some_and(|v| v >= &semver::Version::new(0, 0, 3))
                     };
 
+                    for sent in [&mut ha_sent, &mut ai_sent, &mut local_sent] {
+                        sent.retain(|uid, (sender, _, _)| {
+                            sessions.get(uid).is_some_and(|session|
+                                supported(session)
+                                    && session.sender.same_channel(sender)
+                            )
+                        });
+                    }
+
+                    let send_status = |
+                        sent: &mut SentStatus,
+                        uid: &String,
+                        session: &Session,
+                        command: &String,
+                        period: Option<u64>,
+                    | {
+                        let due = sent.get(uid).is_none_or(|(_, old, time)| {
+                            old != command || period.is_some_and(|secs|
+                                time.elapsed() >= Duration::from_secs(secs)
+                            )
+                        });
+
+                        if due && session.sender.try_send(command.clone()).is_ok() {
+                            sent.insert(uid.clone(), (
+                                session.sender.clone(),
+                                command.clone(),
+                                Instant::now(),
+                            ));
+                        }
+                    };
+
                     let ha_command = ha.display_command();
                     let ai_command = ai.borrow().clone();
 
-                    for session in sessions.values().filter(|s| supported(s)) {
-                        let _ = session.sender.try_send(ha_command.clone());
-                        let _ = session.sender.try_send(ai_command.clone());
-                    }
+                    let new_session = sessions.iter().any(|(uid, session)|
+                        supported(session) && !local_sent.contains_key(uid)
+                    );
 
-                    if sessions.values().any(supported) {
+                    if sessions.values().any(supported)
+                        && (new_session || local_checked.is_none_or(|time|
+                            time.elapsed() >= Duration::from_secs(30)
+                        ))
+                    {
                         if let Ok(command) = tokio::task::spawn_blocking(
                             crate::public_ip::local_command
                         ).await {
-                            for session in sessions.values().filter(|s| supported(s)) {
-                                let _ = session.sender.try_send(command.clone());
-                            }
+                            local_cache = Some(command);
+                            local_checked = Some(Instant::now());
+                        }
+                    }
+
+                    for (uid, session) in &sessions {
+                        if !supported(session) {
+                            continue;
+                        }
+
+                        send_status(&mut ha_sent, uid, session, &ha_command, Some(10));
+                        send_status(&mut ai_sent, uid, session, &ai_command, Some(20));
+
+                        if let Some(command) = &local_cache {
+                            send_status(&mut local_sent, uid, session, command, None);
                         }
                     }
 

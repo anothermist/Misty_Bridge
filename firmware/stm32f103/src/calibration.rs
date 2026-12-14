@@ -46,5 +46,5 @@ pub fn valid(points: Points) -> bool {
 
 pub fn position(points: Points, raw: [u16; 2]) -> Option<[u16; 2]> {
     let p = project(points, raw)?;
-    Some([p[0].clamp(0, 319) as u16, p[1].clamp(0, 239) as u16])
+    Some([239 - p[1].clamp(0, 239) as u16, p[0].clamp(0, 319) as u16])
 }

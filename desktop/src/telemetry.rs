@@ -3,9 +3,8 @@ use std::fs;
 #[derive(Default)]
 pub struct Collector {
     previous_cpu: Option<(u64, u64)>,
-    gpu: Option<crate::gpu::Gpu>,
-    sums: [u32; 3],
-    counts: [u32; 3],
+    sums: [u32; 2],
+    counts: [u32; 2],
     samples: u32,
 }
 
@@ -76,9 +75,6 @@ impl Collector {
         for (i, value) in [
             usage,
             ram(),
-            self.gpu
-                .get_or_insert_with(crate::gpu::Gpu::detect)
-                .sample(),
         ]
         .into_iter()
         .enumerate()
@@ -95,7 +91,7 @@ impl Collector {
             return None;
         }
 
-        let values = std::array::from_fn::<_, 3, _>(|i| {
+        let values = std::array::from_fn::<_, 2, _>(|i| {
             if self.counts[i] == 0 {
                 "-".to_owned()
             } else {
@@ -104,9 +100,9 @@ impl Collector {
         });
 
         self.samples = 0;
-        self.sums = [0; 3];
-        self.counts = [0; 3];
+        self.sums = [0; 2];
+        self.counts = [0; 2];
 
-        Some(format!("STATS {} {} {}", values[0], values[1], values[2]))
+        Some(format!("STATS {} {}", values[0], values[1]))
     }
 }

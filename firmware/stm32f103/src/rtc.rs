@@ -42,7 +42,7 @@ impl DateTime {
     }
 
     pub fn weekday_name(self) -> &'static str {
-        ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][self.weekday()]
+        ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"][self.weekday()]
     }
 }
 
