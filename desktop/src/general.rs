@@ -73,6 +73,8 @@ struct Preferences {
     startup_delay: u32,
     enable_sounds: bool,
     action_sound: String,
+    enable_alarm_sounds: bool,
+    alarm_sound: String,
     enable_key_sounds: bool,
     key_sound: String,
     app_icon: String,
@@ -91,6 +93,8 @@ impl Default for Preferences {
             startup_delay: 30,
             enable_sounds: true,
             action_sound: "Default".into(),
+            enable_alarm_sounds: true,
+            alarm_sound: "Default".into(),
             enable_key_sounds: true,
             key_sound: "Click".into(),
             app_icon: "purple".into(),
@@ -105,6 +109,7 @@ pub struct General {
     path: PathBuf,
     config: Arc<Mutex<Preferences>>,
     audio: mpsc::SyncSender<SoundRequest>,
+    alarm_audio: mpsc::Sender<Option<usize>>,
     tray_ready: Arc<AtomicBool>,
 }
 
@@ -381,6 +386,9 @@ impl General {
         if !SOUNDS.contains(&config.action_sound.as_str()) {
             config.action_sound = "Default".into();
         }
+        if !SOUNDS.contains(&config.alarm_sound.as_str()) {
+            config.alarm_sound = "Default".into();
+        }
         if !SOUNDS.contains(&config.key_sound.as_str()) {
             config.key_sound = "Click".into();
         }
@@ -412,6 +420,32 @@ impl General {
                 atomic_write(&dest, data, 0o600)?;
             }
         }
+        // Each physical buzzer pulse starts the selected WAV; do not queue old pulses.
+        let (alarm_audio, alarm_requests) = mpsc::channel::<Option<usize>>();
+        let alarm_path = audio_path.clone();
+        thread::spawn(move || {
+            let mut child: Option<std::process::Child> = None;
+            loop {
+                match alarm_requests.recv_timeout(Duration::from_millis(100)) {
+                    Ok(index) => {
+                        if let Some(mut old) = child.take() { let _ = old.kill(); let _ = old.wait(); }
+                        let Some(index) = index else { continue; };
+                        let path = alarm_path.join(AUDIO_FILES[index]);
+                        child = ["paplay", "pw-play", "aplay"].into_iter().find_map(|program| {
+                            Command::new(program).arg(&path).stdin(Stdio::null())
+                                .stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
+                        });
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if child.as_mut().is_some_and(|p| p.try_wait().ok().flatten().is_some()) { child = None; }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        if let Some(mut old) = child.take() { let _ = old.kill(); let _ = old.wait(); }
+                        break;
+                    }
+                }
+            }
+        });
         let (audio, requests) = mpsc::sync_channel::<SoundRequest>(8);
         thread::spawn(move || {
             while let Ok(request) = requests.recv() {
@@ -439,6 +473,7 @@ impl General {
                 path,
                 config: Arc::new(Mutex::new(config)),
                 audio,
+                alarm_audio,
                 tray_ready: Arc::new(AtomicBool::new(false)),
             },
         )))
@@ -466,11 +501,10 @@ impl General {
             &serde_json::to_vec_pretty(&next)?,
             0o600,
         )?;
-        if next.autostart != previous.autostart
+        if (next.autostart != previous.autostart
             || next.app_icon != previous.app_icon
-            || next.custom_icon != previous.custom_icon
-        {
-            if let Err(e) = sync_launcher(&next).and_then(|_| sync_autostart(&next)) {
+            || next.custom_icon != previous.custom_icon)
+            && let Err(e) = sync_launcher(&next).and_then(|_| sync_autostart(&next)) {
                 let _ = sync_launcher(&previous);
                 let _ = sync_autostart(&previous);
                 atomic_write(
@@ -480,7 +514,6 @@ impl General {
                 )?;
                 return Err(e);
             }
-        }
         *current = next;
         Ok(())
     }
@@ -498,6 +531,10 @@ impl General {
             window.set_general_custom_icon(custom_image(&p));
         }
         window.set_general_app_icon(icon_index(&p.app_icon) as i32);
+        window.set_general_alarm_sounds(p.enable_alarm_sounds);
+        window.set_general_alarm_sound(
+            SOUNDS.iter().position(|v| *v == p.alarm_sound.as_str()).unwrap_or(0) as i32,
+        );
         window.set_general_key_sounds(p.enable_key_sounds);
         window.set_general_key_sound(
             SOUNDS
@@ -528,6 +565,11 @@ impl General {
                 .get(window.get_general_app_icon() as usize)
                 .unwrap_or(&ICON_STYLES[2])
                 .to_string(),
+            enable_alarm_sounds: window.get_general_alarm_sounds(),
+            alarm_sound: SOUNDS
+                .get(window.get_general_alarm_sound() as usize)
+                .unwrap_or(&SOUNDS[0])
+                .to_string(),
             enable_key_sounds: window.get_general_key_sounds(),
             key_sound: SOUNDS
                 .get(window.get_general_key_sound() as usize)
@@ -554,6 +596,8 @@ impl General {
     }
 
     pub fn play_key(&self) {
+        self.stop_alarm_audio();
+        crate::serial::alarm_link::stop_all();
         let p = self.get();
         if p.enable_key_sounds {
             let index = SOUNDS
@@ -565,6 +609,18 @@ impl General {
                 feedback: None,
             });
         }
+    }
+
+    pub fn play_alarm_pulse(&self) {
+        let p = self.get();
+        if p.enable_alarm_sounds {
+            let index = SOUNDS.iter().position(|v| *v == p.alarm_sound.as_str()).unwrap_or(0);
+            let _ = self.alarm_audio.send(Some(index));
+        }
+    }
+
+    pub fn stop_alarm_audio(&self) {
+        let _ = self.alarm_audio.send(None);
     }
 
     pub fn play_action(&self) {
@@ -680,6 +736,22 @@ impl General {
             if let Some(w) = weak.upgrade() {
                 w.set_general_delay((g.get().startup_delay as i32 + delta).clamp(0, 300));
                 g.save_ui(&w, true);
+            }
+        });
+        let g = self.clone();
+        let weak = window.as_weak();
+        window.on_test_alarm_sound(move || {
+            if let Some(w) = weak.upgrade() {
+                g.stop_alarm_audio();
+                crate::serial::alarm_link::stop_all();
+                let index = (w.get_general_alarm_sound() as usize).min(SOUNDS.len() - 1);
+                match g.audio.try_send(SoundRequest {
+                    index,
+                    feedback: Some(w.as_weak()),
+                }) {
+                    Ok(()) => w.set_general_status("".into()),
+                    Err(e) => w.set_general_status(format!("Sound test failed: {e}").into()),
+                }
             }
         });
         let g = self.clone();

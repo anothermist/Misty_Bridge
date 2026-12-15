@@ -4,6 +4,68 @@ use std::{collections::BTreeMap, fs, path::PathBuf};
 
 pub type Sources = Vec<(String, String)>;
 
+pub struct MacroEdit<'a> {
+    pub op: i32,
+    pub step: i32,
+    pub index: i32,
+    pub value: &'a str,
+    pub key: &'a str,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct MacroActionView {
+    pub key: String,
+    pub category: String,
+    pub target: String,
+    pub action: String,
+}
+
+fn action_view(key: &str, sources: &Sources) -> MacroActionView {
+    let label = sources.iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, label)| label.as_str());
+
+    let body = label.and_then(|s| {
+        s.split_once(" / ").map(|(_, body)| body)
+    });
+
+    let kind = key.split('|').next().unwrap_or("");
+
+    let category = match kind {
+        "home" => "Home Assistant",
+        "computer" => "Computer",
+        "script" => "Scripts",
+        _ => "Unknown",
+    };
+
+    let (target, action) = if kind == "home" {
+        body.and_then(|s| s.rsplit_once(" / "))
+            .unwrap_or_else(|| {
+                if let Some(body) = body {
+                    (body, "Run")
+                } else {
+                    let mut parts = key.rsplit('|');
+                    let action = parts.next().unwrap_or("");
+                    let target = parts.next().unwrap_or(key);
+                    (target, action)
+                }
+            })
+    } else {
+        (body.unwrap_or(key), "Run")
+    };
+
+    MacroActionView {
+        key: key.to_owned(),
+        category: category.into(),
+        target: target.into(),
+        action: if label.is_some() {
+            action.into()
+        } else {
+            format!("{action} - Unavailable")
+        },
+    }
+}
+
 fn default_steps() -> Vec<Vec<String>> {
     vec![Vec::new()]
 }
@@ -24,7 +86,7 @@ pub struct MacroRow {
     pub name: String,
     pub cycle: bool,
     pub position: String,
-    pub steps: Vec<Vec<String>>,
+    pub steps: Vec<Vec<MacroActionView>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -45,8 +107,17 @@ pub fn sources(bindings: &Bindings, scripts: &NamedScripts) -> Sources {
     let (home, computer) = bindings.tray_sources();
     let mut result = Vec::new();
 
+    for (group, name) in crate::ha_catalog::GROUP_LABELS.iter().enumerate() {
+        for &label in crate::ha_catalog::GROUP_ACTIONS.iter().skip(1) {
+            result.push((
+                format!("home|group|{group}|{label}"),
+                format!("Home Assistant / {name} / {label}"),
+            ));
+        }
+    }
+
     for (name, key) in home {
-        result.push((format!("home|{key}"), format!("Assistant / {name}")));
+        result.push((format!("home|{key}"), format!("Home Assistant / {name}")));
     }
 
     for (name, key) in computer {
@@ -63,8 +134,75 @@ pub fn sources(bindings: &Bindings, scripts: &NamedScripts) -> Sources {
     result
 }
 
+pub fn sources_with_catalog(
+    bindings: &Bindings,
+    scripts: &NamedScripts,
+    catalog: &crate::ha_catalog::Catalog,
+) -> Sources {
+    let mut result = sources(bindings, scripts);
+
+    for target in &catalog.targets {
+        for action in &target.actions {
+            result.push((
+                format!(
+                    "home|direct|{}|{}|{}",
+                    catalog.server, target.entity, action.service
+                ),
+                format!(
+                    "Home Assistant / {} / {}",
+                    target.label.strip_suffix(
+                        &format!(" ({})", target.entity)
+                    ).unwrap_or(target.label.as_str()),
+                    action.label
+                ),
+            ));
+        }
+    }
+
+    result
+}
+
 fn resolve(key: &str) -> Result<TrayAction, String> {
     let (kind, value) = key.split_once('|').ok_or("Invalid macro action")?;
+
+    if kind == "home" {
+        if let Some(value) = value.strip_prefix("direct|") {
+            let mut parts = value.split('|');
+            let server = parts.next().ok_or("Missing server")?;
+            let entity = parts.next().ok_or("Missing entity")?;
+            let service = parts.next().ok_or("Missing service")?;
+
+            if server.is_empty()
+                || entity.is_empty()
+                || service.is_empty()
+                || parts.next().is_some()
+            {
+                return Err("Invalid direct action".into());
+            }
+
+            return Ok(TrayAction::Direct(crate::actions::DirectBinding {
+                server: server.into(),
+                entity: entity.into(),
+                service: service.into(),
+            }));
+        }
+
+        if let Some(value) = value.strip_prefix("group|") {
+            let (group, label) = value.split_once('|')
+                .ok_or("Invalid group action")?;
+
+            let rf2 = match group {
+                "0" => false,
+                "1" => true,
+                _ => return Err("Invalid control group".into()),
+            };
+
+            let action = crate::actions::Action::from_label(label)
+                .ok_or("Invalid group action")?;
+
+            return Ok(TrayAction::Group { action, rf2 });
+        }
+    }
 
     if kind == "script" {
         return Ok(TrayAction::NamedScript { id: value.into() });
@@ -90,6 +228,10 @@ fn next_step(
 ) -> Result<usize, String> {
     if count == 0 {
         return Err("No steps".into());
+    }
+
+    if count == 1 {
+        return Ok(0);
     }
 
     match (current, increase) {
@@ -135,6 +277,18 @@ impl Store {
         Ok(())
     }
 
+    pub fn action_mode(&self, id: &str) -> &'static str {
+        let Some(item) = self.items.iter().find(|item| item.id.to_string() == id) else {
+            return "Unavailable";
+        };
+        match (item.steps.len(), item.cycle) {
+            (0, _) => "Unavailable",
+            (1, _) => "Run",
+            (2, true) => "Toggle",
+            _ => "Directional",
+        }
+    }
+
     pub fn choices(&self) -> Vec<(String, String)> {
         self.items
             .iter()
@@ -161,13 +315,7 @@ impl Store {
                         .iter()
                         .map(|step| {
                             step.iter()
-                                .map(|key| {
-                                    sources
-                                        .iter()
-                                        .find(|(k, _)| k == key)
-                                        .map(|(_, label)| label.clone())
-                                        .unwrap_or_else(|| format!("Unavailable: {key}"))
-                                })
+                                .map(|key| action_view(key, sources))
                                 .collect()
                         })
                         .collect(),
@@ -180,13 +328,10 @@ impl Store {
     pub fn edit_row(
         &mut self,
         id: &str,
-        op: i32,
-        step: i32,
-        index: i32,
-        value: &str,
-        key: &str,
+        edit: MacroEdit<'_>,
         sources: &Sources,
     ) -> Result<Vec<TrayAction>, String> {
+        let MacroEdit { op, step, index, value, key } = edit;
         if op == 14 {
             if !sources.iter().any(|(k, _)| k == key) {
                 return Err("Select an action".into());
@@ -209,7 +354,7 @@ impl Store {
 
         self.step = step.max(0) as usize;
 
-        self.edit(op, index, if op == 5 { key } else { value }, "", sources)
+        self.edit(op, index, if matches!(op, 5 | 16) { key } else { value }, "", sources)
     }
 
     fn edit(
@@ -253,17 +398,22 @@ impl Store {
             general::atomic_write(&counter, id.to_string().as_bytes(), 0o600)
                 .map_err(|e| e.to_string())?;
 
-            if !sources.iter().any(|(key, _)| key == first_key) {
-                return Err("Select an action".into());
+            if !first_key.is_empty() {
+                if !sources.iter().any(|(key, _)| key == first_key) {
+                    return Err("Select an action".into());
+                }
+                resolve(first_key)?;
             }
-
-            resolve(first_key)?;
 
             next.push(Macro {
                 id,
                 name: name.into(),
                 cycle: false,
-                steps: vec![vec![first_key.to_owned()]],
+                steps: if first_key.is_empty() {
+                    vec![Vec::new()]
+                } else {
+                    vec![vec![first_key.to_owned()]]
+                },
             });
 
             self.save(next)?;
@@ -273,10 +423,52 @@ impl Store {
         }
 
         let selected = self.selected.ok_or("Select a macro")?;
+        if op == 15 {
+            let name = value.trim();
+
+            if name.is_empty() || name.chars().any(char::is_control) {
+                return Err("Invalid name".into());
+            }
+
+            if next.iter().enumerate().any(|(i, m)| {
+                i != selected && m.name == name
+            }) {
+                return Err("Name already exists".into());
+            }
+
+            next.get_mut(selected)
+                .ok_or("Macro not found")?
+                .name = name.to_owned();
+
+            self.save(next)?;
+            return Ok(Vec::new());
+        }
+
+        if op == 15 {
+            let name = value.trim();
+
+            if name.is_empty() || name.chars().any(char::is_control) {
+                return Err("Invalid name".into());
+            }
+
+            if next.iter().enumerate().any(|(i, m)| {
+                i != selected && m.name == name
+            }) {
+                return Err("Name already exists".into());
+            }
+
+            next.get_mut(selected)
+                .ok_or("Macro not found")?
+                .name = name.to_owned();
+
+            self.save(next)?;
+            return Ok(Vec::new());
+        }
+
         let item = next.get_mut(selected).ok_or("Macro not found")?;
         let id = item.id;
 
-        if matches!(op, 8 | 9 | 10) {
+        if matches!(op, 8..=10) {
             let target = if op == 8 {
                 self.step
             } else {
@@ -297,7 +489,9 @@ impl Store {
             let actions = step
                 .iter()
                 .map(|key| {
-                    if !sources.iter().any(|(k, _)| k == key) {
+                    if !sources.iter().any(|(k, _)| k == key)
+                        && !key.starts_with("home|direct|")
+                    {
                         return Err("Action unavailable".into());
                     }
                     resolve(key)
@@ -343,6 +537,21 @@ impl Store {
                     .get_mut(self.step)
                     .ok_or("Select a step")?
                     .push(value.into());
+            }
+            16 => {
+                if !sources.iter().any(|(key, _)| key == value) {
+                    return Err("Select an action".into());
+                }
+
+                resolve(value)?;
+
+                let action = item.steps
+                    .get_mut(self.step)
+                    .ok_or("Select a step")?
+                    .get_mut(index as usize)
+                    .ok_or("Action not found")?;
+
+                *action = value.into();
             }
             6 | 12 | 13 => {
                 let step = item.steps.get_mut(self.step).ok_or("Select a step")?;
@@ -390,6 +599,8 @@ mod tests {
 
     #[test]
     fn cycle_steps() {
+        assert_eq!(next_step(Some(0), 1, true, false).unwrap(), 0);
+        assert_eq!(next_step(Some(0), 1, false, false).unwrap(), 0);
         assert_eq!(next_step(None, 2, true, true).unwrap(), 0);
         assert_eq!(next_step(Some(0), 2, true, true).unwrap(), 1);
         assert_eq!(next_step(Some(1), 2, true, true).unwrap(), 0);

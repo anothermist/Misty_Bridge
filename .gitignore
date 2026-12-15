@@ -7,3 +7,11 @@
 *.log
 /dist/
 *.bak.*
+
+# Local backups
+*.bak
+/misty-*.py
+/misty-*.patch
+/*EEPROM*.bin
+
+__pycache__/

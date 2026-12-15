@@ -8,6 +8,7 @@ mod bme280;
 mod bootloader;
 mod calibration;
 mod display;
+mod display_profile;
 mod eeprom;
 mod hid;
 mod ir;
@@ -77,7 +78,7 @@ async fn main(_spawner: Spawner) {
 
     // SPI1 master
     let mut spi_config = embassy_stm32::spi::Config::default();
-    spi_config.frequency = Hertz(36_000_000);
+    spi_config.frequency = Hertz(display_profile::SPI_HZ);
 
     let spi = embassy_stm32::spi::Spi::new_blocking(p.SPI1, p.PA5, p.PA7, p.PA6, spi_config);
 
@@ -132,7 +133,24 @@ async fn main(_spawner: Spawner) {
 
     let data_events = Channel::<NoopRawMutex, ([u8; 137], usize), 4>::new();
 
-    let _ir_tx = Output::new(p.PA8, Level::Low, Speed::Low);
+    let ir_pin = PwmPin::<peripherals::TIM1, Ch1, AfioRemap<0>>::new(
+        p.PA8, OutputType::PushPull
+    );
+
+    let mut ir_pwm = SimplePwm::new(
+        p.TIM1,
+        Some(ir_pin),
+        None,
+        None,
+        None,
+        Hertz(38_000),
+        CountingMode::EdgeAlignedUp,
+    );
+
+    ir_pwm.ch1().set_duty_cycle_percent(0);
+    ir_pwm.ch1().enable();
+
+    let ir_transmitting = Cell::new(false);
 
     // Force USB re-enumeration.
     {
@@ -288,12 +306,21 @@ async fn main(_spawner: Spawner) {
         &ir_code,
         &ir_activity,
         &ir_known,
+        &ir_transmitting,
         &control,
     );
 
     let receiver = radio::monitor(rf_inputs, &active, &activity, &events, &control);
 
     let touch_beep = Cell::new(Instant::now());
+    let alarm_beep = Cell::new(None::<(Instant, u16, u8, u8, Option<Instant>)>);
+    let alarm_cancel = Cell::new(0u32);
+    let stop_alarm = || {
+        if alarm_beep.take().is_some() {
+            alarm_cancel.set(alarm_cancel.get().wrapping_add(1));
+            if control.dtr() { let _ = events.try_send(b"BUZZER END\n"); }
+        }
+    };
 
     let status = async {
         let mut last_ir = ir_activity.get();
@@ -301,6 +328,9 @@ async fn main(_spawner: Spawner) {
         let mut was_connected = false;
         let mut sound_started = None;
         let mut sounding = false;
+        let mut last_alarm_pulse = None::<(Instant, u64)>;
+        let mut last_rf = active.get();
+        let mut last_touch = touch_beep.get();
 
         loop {
             let now = Instant::now();
@@ -327,12 +357,40 @@ async fn main(_spawner: Spawner) {
                 None => false,
             };
 
+            let rf = active.get();
+            if rf & !last_rf != 0 || touch_beep.get() != last_touch {
+                stop_alarm();
+            }
+            last_rf = rf;
+            last_touch = touch_beep.get();
             if ir_activity.get() != last_ir {
+                stop_alarm();
                 last_ir = ir_activity.get();
                 ir_beep_until = now + Duration::from_millis(45);
             }
 
-            let sound = sound || now < ir_beep_until || now < touch_beep.get();
+            let alarm_sound = if let Some((start, duration, count, output, scheduled)) = alarm_beep.get() {
+                let elapsed = now.as_millis().saturating_sub(start.as_millis());
+                let period = u64::from(duration) + 250;
+                if scheduled.map_or_else(
+                    || elapsed >= period * u64::from(count) - 250,
+                    |deadline| now >= deadline,
+                ) {
+                    alarm_beep.set(None);
+                    if connected && output != 2 { let _ = events.try_send(b"BUZZER END\n"); }
+                    false
+                } else {
+                    let on = elapsed % period < u64::from(duration);
+                    let pulse = (start, elapsed / period);
+                    if on && last_alarm_pulse != Some(pulse) {
+                        last_alarm_pulse = Some(pulse);
+                        if connected && output != 2 { let _ = events.try_send(b"BUZZER PULSE\n"); }
+                    }
+                    on && output != 1
+                }
+            } else { last_alarm_pulse = None; false };
+            let sound = if alarm_beep.get().is_some() { alarm_sound }
+                else { sound || now < ir_beep_until || now < touch_beep.get() };
 
             if sound != sounding {
                 sounding = sound;
@@ -410,11 +468,11 @@ async fn main(_spawner: Spawner) {
                     }
                 }
                 Either::First(Either::Second(code)) => {
-                    let mut packet = *b"IR1 HASH 00000000 PRESS\n";
+                    let mut packet = *b"IR1 NEC 00000000 PRESS\n";
                     let hex = b"0123456789ABCDEF";
 
                     for i in 0..8 {
-                        packet[9 + i] = hex[((code >> ((7 - i) * 4)) & 15) as usize];
+                        packet[8 + i] = hex[((code >> ((7 - i) * 4)) & 15) as usize];
                     }
 
                     if control.dtr() {
@@ -474,6 +532,7 @@ async fn main(_spawner: Spawner) {
 
     let i2c = embassy_sync::mutex::Mutex::<NoopRawMutex, _>::new(i2c);
     let clock = Cell::new(None::<rtc::DateTime>);
+    let alarm_revision = Cell::new(0u32);
 
     let calibration = Cell::new(0u8);
     let calibration_points = Cell::new(None::<calibration::Points>);
@@ -495,7 +554,25 @@ async fn main(_spawner: Spawner) {
         eeprom::load_color(&mut bus).unwrap_or(0xFF00FF)
     });
 
+    let eeprom_lease = Cell::new(None::<(Instant, u8, bool)>);
+    let reload_eeprom = |bus: &mut _| {
+        alarm_revision.set(alarm_revision.get().wrapping_add(1));
+        calibration_data.set(eeprom::load_calibration(bus));
+        calibration_points.set(None);
+        calibration.set(if calibration_data.get().is_some() { 0 } else { 1 });
+        display_color.set(eeprom::load_color(bus).unwrap_or(0xFF00FF));
+    };
     let bme_task = async {
+        let minute_key = |dt: rtc::DateTime| (dt.year, dt.month, dt.day, dt.hour, dt.minute);
+        let mut scan_minute = None;
+        let mut muted_minute = None;
+        let mut scan_index = eeprom::ALARM_COUNT;
+        let mut scan_chip = None;
+        let mut scan_retry = Instant::now();
+        let mut revision_seen = alarm_revision.get();
+        let mut cancel_seen = alarm_cancel.get();
+        let mut last_pressure_hour = None;
+        let mut pressure_revision = alarm_revision.get();
         let mut next_weather = Instant::now();
         let mut temperature = 0i32;
         let mut humidity = 0u32;
@@ -505,6 +582,19 @@ async fn main(_spawner: Spawner) {
         let mut attempts = 0u32;
 
         loop {
+            if eeprom_lease.get().is_some() {
+                let mut bus = i2c.lock().await;
+                if let Some((until, _, dirty)) = eeprom_lease.get() {
+                    if Instant::now() >= until {
+                        if dirty { reload_eeprom(&mut bus); }
+                        eeprom_lease.set(None);
+                    } else {
+                        drop(bus);
+                        Timer::after_millis(100).await;
+                        continue;
+                    }
+                }
+            }
             if calibration.get() == 3
                 && let Some(points) = calibration_points.take()
             {
@@ -512,6 +602,10 @@ async fn main(_spawner: Spawner) {
                     calibration.set(5);
                 } else {
                     let mut bus = i2c.lock().await;
+                    if eeprom_lease.get().is_some() {
+                        calibration_points.set(Some(points));
+                        continue;
+                    }
 
                     if eeprom::save_calibration(&mut bus, points).await.is_some() {
                         calibration_data.set(Some(points));
@@ -524,7 +618,45 @@ async fn main(_spawner: Spawner) {
 
             {
                 let mut bus = i2c.lock().await;
+                if eeprom_lease.get().is_some() { continue; }
                 clock.set(rtc::read(&mut bus));
+                if cancel_seen != alarm_cancel.get() {
+                    muted_minute = clock.get().map(minute_key);
+                    cancel_seen = alarm_cancel.get();
+                }
+                if let Some(dt) = clock.get() {
+                    let key = minute_key(dt);
+                    if scan_minute != Some(key) || revision_seen != alarm_revision.get()
+                        || (scan_chip.is_none() && Instant::now() >= scan_retry) {
+                        scan_retry = Instant::now() + Duration::from_secs(2);
+                        scan_minute = Some(key);
+                        revision_seen = alarm_revision.get();
+                        scan_index = 0;
+                        scan_chip = eeprom::configured_chip(&mut bus);
+                    }
+                    if let Some(chip) = scan_chip {
+                        // Four slots per 250 ms iteration: even 100 slots fit comfortably in a minute.
+                        for _ in 0..4 {
+                            if scan_index >= eeprom::ALARM_COUNT { break; }
+                            let index = scan_index;
+                            scan_index += 1;
+                            if let Some(alarm) = eeprom::alarm_at(&mut bus,chip,index)
+                                && alarm.due(dt) {
+                                    let fired = alarm.fired(dt);
+                                    if eeprom::save_alarm(&mut bus,chip,index,fired).await.is_some()
+                                        && cancel_seen == alarm_cancel.get()
+                                        && muted_minute != Some(key) && alarm_beep.get().is_none() {
+                                        alarm_beep.set(Some((Instant::now(),alarm.duration,alarm.count,alarm.output,
+                                            Some(Instant::now()+Duration::from_secs(60)))));
+                                    }
+                                }
+                        }
+                    }
+                }
+                if pressure_revision != alarm_revision.get() {
+                    pressure_revision = alarm_revision.get();
+                    last_pressure_hour = None;
+                }
 
                 if Instant::now() >= next_weather {
                     if let Some(r) = bme280::read(&mut bus).await {
@@ -544,6 +676,13 @@ async fn main(_spawner: Spawner) {
                         humidity += r.humidity;
                         pressure += r.pressure;
                         samples += 1;
+                        if let Some(dt) = clock.get() {
+                            let hour = eeprom::pressure_hour(dt);
+                            if last_pressure_hour != Some(hour)
+                                && eeprom::record_pressure(&mut bus,hour,r.pressure).await.is_some() {
+                                    last_pressure_hour = Some(hour);
+                                }
+                        }
                     }
 
                     attempts += 1;
@@ -660,7 +799,33 @@ async fn main(_spawner: Spawner) {
                         let response: &[u8] = if overflow {
                             b"ERR COMMAND TOO LONG\n"
                         } else {
-                            match &line[..length] {
+                            let command = &line[..length];
+                            // Read-only polling and automatic telemetry must not acknowledge alarms.
+                            let service = matches!(command, b"INFO" | b"PING" | b"BOOTLOADER INFO" | b"MEM INFO" | b"BME READ" | b"BME INFO" | b"RTC READ" | b"RTC INFO" | b"NET INFO" | b"I2C INFO" | b"TOUCH CAL INFO" | b"DISPLAY INFO" | b"DISPLAY COLOR INFO" | b"EEPROM INFO" | b"ALARM INFO")
+                                || [b"STATS ".as_slice(), b"NET ", b"PUBLIC ", b"AI STATUS ", b"HA STATUS ", b"RTC SET ", b"IR KNOWN ", b"UART TX [Bridge Log] ", b"EEPROM READ ", b"ALARM GET ", b"BUZZER PLAY "].iter().any(|prefix| command.starts_with(prefix))
+                                || (command.starts_with(b"ALARM RPC ") && core::str::from_utf8(command).ok().is_some_and(|s| matches!(s.split_whitespace().nth(3), Some("LIST" | "CAPACITY" | "EINFO" | "EREAD" | "EWRITE"))));
+                            if !command.is_empty() && !service { stop_alarm(); }
+                            match command {
+                                command if eeprom::transfer_op(command).is_some() => {
+                                    let result = {
+                                        let mut bus = i2c.lock().await;
+                                        let result = eeprom::transfer_command(&mut bus, command, &eeprom_lease, calibration.get() == 3).await;
+                                        if eeprom::transfer_op(command) == Some("EEND")
+                                            && let Some((_, _, dirty)) = eeprom_lease.get() {
+                                                if dirty { reload_eeprom(&mut bus); }
+                                                eeprom_lease.set(None);
+                                            }
+                                        result
+                                    };
+                                    if let Some(frame) = result {
+                                        data_events.send(frame).await;
+                                        length = 0;
+                                        overflow = false;
+                                        continue;
+                                    }
+                                    b"ERR EEPROM\n"
+                                }
+                                command if eeprom_lease.get().is_some() && (command.starts_with(b"ALARM ") || command.starts_with(b"EEPROM WRITE ") || command.starts_with(b"DISPLAY COLOR SET ") || command == b"TOUCH CAL START") => b"ERR EEPROM BUSY\n",
                                 b"BOOTLOADER INFO" => match bootloader::version() {
                                     2 => b"BOOTLOADER MISTY V2\n",
                                     1 => b"BOOTLOADER MISTY V1\n",
@@ -778,6 +943,7 @@ async fn main(_spawner: Spawner) {
                                     }
                                 }
 
+                                b"DISPLAY INFO" => display_profile::INFO,
                                 b"DISPLAY COLOR INFO" => {
                                     data_events
                                         .send(eeprom::color_frame(display_color.get()))
@@ -843,6 +1009,34 @@ async fn main(_spawner: Spawner) {
                                     }
                                 }
 
+                                command if command.starts_with(b"BUZZER PLAY ") => {
+                                    if let Some((duration, count, output)) = eeprom::parse_beep(&command[12..]) {
+                                        stop_alarm();
+                                        alarm_beep.set(Some((Instant::now(), duration, count, output, None)));
+                                        b"OK BUZZER PLAY\n"
+                                    } else { b"ERR BUZZER PLAY\n" }
+                                }
+                                b"BUZZER STOP" => {
+                                    stop_alarm();
+                                    b"OK BUZZER STOP\n"
+                                }
+                                command if command.starts_with(b"ALARM ") => {
+                                    let result = {
+                                        let mut bus = i2c.lock().await;
+                                        let result = eeprom::alarm_command(&mut bus, command).await;
+                                        if result.is_some() && !service {
+                                            alarm_revision.set(alarm_revision.get().wrapping_add(1));
+                                        }
+                                        result
+                                    };
+                                    if let Some(frame) = result {
+                                        data_events.send(frame).await;
+                                        length = 0;
+                                        overflow = false;
+                                        continue;
+                                    }
+                                    b"ERR ALARM\n"
+                                }
                                 command if command.starts_with(b"EEPROM ") => {
                                     let result = {
                                         let mut bus = i2c.lock().await;
@@ -906,6 +1100,48 @@ async fn main(_spawner: Spawner) {
                                             }
                                         }
                                         None => b"ERR HID COMMAND\n",
+                                    }
+                                }
+                                command if command.starts_with(b"IR SEND NEC ") => {
+                                    let code = core::str::from_utf8(&command[12..])
+                                        .ok()
+                                        .filter(|s| s.len() == 8)
+                                        .and_then(|s| u32::from_str_radix(s, 16).ok());
+
+                                    if let Some(code) = code {
+                                        ir_transmitting.set(true);
+
+                                        ir_pwm.ch1().set_duty_cycle_percent(33);
+                                        Timer::after_micros(9000).await;
+                                        ir_pwm.ch1().set_duty_cycle_percent(0);
+                                        Timer::after_micros(4500).await;
+
+                                        for byte in code.to_be_bytes() {
+                                            for bit in 0..8 {
+                                                ir_pwm.ch1().set_duty_cycle_percent(33);
+                                                Timer::after_micros(560).await;
+                                                ir_pwm.ch1().set_duty_cycle_percent(0);
+
+                                                Timer::after_micros(
+                                                    if byte & (1 << bit) != 0 {
+                                                        1690
+                                                    } else {
+                                                        560
+                                                    }
+                                                ).await;
+                                            }
+                                        }
+
+                                        ir_pwm.ch1().set_duty_cycle_percent(33);
+                                        Timer::after_micros(560).await;
+                                        ir_pwm.ch1().set_duty_cycle_percent(0);
+
+                                        Timer::after_millis(20).await;
+                                        ir_transmitting.set(false);
+
+                                        b"OK IR SEND\n"
+                                    } else {
+                                        b"ERR IR SEND\n"
                                     }
                                 }
                                 command if command.starts_with(b"IR KNOWN ") => {

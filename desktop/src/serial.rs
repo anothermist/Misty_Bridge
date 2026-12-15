@@ -1,3 +1,6 @@
+#[path = "alarm_link.rs"]
+pub(crate) mod alarm_link;
+
 use crate::{
     SettingsWindow,
     actions::{self, Action, Bindings, DirectBinding, HomeRequest},
@@ -34,6 +37,7 @@ enum Mode {
 }
 
 enum Command {
+    IrCapture(bool),
     SetControllerEnabled(String, bool),
     FirmwareUpdate(String),
     SetUartLogMirror(bool),
@@ -48,6 +52,8 @@ enum Command {
     Refresh,
     Select(String),
     Send(String, String),
+    IrRecord(String, bool),
+    IrRepeat(String, String),
     SetHomeAction(String, String, String, String, String, bool),
     SetIrAction(String, String, String, String, bool, bool),
     SetScript(String, String, String, String, bool),
@@ -66,14 +72,18 @@ enum Event {
 }
 
 struct Session {
+    alarm_uid: String,
     calibration_status: &'static str,
     calibration_poll: Option<Instant>,
+    display_profile: Option<[String; 4]>,
+    display_poll: Option<Instant>,
     memory_report: Option<[u32; 4]>,
     memory_requested: bool,
     rtc_sync_sent: bool,
     bme_poll: Option<Instant>,
     bme_data: Option<(String, i32, u32, u32)>,
     bme_error: bool,
+    bme_received: Option<Instant>,
     firmware: crate::firmware_check::Check,
     id: u64,
     path: String,
@@ -84,6 +94,7 @@ struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        alarm_link::closed(&self.alarm_uid, self.id);
         self.task.abort();
     }
 }
@@ -157,17 +168,22 @@ fn mirror_frames(line: &str) -> Vec<String> {
     frames
 }
 
+struct DispatchContext<'a> {
+    action_tx: &'a mpsc::Sender<HomeRequest>,
+    modes: &'a mut crate::pc::Modes,
+    general: &'a crate::general::General,
+    log: &'a mut ConsoleLog,
+}
+
 fn dispatch(
     action: Action,
     direct: Option<DirectBinding>,
     rf2: bool,
     uid: &str,
     session: Option<&Session>,
-    action_tx: &mpsc::Sender<HomeRequest>,
-    modes: &mut crate::pc::Modes,
-    general: &crate::general::General,
-    log: &mut ConsoleLog,
+    context: DispatchContext<'_>,
 ) {
+    let DispatchContext { action_tx, modes, general, log } = context;
     let result: Result<String, String> = match action {
         Action::Pc(crate::pc::PcAction::ToggleMode) => modes
             .toggle(uid)
@@ -262,21 +278,17 @@ fn discover() -> Result<(Vec<String>, BTreeMap<String, String>), String> {
     }
 
     for port in ports {
-        if !port.port_name.starts_with("/dev/ttyS") {
-            if let Ok(real) = std::fs::canonicalize(&port.port_name) {
+        if !port.port_name.starts_with("/dev/ttyS")
+            && let Ok(real) = std::fs::canonicalize(&port.port_name) {
                 names.entry(real).or_insert_with(|| port.port_name.clone());
             }
-        }
 
-        if let SerialPortType::UsbPort(info) = port.port_type {
-            if info.vid == VID && info.pid == PID {
-                if let Some(uid) = info.serial_number {
-                    if !uid.is_empty() {
+        if let SerialPortType::UsbPort(info) = port.port_type
+            && info.vid == VID && info.pid == PID
+                && let Some(uid) = info.serial_number
+                    && !uid.is_empty() {
                         devices.entry(uid).or_insert(port.port_name);
                     }
-                }
-            }
-        }
     }
 
     if let Ok(entries) = std::fs::read_dir("/dev") {
@@ -284,13 +296,12 @@ fn discover() -> Result<(Vec<String>, BTreeMap<String, String>), String> {
             let name = entry.file_name();
             let name = name.to_string_lossy();
 
-            if name.starts_with("ttyUSB") || name.starts_with("ttyACM") {
-                if let Ok(real) = entry.path().canonicalize() {
+            if (name.starts_with("ttyUSB") || name.starts_with("ttyACM"))
+                && let Ok(real) = entry.path().canonicalize() {
                     names
                         .entry(real)
                         .or_insert_with(|| entry.path().to_string_lossy().into_owned());
                 }
-            }
         }
     }
 
@@ -332,6 +343,7 @@ async fn run_port(
             incoming = reader.next() => {
                 match incoming {
                     Some(Ok(line)) => {
+                        if controller && alarm_link::response(key, id, &line) { continue; }
                         if controller
                             && matches!(line.as_str(), "OK UART TX" | "ERR UART TX")
                             && uart_responses.pop_front() == Some(true)
@@ -371,7 +383,7 @@ async fn run_port(
                             uart_responses.push_back(mirrored);
                         }
 
-                        if mirrored {
+                        if mirrored || (controller && command.starts_with("ALARM RPC ")) {
                             continue;
                         }
 
@@ -480,6 +492,13 @@ fn home_model(rows: Vec<HomeRow>) -> ModelRc<crate::HomeBindingRow> {
     ))
 }
 
+pub struct SetupServices {
+    pub ha: Arc<Manager>,
+    pub ai: tokio::sync::watch::Receiver<String>,
+    pub public_ip: tokio::sync::watch::Receiver<Arc<Vec<String>>>,
+    pub scripts: crate::scripts::Scripts,
+}
+
 pub fn setup(
     window: &SettingsWindow,
     tray: &crate::BridgeTray,
@@ -487,11 +506,9 @@ pub fn setup(
     action_tx: mpsc::Sender<HomeRequest>,
     mut bindings: Bindings,
     general: crate::general::General,
-    ha: Arc<Manager>,
-    ai: tokio::sync::watch::Receiver<String>,
-    public_ip: tokio::sync::watch::Receiver<Arc<Vec<String>>>,
-    mut scripts: crate::scripts::Scripts,
+    services: SetupServices,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let SetupServices { ha, ai, public_ip, mut scripts } = services;
     let groups: Vec<(String, Vec<String>)> = crate::pc::GROUPS
         .iter()
         .map(|(name, items)| {
@@ -564,6 +581,46 @@ pub fn setup(
     });
 
     let sender = tx.clone();
+    let picker_window = window.as_weak();
+
+    window.on_macro_find_selection(move |key| {
+        use slint::Model as _;
+
+        if let Some(window) = picker_window.upgrade() {
+            let groups = window.get_macro_catalog_groups();
+
+            for ci in 0..groups.row_count() {
+                let Some(group) = groups.row_data(ci) else {
+                    continue;
+                };
+
+                for ti in 0..group.targets.row_count() {
+                    let Some(target) = group.targets.row_data(ti) else {
+                        continue;
+                    };
+
+                    for ai in 0..target.keys.row_count() {
+                        if target.keys.row_data(ai)
+                            .is_some_and(|k| k == key)
+                        {
+                            return crate::MacroSelection {
+                                category_index: ci as i32 + 1,
+                                target_index: ti as i32 + 1,
+                                action_index: ai as i32 + 1,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+
+        crate::MacroSelection {
+            category_index: 0,
+            target_index: 0,
+            action_index: 0,
+        }
+    });
+
     window.on_macro_command(move |id, op, step, index, value, key| {
         let _ = sender.send(Command::MacroEdit(
             id.to_string(),
@@ -703,6 +760,13 @@ pub fn setup(
     });
 
     let sender = tx.clone();
+    window.on_ir_capture_control({
+        let sender = tx.clone();
+        move |enabled| {
+            let _ = sender.send(Command::IrCapture(enabled));
+        }
+    });
+
     window.on_set_ir_action(move |uid, code, action, note, computer| {
         let _ = sender.send(Command::SetIrAction(
             uid.to_string(),
@@ -753,6 +817,52 @@ pub fn setup(
         let _ = sender.send(Command::SetControllerEnabled(uid.to_string(), enabled));
     });
 
+    let record_sender = tx.clone();
+    window.on_ir_record(move |uid, enabled| {
+        let _ = record_sender.send(Command::IrRecord(uid.to_string(), enabled));
+    });
+
+    let repeat_sender = tx.clone();
+    let repeat_weak = window.as_weak();
+    window.on_ir_transmit(move |code| {
+        if let Some(w) = repeat_weak.upgrade() {
+            let _ = repeat_sender.send(Command::IrRepeat(
+                w.get_action_uid().to_string(), code.to_string()
+            ));
+        }
+    });
+
+    let eeprom_weak = window.as_weak();
+    window.on_eeprom_transfer(move |uid, upload| {
+        let Some(w) = eeprom_weak.upgrade() else { return; };
+        if w.get_eeprom_busy() { return; }
+        let uid = uid.to_string();
+        let Some((_,_,size)) = alarm_link::eeprom_info(&uid) else {
+            w.set_eeprom_status("EEPROM not detected".into());
+            return;
+        };
+        let dialog = rfd::FileDialog::new().add_filter("EEPROM binary", &["bin"]);
+        let path = if upload { dialog.pick_file() } else {
+            dialog.set_file_name(format!("Misty-Bridge-{uid}-EEPROM.bin")).save_file()
+        };
+        let Some(path) = path else { return; };
+        if upload && rfd::MessageDialog::new().set_title("Restore EEPROM")
+            .set_description(format!("Replace all {size} bytes on {uid}, including alarms, calibration and barograph history? A backup will be saved first."))
+            .set_buttons(rfd::MessageButtons::OkCancel).show() != rfd::MessageDialogResult::Ok { return; }
+        w.set_eeprom_busy(true);
+        w.set_eeprom_status("Preparing EEPROM transfer...".into());
+        let weak = w.as_weak();
+        std::thread::spawn(move || {
+            let result = alarm_link::eeprom_transfer(&uid,&path,upload,|message| {
+                let _ = weak.upgrade_in_event_loop(move |w| w.set_eeprom_status(message.into()));
+            });
+            let _ = weak.upgrade_in_event_loop(move |w| {
+                w.set_eeprom_busy(false);
+                w.set_eeprom_status(result.unwrap_or_else(|e| format!("Error: {e}")).into());
+            });
+        });
+    });
+
     let script_reports = tx.clone();
     window.on_send_command(move |uid, command| {
         let _ = tx.send(Command::Send(uid.to_string(), command.to_string()));
@@ -788,7 +898,23 @@ pub fn setup(
 
         let mut last_rf = BTreeMap::<String, String>::new();
         let mut ir_seen = BTreeMap::<String, (String, Instant)>::new();
+        let mut ir_capture_enabled = true;
         let mut ir_verify = BTreeMap::<String, (String, u8)>::new();
+        struct IrRepeatState {
+            uid: String,
+            id: u64,
+            code: String,
+            next: Instant,
+            pending: Option<Instant>,
+            running: bool,
+        }
+        let mut ir_repeat: Option<IrRepeatState> = None;
+        let mut ir_repeat_tick = interval(Duration::from_millis(10));
+        ir_repeat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        let mut ir_record: Option<(String, Instant)> = None;
+        let mut ir_record_cooldown: Option<(String, Instant)> = None;
+
         let mut action_status = "".to_owned();
         let mut sessions = BTreeMap::<String, Session>::new();
         let mut errors = BTreeMap::<String, String>::new();
@@ -798,6 +924,7 @@ pub fn setup(
         let mut previous_ports = Vec::<String>::new();
 
         let mut previous_firmware_rows = None;
+        let mut previous_eeprom_rows = None;
 
         let disabled_file = port_file.with_file_name("disabled-controllers.json");
 
@@ -864,6 +991,46 @@ pub fn setup(
 
         loop {
             tokio::select! {
+                _ = ir_repeat_tick.tick(), if ir_repeat.is_some() => {
+                    let mut end = false;
+                    let mut message = None;
+                    if let Some(r) = ir_repeat.as_mut() {
+                        let now = Instant::now();
+                        let session = sessions.get(&r.uid)
+                            .filter(|s| s.connected && s.id == r.id);
+                        if session.is_none() {
+                            end = true;
+                            message = Some("Controller disconnected");
+                        } else if update.as_ref().is_some_and(|job| job.uid == r.uid) {
+                            end = true;
+                            message = Some("Firmware update");
+                        } else if r.pending.is_some_and(|deadline| now >= deadline) {
+                            end = true;
+                            if r.running { message = Some("IR response timeout"); }
+                        } else if r.pending.is_none() {
+                            if !r.running {
+                                end = true;
+                            } else if now >= r.next
+                                && let Some(session) = session
+                                && session.sender.try_send(
+                                    format!("IR SEND NEC {}", r.code)
+                                ).is_ok() {
+                                    r.pending = Some(now + Duration::from_secs(3));
+                                    r.next = now + Duration::from_millis(110);
+                                }
+                        }
+                    }
+                    if end {
+                        ir_repeat = None;
+                        let _ = weak.upgrade_in_event_loop(move |w| {
+                            w.set_ir_transmitting_code("".into());
+                            if let Some(message) = message {
+                                w.set_ir_tx_status(message.into());
+                            }
+                        });
+                    }
+                }
+
                 _ = telemetry_tick.tick() => {
                     let supported = |session: &Session| {
                         session.connected
@@ -913,14 +1080,12 @@ pub fn setup(
                         && (new_session || local_checked.is_none_or(|time|
                             time.elapsed() >= Duration::from_secs(30)
                         ))
-                    {
-                        if let Ok(command) = tokio::task::spawn_blocking(
+                        && let Ok(command) = tokio::task::spawn_blocking(
                             crate::public_ip::local_command
                         ).await {
                             local_cache = Some(command);
                             local_checked = Some(Instant::now());
                         }
-                    }
 
                     for (uid, session) in &sessions {
                         if !supported(session) {
@@ -951,8 +1116,8 @@ pub fn setup(
                         let sent = public_sent.get(uid)
                             .is_some_and(|(_, old)| Arc::ptr_eq(old, &frames));
 
-                        if !sent {
-                            if let Ok(permits) =
+                        if !sent
+                            && let Ok(permits) =
                                 session.sender.try_reserve_many(frames.len())
                             {
                                 for (permit, frame) in permits.zip(frames.iter()) {
@@ -964,7 +1129,6 @@ pub fn setup(
                                     (session.sender.clone(), frames.clone())
                                 );
                             }
-                        }
                     }
 
                     if sessions.values().any(supported) {
@@ -979,6 +1143,19 @@ pub fn setup(
                 }
 
                 _ = ticker.tick() => {
+                    if ir_record.as_ref().is_some_and(|(uid, until)| {
+                        Instant::now() >= *until
+                            || !sessions.get(uid).is_some_and(|s| s.connected)
+                    }) {
+                        ir_record = None;
+
+                        let _ = weak.upgrade_in_event_loop(move |w| {
+                            w.set_ir_recording(false);
+                            w.set_ir_tx_status("Recording ended: no NEC code".into());
+                        });
+                    }
+
+
                     let dfu = crate::firmware_update::scan();
 
                     for device in &dfu {
@@ -1056,15 +1233,19 @@ pub fn setup(
                                 )).await;
                             });
 
-                            sessions.insert(key, Session {
+                            sessions.insert(key.clone(), Session {
+                                alarm_uid: key,
         calibration_status: "Not reported",
         calibration_poll: None,
+        display_profile: None,
+        display_poll: None,
     memory_report: None,
     memory_requested: false,
     rtc_sync_sent: false,
                                 bme_poll: None,
                                 bme_data: None,
                                 bme_error: false,
+                                bme_received: None,
                                 firmware: crate::firmware_check::Check::new(),
                                 id,
                                 path,
@@ -1082,6 +1263,8 @@ pub fn setup(
                     let new_mode = match command {
 
                         Command::Tray(action) => {
+                            general.stop_alarm_audio();
+                            alarm_link::stop_all();
                             use crate::tray_actions::TrayAction;
                             match action {
 
@@ -1111,21 +1294,20 @@ pub fn setup(
                                             bindings.group_rf2(&uid, &input),
                                             &uid,
                                             sessions.get(&uid),
-                                            &action_tx,
-                                            &mut key_modes,
-                                            &general,
-                                            &mut log,
+                                            DispatchContext { action_tx: &action_tx, modes: &mut key_modes, general: &general, log: &mut log },
                                         );
                                     }
                                 }
 
                                 TrayAction::Direct(binding) => {
                                     dispatch(Action::Direct, Some(binding), false,
-                                        "TRAY", None, &action_tx,
-                                        &mut key_modes, &general, &mut log);
+                                        "TRAY", None, DispatchContext { action_tx: &action_tx, modes: &mut key_modes, general: &general, log: &mut log });
                                 }
-                                TrayAction::Group { .. }
-                                | TrayAction::Computer { .. } => {}
+                                TrayAction::Group { action, rf2 } => {
+                                    dispatch(action, None, rf2,
+                                        "MACRO", None, DispatchContext { action_tx: &action_tx, modes: &mut key_modes, general: &general, log: &mut log });
+                                }
+                                TrayAction::Computer { .. } => {}
                                 TrayAction::NamedScript { id } => {
                                     if let Some(entry) = named_scripts.get(&id) {
                                         let _ = run_script(
@@ -1266,7 +1448,7 @@ pub fn setup(
 
                         Command::SetControllerEnabled(uid, enabled) => {
                             if actions::valid_uid(&uid)
-                                && !update.as_ref().is_some_and(|job| job.uid == uid)
+                                && update.as_ref().is_none_or(|job| job.uid != uid)
                             {
                                 let mut next = disabled.clone();
 
@@ -1296,11 +1478,10 @@ pub fn setup(
 
                                         if !enabled {
                                             sessions.remove(&uid);
-                                        } else if mode != Mode::Auto {
-                                            if general.set_connect_enabled(true).is_ok() {
+                                        } else if mode != Mode::Auto
+                                            && general.set_connect_enabled(true).is_ok() {
                                                 mode = Mode::Auto;
                                             }
-                                        }
 
                                         ticker.reset_immediately();
                                     }
@@ -1339,18 +1520,32 @@ pub fn setup(
                             None
                         }
 
+                        Command::IrCapture(enabled) => {
+                            ir_capture_enabled = enabled;
+                            ir_verify.clear();
+                            action_status.clear();
+                            None
+                        }
+
                         Command::SetIrAction(uid, code, label, note, computer, test) => {
                             let result = (|| -> Result<(), String> {
                                 if !sessions.get(&uid).is_some_and(|s| s.connected) { return Err("Controller not connected".into()); }
                                 let input = actions::ir_key(&code).ok_or("Invalid IR code")?;
                                 let action = Action::from_label(&label).ok_or("Invalid action")?;
+                                let note = if note.trim().is_empty() {
+                                    label.clone()
+                                } else {
+                                    note
+                                };
+
                                 if action != Action::Disabled && matches!(action, Action::Pc(_)) != computer { return Err("Invalid action for this tab".into()); }
                                 let existing = if computer { bindings.get_pc(&uid, &input) } else { bindings.get(&uid, &input) };
                                 if action != Action::Disabled && existing == Action::Disabled && !ir_verify.get(&uid).is_some_and(|(code, count)| *count == 3 && actions::ir_key(code).as_deref() == Some(input.as_str())) {
                                     return Err("Confirm this IR code three times".into());
                                 }
+                                if test && action != Action::Disabled { dispatch(action, None, false, &uid, sessions.get(&uid), DispatchContext { action_tx: &action_tx, modes: &mut key_modes, general: &general, log: &mut log }); }
+                                if test { return Ok(()); }
                                 if computer { bindings.set_pc_ir(&uid, &input, action, &note) } else { bindings.set_ir(&uid, &input, action, &note) }.map_err(|e| e.to_string())?;
-                                if test && action != Action::Disabled { dispatch(action, None, false, &uid, sessions.get(&uid), &action_tx, &mut key_modes, &general, &mut log); }
                                 Ok(())
                             })();
                             action_status = result.err().unwrap_or_default();
@@ -1362,10 +1557,16 @@ pub fn setup(
                                 if !actions::valid_uid(&uid) || !sessions.get(&uid).is_some_and(|s| s.connected) {
                                     return Err("Controller not connected".into());
                                 }
-                                let is_ir = input.strip_prefix("IR1 HASH ").and_then(actions::ir_key).as_deref() == Some(input.as_str());
+                                let is_ir = input.strip_prefix("IR1 NEC ").and_then(actions::ir_key).as_deref() == Some(input.as_str());
                                 if !is_ir && !actions::INPUTS.contains(&input.as_str()) {
                                     return Err("Invalid input".into());
                                 }
+
+                                let note = if is_ir && note.trim().is_empty() {
+                                    format!("{target} / {label}")
+                                } else {
+                                    note
+                                };
                                 let existing = bindings.get(&uid, &input);
                                 if is_ir && existing == Action::Disabled {
                                     let confirmed = ir_verify.get(&uid).is_some_and(|(code, count)| {
@@ -1373,6 +1574,27 @@ pub fn setup(
                                     });
                                     if !confirmed { return Err("Confirm this IR code three times".into()); }
                                 }
+                                if test && is_ir {
+                                    let request = if let Some(group) = GROUP_LABELS.iter()
+                                        .position(|value| *value == target.as_str())
+                                    {
+                                        let action = Action::from_label(&label)
+                                            .filter(|a| !matches!(
+                                                a, Action::Pc(_) | Action::Direct | Action::Disabled
+                                            ))
+                                            .ok_or("Invalid group action")?;
+
+                                        HomeRequest::Group(action, group == 1)
+                                    } else {
+                                        HomeRequest::Direct(
+                                            ha.resolve_direct(&target, &label)?
+                                        )
+                                    };
+
+                                    return action_tx.try_send(request)
+                                        .map_err(|e| e.to_string());
+                                }
+
                                 if target == "Unassigned" && label == "Disabled" {
                                     let rf2 = bindings.group_rf2(&uid, &input);
                                     bindings.set_group(
@@ -1389,9 +1611,9 @@ pub fn setup(
                                     bindings.set_direct(&uid, &input, binding, &note).map_err(|e| e.to_string())
                                 }
                             })();
-                            if test && result.is_ok() {
+                            if test && result.is_ok() && !input.starts_with("IR1 NEC ") {
                                 let action = bindings.get(&uid, &input);
-                                if action != Action::Disabled { dispatch(action, bindings.direct(&uid, &input), bindings.group_rf2(&uid, &input), &uid, sessions.get(&uid), &action_tx, &mut key_modes, &general, &mut log); }
+                                if action != Action::Disabled { dispatch(action, bindings.direct(&uid, &input), bindings.group_rf2(&uid, &input), &uid, sessions.get(&uid), DispatchContext { action_tx: &action_tx, modes: &mut key_modes, general: &general, log: &mut log }); }
                             }
                             action_status = result.err().unwrap_or_default();
                             None
@@ -1436,11 +1658,13 @@ pub fn setup(
                         }
 
                         Command::MacroEdit(id, op, step, index, value, key) => {
-                            let sources = crate::macros::sources(
-                                &bindings, &named_scripts
-                            );
+                            let sources = crate::macros::sources_with_catalog(
+                &bindings, &named_scripts, &ha.catalog()
+            );
 
-                            match macro_store.edit_row(&id, op, step, index, &value, &key, &sources) {
+                            match macro_store.edit_row(&id, crate::macros::MacroEdit {
+                                op, step, index, value: &value, key: &key,
+                            }, &sources) {
                                 Ok(actions) => {
                                     macro_status.clear();
 
@@ -1496,6 +1720,11 @@ pub fn setup(
                                         crate::ir_links::Target::Script(id)
                                     }
                                     3 => {
+                                        let (id, increase) =
+                                            match id.strip_suffix(":decrease") {
+                                                Some(raw) => (raw.to_owned(), false),
+                                                None => (id, true),
+                                            };
                                         if !macro_store.choices().iter()
                                             .any(|(key, _)| key == &id)
                                         {
@@ -1503,7 +1732,7 @@ pub fn setup(
                                         }
 
                                         crate::ir_links::Target::Macro {
-                                            id, increase: true,
+                                            id, increase,
                                         }
                                     }
                                     4 => {
@@ -1566,6 +1795,32 @@ pub fn setup(
                                 };
 
                                 match op {
+                                    18 => {
+                                        let alias = match &target {
+                                            crate::ir_links::Target::Macro { id, .. }
+                                            | crate::ir_links::Target::Script(id) => id.as_str(),
+                                            _ => return Err("Invalid IR target".into()),
+                                        };
+                                        let (new_code, alias) =
+                                            alias.split_once('\n')
+                                                .unwrap_or((&code, alias));
+
+                                        ir_links.rename(
+                                            &uid, &code, is_macro,
+                                            crate::ir_links::RenameEdit { new_code, alias, increase },
+                                            &macro_store
+                                        )?;
+                                    }
+
+                                    17 => {
+                                        if !is_macro {
+                                            return Err("Invalid macro binding".into());
+                                        }
+                                        ir_links.set_direction(
+                                            &uid, &code, increase
+                                        )?;
+                                    }
+
                                     0 => {
                                         if !sessions.get(&uid)
                                             .is_some_and(|s| s.connected)
@@ -1661,7 +1916,7 @@ pub fn setup(
                         Command::SetScript(uid, input, note, command, test) => {
                             let result = (|| -> Result<(), String> {
                                 if !sessions.get(&uid).is_some_and(|s| s.connected) { return Err("Controller not connected".into()); }
-                                if input.starts_with("IR1 HASH ") && !command.trim().is_empty() && scripts.get(&uid, &input).is_none()
+                                if input.starts_with("IR1 NEC ") && !command.trim().is_empty() && scripts.get(&uid, &input).is_none()
                                     && !ir_verify.get(&uid).is_some_and(|(code, count)| *count == 3 && actions::ir_key(code).as_deref() == Some(input.as_str())) {
                                     return Err("Confirm this IR code three times".into());
                                 }
@@ -1683,6 +1938,60 @@ pub fn setup(
                             None
                         }
 
+                        Command::IrRepeat(uid, code) => {
+                            let mut active = String::new();
+                            let message = if let Some(r) = ir_repeat.as_mut() {
+                                if r.running {
+                                    r.running = false;
+                                    "Stopped"
+                                } else {
+                                    "Finishing previous packet"
+                                }
+                            } else if ir_record.is_some() {
+                                "Recording in progress"
+                            } else if let Some(code) = crate::ir_transceiver::normalize(&code) {
+                                if let Some(session) = sessions.get(&uid).filter(|s| s.connected) {
+                                    active = code.clone();
+                                    ir_repeat = Some(IrRepeatState {
+                                        uid, id: session.id, code,
+                                        next: Instant::now(), pending: None, running: true,
+                                    });
+                                    "Transmitting continuously"
+                                } else {
+                                    "Controller not connected"
+                                }
+                            } else {
+                                "Invalid NEC code"
+                            };
+                            let _ = weak.upgrade_in_event_loop(move |w| {
+                                w.set_ir_transmitting_code(active.into());
+                                w.set_ir_tx_status(message.into());
+                            });
+                            None
+                        }
+
+                        Command::IrRecord(uid, enabled) => {
+                            let (recording, message) = if !enabled {
+                                ir_record = None;
+                                (false, "Recording cancelled")
+                            } else if sessions.get(&uid).is_some_and(|s| s.connected) {
+                                ir_record = Some((
+                                    uid, Instant::now() + Duration::from_secs(15)
+                                ));
+                                (true, "Press a NEC remote button (15 seconds)")
+                            } else {
+                                ir_record = None;
+                                (false, "Controller not connected")
+                            };
+
+                            let _ = weak.upgrade_in_event_loop(move |w| {
+                                w.set_ir_recording(recording);
+                                w.set_ir_tx_status(message.into());
+                            });
+
+                            None
+                        }
+
                         Command::Send(uid, command) => {
                             let result = match sessions.get(&uid) {
                                 Some(session) if session.connected => {
@@ -1697,6 +2006,17 @@ pub fn setup(
                             }
 
                             let _ = weak.upgrade_in_event_loop(move |window| {
+                                if command.starts_with("BUZZER PLAY ")
+                                    && let Err(ref error) = result {
+                                        window.set_schedule_status(format!("Alarm test failed: {error}").into());
+                                    }
+                                if command.starts_with("IR SEND NEC ") {
+                                    window.set_ir_tx_status(match &result {
+                                        Ok(()) => "Waiting for controller...".into(),
+                                        Err(e) => e.clone().into(),
+                                    });
+                                }
+
                                 match result {
                                     Ok(()) => {
                                         if window.get_command_text().as_str()
@@ -1731,8 +2051,8 @@ pub fn setup(
                 }
 
                 event = monitor_events.recv() => {
-                    if let Some((path, id, event)) = event {
-                        if monitor.as_ref().is_some_and(|m| m.1 == id) {
+                    if let Some((path, id, event)) = event
+                        && monitor.as_ref().is_some_and(|m| m.1 == id) {
                             match event {
                                 Event::Opened => {
                                     monitor_connected = true;
@@ -1759,7 +2079,6 @@ pub fn setup(
 
                             }
                         }
-                    }
                 }
 
                 event = events.recv() => {
@@ -1773,8 +2092,11 @@ pub fn setup(
                         Event::Opened => {
                             if let Some(session) = sessions.get_mut(&key) {
                                 session.connected = true;
+                                alarm_link::opened(&key, id, session.sender.clone());
         session.calibration_status = "Not reported";
         session.calibration_poll = None;
+        session.display_profile = None;
+        session.display_poll = None;
     session.memory_report = None;
     session.memory_requested = false;
     session.rtc_sync_sent = false;
@@ -1789,6 +2111,21 @@ pub fn setup(
                         }
 
                         Event::Line(line) => {
+                            if line == "RX > ERR BUZZER PLAY" || line == "RX > ERR BUZZER BUSY" {
+                                let error = line.clone();
+                                let _ = weak.upgrade_in_event_loop(move |w| {
+                                    w.set_schedule_status(error.into());
+                                });
+                            }
+                            if line == "RX > BUZZER END" {
+                                general.stop_alarm_audio();
+                                continue;
+                            }
+                            if line == "RX > BUZZER PULSE" {
+                                general.play_alarm_pulse();
+                                // Pulse events are audio notifications, not console noise.
+                                continue;
+                            }
     if let Some(data) = line.strip_prefix("RX > MEM DATA ")
         && let Some(session) = sessions.get_mut(&key)
         && let Ok(values) = data.split_whitespace()
@@ -1826,11 +2163,21 @@ pub fn setup(
                                     _ => {}
                                 }
 
+                                if let Some(data) = line.strip_prefix("RX > DISPLAY CONFIG ") {
+                                    let fields: Vec<&str> = data.split('|').collect();
+                                    if let [driver, orientation, frequency, touch] = fields.as_slice()
+                                        && fields.iter().all(|v| !v.is_empty() && v.len() <= 64) {
+                                            session.display_profile = Some([
+                                                (*driver).to_owned(), (*orientation).to_owned(),
+                                                (*frequency).to_owned(), (*touch).to_owned(),
+                                            ]);
+                                        }
+                                }
                                 if let Some(data) = line.strip_prefix("RX > BME DATA ") {
                                     let values: Vec<_> = data.split_whitespace().collect();
 
-                                    if values.len() == 4 {
-                                        if let (Ok(t), Ok(h), Ok(p)) = (
+                                    if values.len() == 4
+                                        && let (Ok(t), Ok(h), Ok(p)) = (
                                             values[1].parse::<i32>(),
                                             values[2].parse::<u32>(),
                                             values[3].parse::<u32>(),
@@ -1839,8 +2186,8 @@ pub fn setup(
                                                 values[0].to_owned(), t, h, p
                                             ));
                                             session.bme_error = false;
+                                            session.bme_received = Some(Instant::now());
                                         }
-                                    }
                                 } else if line.starts_with("RX > ERR BME280") {
                                     session.bme_data = None;
                                     session.bme_error = true;
@@ -1849,13 +2196,72 @@ pub fn setup(
 
                             if let Some(version) =
                                 crate::firmware_check::parse_info(&line)
-                            {
-                                if let Some(session) = sessions.get_mut(&key) {
+                                && let Some(session) = sessions.get_mut(&key) {
                                     session.firmware.identify(version);
+                                }
+
+                            append(&mut log, format!("[{key}] {line}"));
+
+                            if ir_record.as_ref().is_some_and(|(uid, until)| {
+                                uid == &key && Instant::now() < *until
+                            }) {
+                                if let Some(code) = line.strip_prefix("RX > IR1 NEC ")
+                                    .and_then(|s| s.strip_suffix(" PRESS"))
+                                    .and_then(crate::ir_transceiver::normalize)
+                                {
+                                    ir_record = None;
+                                    ir_record_cooldown = Some((
+                                        key.clone(),
+                                        Instant::now() + Duration::from_millis(600)
+                                    ));
+
+                                    let _ = weak.upgrade_in_event_loop(move |w| {
+                                        w.set_ir_tx_code(code.into());
+                                        w.set_ir_tx_name("".into());
+                                        w.set_ir_recording(false);
+                                        w.set_ir_tx_status("Code captured".into());
+                                    });
+                                    continue;
+                                }
+
+                                if line.starts_with("RX > IR1 NEC ") {
+                                    continue;
                                 }
                             }
 
-                            append(&mut log, format!("[{key}] {line}"));
+                            if line.starts_with("RX > IR1 NEC ")
+                                && ir_record_cooldown.as_ref().is_some_and(|(uid, until)| {
+                                    uid == &key && Instant::now() < *until
+                                })
+                            {
+                                continue;
+                            }
+
+                            if matches!(line.as_str(), "RX > OK IR SEND" | "RX > ERR IR SEND") {
+                                let ok = line == "RX > OK IR SEND";
+                                if let Some(r) = ir_repeat.as_mut().filter(|r| {
+                                    r.uid == key && r.id == id && r.pending.is_some()
+                                }) {
+                                    r.pending = None;
+                                    if !ok {
+                                        ir_repeat = None;
+                                        let _ = weak.upgrade_in_event_loop(move |w| {
+                                            w.set_ir_transmitting_code("".into());
+                                            w.set_ir_tx_status("Transmission failed".into());
+                                        });
+                                    }
+                                } else if ir_repeat.is_none() {
+                                    let uid = key.clone();
+                                    let _ = weak.upgrade_in_event_loop(move |w| {
+                                        if w.get_action_uid().as_str() == uid.as_str() {
+                                            w.set_ir_tx_status(
+                                                if ok { "Transmitted" } else { "Transmission failed" }.into()
+                                            );
+                                        }
+                                    });
+                                }
+                            }
+
 
                             if mode == Mode::Auto {
                                 if line == "RX > OK HID" { general.play_action(); }
@@ -1863,9 +2269,9 @@ pub fn setup(
                                     .strip_prefix("RX > ")
                                     .and_then(|s| s.strip_suffix(" PRESS"))
                                 {
-                                    if let Some(code) = input.strip_prefix("IR1 HASH ") {
-                                        if let Some(input) = actions::ir_key(code) {
-                                            let code = input[9..].to_owned();
+                                    if let Some(code) = input.strip_prefix("IR1 NEC ")
+                                        && let Some(input) = actions::ir_key(code) {
+                                            let code = input.trim_start_matches("IR1 NEC ").to_owned();
                                             let now = Instant::now();
 
                                             let repeated = ir_seen.get(&key)
@@ -1880,6 +2286,8 @@ pub fn setup(
 
                                             if !repeated {
                                                 general.play_key();
+                                                }
+                                            if !repeated && ir_capture_enabled {
                                                 let entry = ir_verify
                                                     .entry(key.clone())
                                                     .or_insert((code.clone(), 0));
@@ -1908,7 +2316,7 @@ pub fn setup(
                                                 if !repeated {
                                                     for action in [home, pc] {
                                                         if action != Action::Disabled {
-                                                            dispatch(action, bindings.direct(&key, &input), bindings.group_rf2(&key, &input), &key, sessions.get(&key), &action_tx, &mut key_modes, &general, &mut log);
+                                                            dispatch(action, bindings.direct(&key, &input), bindings.group_rf2(&key, &input), &key, sessions.get(&key), DispatchContext { action_tx: &action_tx, modes: &mut key_modes, general: &general, log: &mut log });
                                                         }
                                                     }
                                                     if let Some(entry) = script { let _ = run_script(entry, &key, &mut log, &script_reports); }
@@ -1922,7 +2330,6 @@ pub fn setup(
                                                 }
                                             }
                                         }
-                                    }
 
                                     if actions::INPUTS.contains(&input) {
                                         last_rf.insert(
@@ -1948,8 +2355,7 @@ pub fn setup(
                                                     bindings.direct(&key, input),
                                                     bindings.group_rf2(&key, input),
                                                     &key, sessions.get(&key),
-                                                    &action_tx, &mut key_modes,
-                                                    &general, &mut log,
+                                                    DispatchContext { action_tx: &action_tx, modes: &mut key_modes, general: &general, log: &mut log },
                                                 );
                                             }
                                         }
@@ -1959,6 +2365,7 @@ pub fn setup(
                         }
 
                         Event::Closed(reason) => {
+                            eprintln!("Controller {key} connection closed: {reason}");
                             sessions.remove(&key);
                             ir_seen.remove(&key);
                             ir_verify.remove(&key);
@@ -1985,11 +2392,10 @@ pub fn setup(
                     session.firmware.bootloader_probed();
                 }
 
-                if session.connected && session.firmware.should_probe() {
-                    if session.sender.try_send("INFO".into()).is_ok() {
+                if session.connected && session.firmware.should_probe()
+                    && session.sender.try_send("INFO".into()).is_ok() {
                         session.firmware.probed();
                     }
-                }
             }
 
             for session in sessions.values_mut() {
@@ -1999,11 +2405,9 @@ pub fn setup(
                     && session.bme_poll.is_none_or(|t| {
                         t.elapsed() >= Duration::from_secs(60)
                     })
-                {
-                    if session.sender.try_send("BME READ".into()).is_ok() {
+                    && session.sender.try_send("BME READ".into()).is_ok() {
                         session.bme_poll = Some(Instant::now());
                     }
-                }
             }
 
 
@@ -2064,9 +2468,9 @@ pub fn setup(
                             )
                         });
 
-                    if let Some(port) = port {
-                        if let Some(session) = sessions.get_mut(&uid) {
-                            if session.sender.try_send("BOOTLOADER".into()).is_ok() {
+                    if let Some(port) = port
+                        && let Some(session) = sessions.get_mut(&uid)
+                            && session.sender.try_send("BOOTLOADER".into()).is_ok() {
                                 session.connected = false;
 
                                 update = Some(
@@ -2077,8 +2481,6 @@ pub fn setup(
 
                                 update_status.clear();
                             }
-                        }
-                    }
 
                     if update.is_none() {
                         update_status = "Unable to start firmware update".into();
@@ -2087,8 +2489,8 @@ pub fn setup(
                             "[{}] {}", uid, update_status
                         ));
                     }
-                } else if mode == Mode::Auto {
-                    if let Some(device) = previous_dfu.iter().find(|d| {
+                } else if mode == Mode::Auto
+                    && let Some(device) = previous_dfu.iter().find(|d| {
                         !attempted.contains(&d.uid)
                             && !disabled.contains(&d.uid)
                             && crate::firmware_update::compatible(&d.uid, d.version)
@@ -2104,7 +2506,6 @@ pub fn setup(
                             crate::firmware_update::Job::from_dfu(device)
                         );
                     }
-                }
             }
 
             for (uid, session) in &sessions {
@@ -2168,10 +2569,48 @@ pub fn setup(
         }
     }
 
+    // A profile describes the firmware configuration, not SPI device detection.
+    for session in sessions.values_mut() {
+        if session.connected
+            && session.firmware.installed.as_ref()
+                .is_some_and(|v| v >= &semver::Version::new(0, 0, 39))
+            && session.display_profile.is_none()
+            && session.display_poll.is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
+            && session.sender.try_send("DISPLAY INFO".into()).is_ok()
+        {
+            session.display_poll = Some(Instant::now());
+        }
+    }
+
     let firmware_rows = row_uids.into_iter().map(|uid| {
+        let display_profile = sessions.get(&uid)
+            .filter(|s| s.connected)
+            .and_then(|s| s.display_profile.clone());
+        let platform = sessions.get(&uid)
+            .filter(|s| s.connected)
+            .and_then(|s| s.firmware.identity.as_ref())
+            .map_or("Unknown", |info| info.platform.name());
+
         let calibration_status = sessions.get(&uid)
             .filter(|s| s.connected)
             .map_or("Disconnected", |s| s.calibration_status);
+
+        let bme = match sessions.get(&uid) {
+            Some(s) if s.connected => {
+                if s.bme_error {
+                    ("Read error", None)
+                } else if s.bme_received.is_some_and(
+                    |t| t.elapsed() < Duration::from_secs(90)
+                ) {
+                    ("Ready", s.bme_data.clone())
+                } else if s.bme_received.is_some() {
+                    ("Stale", None)
+                } else {
+                    ("Not reported", None)
+                }
+            }
+            _ => ("Disconnected", None),
+        };
 
         let memory = sessions.get(&uid)
             .filter(|s| s.connected)
@@ -2208,9 +2647,18 @@ pub fn setup(
                 }
 
                 (uid, installed, latest, status, level,
-                    connected, enabled, bootloader, updating, memory, calibration_status)
+                    connected, enabled, bootloader, updating, memory, (calibration_status, platform, display_profile), bme)
             }).collect::<Vec<_>>();
 
+            let eeprom_rows = firmware_rows.iter().filter_map(|row| {
+                let uid = &row.0;
+                if !row.5 || row.8 { return None; }
+                alarm_link::probe_eeprom(uid);
+                let (address, used, size) = alarm_link::eeprom_info(uid)?;
+                Some((uid.clone(), address, used, size))
+            }).collect::<Vec<_>>();
+            let eeprom_changed = previous_eeprom_rows.as_ref() != Some(&eeprom_rows);
+            if eeprom_changed { previous_eeprom_rows = Some(eeprom_rows.clone()); }
             let firmware_changed =
                 previous_firmware_rows.as_ref() != Some(&firmware_rows);
 
@@ -2303,8 +2751,8 @@ pub fn setup(
                 .unwrap_or_default();
             let ir_progress = format!("{ir_count}/3");
 
-            let macro_sources = crate::macros::sources(
-                &bindings, &named_scripts
+            let macro_sources = crate::macros::sources_with_catalog(
+                &bindings, &named_scripts, &ha.catalog()
             );
 
             let macro_view = macro_store.view(
@@ -2383,13 +2831,13 @@ pub fn setup(
                 }
             }
             for (code, _, _) in &ir_rows {
-                if let Some(binding) = bindings.direct(&uid, &format!("IR1 HASH {code}")) {
+                if let Some(binding) = bindings.direct(&uid, &format!("IR1 NEC {code}")) {
                     retain_unavailable(&mut catalog, binding);
                 }
             }
             let rf_rows = actions::INPUTS.iter().map(|input| home_row(&bindings, &uid, input, input, bindings.note(&uid, input), &catalog)).collect::<Vec<_>>();
             let home_ir = ir_rows.iter().filter(|(_, _, action)| !matches!(action, Action::Pc(_)))
-                .map(|(code, note, _)| home_row(&bindings, &uid, &format!("IR1 HASH {code}"), code, note, &catalog))
+                .map(|(code, note, _)| home_row(&bindings, &uid, &format!("IR1 NEC {code}"), code, note, &catalog))
                 .collect::<Vec<_>>();
             let computer_choices = bindings.tray_sources().1;
 
@@ -2420,11 +2868,11 @@ pub fn setup(
                             0,
                         ),
 
-                        Some(crate::ir_links::Target::Macro { id, .. }) => (
+                        Some(crate::ir_links::Target::Macro { id, increase }) => (
                             3,
                             macro_choices.iter().position(|(key, _)| key == id)
                                 .map(|i| i as i32 + 1).unwrap_or(0),
-                            0,
+                            if *increase { 0 } else { 1 },
                         ),
 
                         None if bindings.get(&uid, &row.input)
@@ -2505,12 +2953,38 @@ pub fn setup(
                     }
 
 
+                    if eeprom_changed {
+                        window.set_eeprom_rows(ModelRc::new(VecModel::from(eeprom_rows.into_iter().map(|(uid,address,used,size)| {
+                            crate::EepromRow {
+                                uid: uid.into(), address: address.into(),
+                                model: format!("AT24C{}",size/128).into(),
+                                usage: format!("{} / {size} bytes ({:.1}%)", used, used as f64 * 100.0 / size as f64).into(),
+                                usage_fraction: (used as f32 / size as f32).clamp(0.0, 1.0),
+                            }
+                        }).collect::<Vec<_>>())));
+                    }
                     if firmware_changed {
                         window.set_firmware_rows(ModelRc::new(VecModel::from(
                             firmware_rows.into_iter().map(
-                                |(uid, installed, latest, status, level, connected, enabled, bootloader, updating, memory, calibration_status)| {
+                                |(uid, installed, latest, status, level, connected, enabled, bootloader, updating, memory, (calibration_status, platform, display_profile), bme)| {
                                     crate::FirmwareRow {
+        platform: platform.into(),
         calibration_status: calibration_status.into(),
+        display_reported: display_profile.is_some(),
+        display_model: display_profile.as_ref().map_or("Not reported", |p| p[0].as_str()).into(),
+        display_orientation: display_profile.as_ref().map_or("Not reported", |p| p[1].as_str()).into(),
+        display_frequency: display_profile.as_ref().map_or("Not reported", |p| p[2].as_str()).into(),
+        display_touch: display_profile.as_ref().map_or("Not reported", |p| p[3].as_str()).into(),
+        bme_status: bme.0.into(),
+        bme_address: bme.1.as_ref()
+            .map_or_else(|| "-".into(), |v| v.0.clone()).into(),
+        bme_temperature: bme.1.as_ref()
+            .map_or_else(|| "-".into(), |v| format!("{:.2} °C", v.1 as f64 / 100.0)).into(),
+        bme_humidity: bme.1.as_ref()
+            .map_or_else(|| "-".into(), |v| format!("{:.2} %", v.2 as f64 / 100.0)).into(),
+        bme_pressure: bme.1.as_ref()
+            .map_or_else(|| "-".into(), |v| format!("{:.2} hPa", v.3 as f64 / 100.0)).into(),
+
         flash_usage: memory.map_or(0.0, |m| m[0] as f32 / m[1] as f32),
         ram_usage: memory.map_or(0.0, |m| m[2] as f32 / m[3] as f32),
         flash_text: memory.map_or_else(
@@ -2685,7 +3159,7 @@ pub fn setup(
                     if macro_sources_changed {
                         let groups = |keys: bool| {
                             ModelRc::new(VecModel::from(
-                                ["home|", "computer|", "script|"]
+                                ["home|direct|", "computer|", "script|"]
                                     .iter()
                                     .map(|prefix| crate::ActionGroup {
                                         labels: model(
@@ -2709,14 +3183,85 @@ pub fn setup(
                             ))
                         };
 
-                        window.set_macro_action_key_groups(groups(true));
-                        window.set_macro_action_label_groups(groups(false));
+                        {
+                            use slint::Model as _;
+
+                            let keys: ModelRc<crate::ActionGroup> = groups(true);
+                            let labels: ModelRc<crate::ActionGroup> = groups(false);
+                            let mut categories = Vec::new();
+
+                            for i in 0..keys.row_count() {
+                                let kg = keys.row_data(i).unwrap().labels;
+                                let lg = labels.row_data(i).unwrap().labels;
+
+                                let mut entries: Vec<(
+                                    String, String, Vec<String>, Vec<String>
+                                )> = Vec::new();
+
+                                for j in 0..kg.row_count().min(lg.row_count()) {
+                                    let key = kg.row_data(j).unwrap().to_string();
+                                    let label = lg.row_data(j).unwrap().to_string();
+
+                                    if !key.contains('|') {
+                                        continue;
+                                    }
+
+                                    let grouped = key.starts_with("home|direct|")
+                                        || key.starts_with("home|group|");
+
+                                    let (identity, name, action) = if grouped {
+                                        let (identity, _) =
+                                            key.rsplit_once('|').unwrap();
+                                        let (name, action) =
+                                            label.rsplit_once(" / ")
+                                                .unwrap_or((&label, "Run"));
+                                        (identity.to_owned(),
+                                         name.to_owned(),
+                                         action.to_owned())
+                                    } else {
+                                        (key.clone(), label, "Run".to_owned())
+                                    };
+
+                                    if let Some(entry) = entries.iter_mut()
+                                        .find(|entry| entry.0 == identity)
+                                    {
+                                        entry.2.push(key);
+                                        entry.3.push(action);
+                                    } else {
+                                        entries.push((
+                                            identity, name, vec![key],
+                                            vec!["Action".into(), action]
+                                        ));
+                                    }
+                                }
+
+                                let mut names = vec!["Target".to_owned()];
+                                let mut targets = Vec::new();
+
+                                for (_, name, keys, actions) in entries {
+                                    names.push(name);
+                                    targets.push(crate::MacroTargetRow {
+                                        keys: model(keys),
+                                        actions: model(actions),
+                                    });
+                                }
+
+                                categories.push(crate::MacroCategoryRow {
+                                    labels: model(names),
+                                    targets: ModelRc::new(VecModel::from(targets)),
+                                });
+                            }
+
+                            window.set_macro_catalog_groups(
+                                ModelRc::new(VecModel::from(categories))
+                            );
+                        }
                     }
 
                     if macro_view_changed {
                         let rows = macro_view.rows.into_iter().map(|row| {
                             let height = 56 + row.steps.iter().map(|step| {
-                                40 + if step.len() > 1 {
+                                40 + if !step.is_empty() {
                                     40 * step.len()
                                 } else {
                                     0
@@ -2725,7 +3270,16 @@ pub fn setup(
 
                             let steps = row.steps.into_iter().map(|actions| {
                                 crate::MacroStepRow {
-                                    actions: model(actions),
+                                    actions: ModelRc::new(VecModel::from(
+                                        actions.into_iter().map(|a| {
+                                            crate::MacroSavedActionRow {
+                                                key: a.key.into(),
+                                                category: a.category.into(),
+                                                target: a.target.into(),
+                                                action: a.action.into(),
+                                            }
+                                        }).collect::<Vec<_>>()
+                                    )),
                                 }
                             }).collect::<Vec<_>>();
 
@@ -2766,8 +3320,18 @@ pub fn setup(
                                 .chain(macros.into_iter().map(|(_, label)| label)).collect()
                         ));
 
-                        window.set_ir_script_links(script_model(script_rows));
-                        window.set_ir_macro_links(script_model(macro_rows));
+                        let link_model = |rows: Vec<crate::ir_links::LinkRow>| {
+                            ModelRc::new(VecModel::from(rows.into_iter().map(|row| {
+                                crate::IrLinkedRow {
+                                    code: row.code.into(),
+                                    alias: row.alias.into(),
+                                    target: row.target.into(),
+                                    action: row.action.into(),
+                                }
+                            }).collect::<Vec<_>>()))
+                        };
+                        window.set_ir_script_links(link_model(script_rows));
+                        window.set_ir_macro_links(link_model(macro_rows));
                         window.set_ir_link_status(status.into());
                     }
 

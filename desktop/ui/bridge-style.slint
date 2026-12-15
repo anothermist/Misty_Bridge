@@ -1,0 +1,67 @@
+import { Palette, MistyTheme } from "std-widgets.slint";
+
+export global BridgeStyle {
+    out property <brush> panel-border: MistyTheme.theme-index == 1
+        ? #353535 : Palette.border;
+    out property <brush> row-border: MistyTheme.theme-index == 1
+        ? #80808066 : Palette.border;
+    out property <brush> header-background: MistyTheme.theme-index == 1
+        ? #80808022 : Palette.control-background;
+    out property <brush> cell-background: MistyTheme.theme-index == 1
+        ? #8080800c : Palette.alternate-background;
+    out property <brush> cell-border: MistyTheme.theme-index == 1
+        ? #80808055 : Palette.border;
+    out property <length> row-height: 36px;
+    out property <length> gap: 8px;
+    out property <length> page-top-padding: 2px;
+    out property <length> vertical-gap: 4px;
+    out property <length> compact-gap: 2px;
+    out property <length> section-gap: 8px;
+    out property <length> group-gap: 16px;
+    out property <length> category-width: 220px;
+    out property <length> tray-name-width: 180px;
+    out property <length> tray-action-width: 160px;
+}
+
+export component BridgePanel inherits Rectangle {
+    border-width: 0px;
+    border-color: BridgeStyle.panel-border;
+    border-radius: 4px;
+}
+
+export component BridgeRow inherits Rectangle {
+    border-width: 0px;
+    border-color: BridgeStyle.row-border;
+    border-radius: 4px;
+}
+
+export component BridgeHeader inherits Rectangle {
+    background: BridgeStyle.header-background;
+    border-radius: 3px;
+}
+
+export component BridgeCell inherits Rectangle {
+    background: BridgeStyle.cell-background;
+    border-width: 1px;
+    border-color: BridgeStyle.cell-border;
+    border-radius: 3px;
+}
+
+export component BridgeDivider inherits Rectangle {
+    background: BridgeStyle.panel-border;
+}
+
+export component BridgeValue inherits BridgeCell {
+    in property <string> value;
+    min-width: 0px;
+    preferred-width: 0px;
+    height: BridgeStyle.row-height;
+    Text {
+        x: BridgeStyle.gap;
+        width: max(0px, parent.width - 2 * BridgeStyle.gap);
+        height: parent.height;
+        text: root.value;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}

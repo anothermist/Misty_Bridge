@@ -314,14 +314,13 @@ impl PublicIp {
 
                 let secondary = fields.next();
 
-                if let Some(ipv6) = secondary {
-                    if !primary.is_ipv4()
+                if let Some(ipv6) = secondary
+                    && (!primary.is_ipv4()
                         || !ipv6.parse::<core::net::IpAddr>().ok()?.is_ipv6()
-                        || ipv6.len() > self.address_v6.len()
+                        || ipv6.len() > self.address_v6.len())
                     {
                         return None;
                     }
-                }
 
                 if ip.len() > self.address.len() || fields.next().is_some() {
                     return None;
@@ -490,12 +489,11 @@ async fn public_ip_footer(
                                 line[x * 2..x * 2 + 2].copy_from_slice(&color);
                             }
                         }
-                    } else if let Some(flag) = flag {
-                        if (3..17).contains(&iy) {
+                    } else if let Some(flag) = flag
+                        && (3..17).contains(&iy) {
                             let offset = (iy - 3) * 40;
                             line[..40].copy_from_slice(&flag[offset..offset + 40]);
                         }
-                    }
                 }
 
                 let color = if local || s.fresh {
@@ -769,34 +767,6 @@ pub async fn run(
     }
     Timer::after_millis(100).await;
 
-    // BEGIN WHITE SCREEN TEST
-    let white = [0xffu8; 480];
-
-    for phase in 0..2 {
-        let repeats = if phase == 0 { 1 } else { 60 };
-
-        for _ in 0..repeats {
-            command(&mut spi, &mut cs, &mut dc, 0x2a, &[0, 0, 0, 239]);
-            begin_pixels(&mut spi, &mut cs, &mut dc, 0, 319);
-
-            for _ in 0..320 {
-                let _ = spi.blocking_write(&white);
-            }
-
-            cs.set_high();
-
-            Timer::after_millis(
-                if phase == 0 { 10_000 } else { 250 }
-            ).await;
-        }
-    }
-
-    for _ in 0..375 {
-        let _ = touch.calibration_read(&mut spi);
-        Timer::after_millis(40).await;
-    }
-
-    // END WHITE SCREEN TEST
 
     let mut band = Band::new();
     let mut current_color = display_color.get();
@@ -1118,7 +1088,7 @@ pub async fn run(
 
                 ].into_iter().enumerate() {
                     let text = if values[i] <= 100 {
-                        format(format_args!("{}%", values[i]))
+                        format(format_args!("{}{}%", ["CPU:", "RAM:", ""][i], values[i]))
                     } else {
                         format(format_args!("--"))
                     };
@@ -1180,12 +1150,11 @@ pub async fn run(
             (s.ready || !online).then_some((s.revision, online))
         };
 
-        if let Some(key) = public_state {
-            if previous_public != Some(key) {
+        if let Some(key) = public_state
+            && previous_public != Some(key) {
                 public_ip_footer(&mut spi, &mut cs, &mut dc, public_ip, online, false).await;
                 previous_public = Some(key);
             }
-        }
 
         let report = ha_status.get();
         let status = report.map(|(s, _)| s);

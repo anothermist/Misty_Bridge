@@ -61,11 +61,9 @@ impl Collector {
                 let total = ct.saturating_sub(pt);
                 let idle = ci.saturating_sub(pi);
 
-                if total > 0 {
-                    Some(((total.saturating_sub(idle) * 100 + total / 2) / total) as u32)
-                } else {
-                    None
-                }
+                (total.saturating_sub(idle) * 100 + total / 2)
+                    .checked_div(total)
+                    .map(|value| value as u32)
             }
             _ => None,
         };
@@ -92,11 +90,10 @@ impl Collector {
         }
 
         let values = std::array::from_fn::<_, 2, _>(|i| {
-            if self.counts[i] == 0 {
-                "-".to_owned()
-            } else {
-                ((self.sums[i] + self.counts[i] / 2) / self.counts[i]).to_string()
-            }
+            (self.sums[i] + self.counts[i] / 2)
+                .checked_div(self.counts[i])
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "-".to_owned())
         });
 
         self.samples = 0;

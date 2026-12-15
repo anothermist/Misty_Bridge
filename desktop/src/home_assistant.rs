@@ -91,6 +91,7 @@ pub struct Manager {
     path: PathBuf,
     state: Mutex<(u64, Profile)>,
     catalog: Mutex<Catalog>,
+    sensors: Mutex<ha_catalog::SensorCatalog>,
     display_health: Mutex<Option<u64>>,
 }
 
@@ -142,6 +143,7 @@ impl Manager {
             path,
             state: Mutex::new((0, profile)),
             catalog: Mutex::new(Catalog::default()),
+            sensors: Mutex::new(ha_catalog::SensorCatalog::default()),
             display_health: Mutex::new(None),
         })
     }
@@ -272,7 +274,7 @@ impl Manager {
         Ok(())
     }
 
-    async fn fetch_catalog(&self, profile: &Profile) -> Result<Catalog> {
+    async fn fetch_catalog(&self, profile: &Profile) -> Result<(Catalog, ha_catalog::SensorCatalog)> {
         async fn get(
             client: &Client,
             profile: &Profile,
@@ -296,7 +298,10 @@ impl Manager {
             get(&self.client, profile, "states"),
             get(&self.client, profile, "services")
         );
-        ha_catalog::discover(profile.url.clone(), states?, services?)
+        let states = states?;
+        let sensors = ha_catalog::discover_sensors(profile.url.clone(), &states)?;
+        let catalog = ha_catalog::discover(profile.url.clone(), states, services?)?;
+        Ok((catalog, sensors))
     }
 
     async fn refresh_catalog(self: Arc<Self>) {
@@ -306,6 +311,7 @@ impl Manager {
             let (revision, profile) = self.snapshot();
             if !profile.enabled {
                 *self.catalog.lock().unwrap() = Catalog::default();
+                *self.sensors.lock().unwrap() = ha_catalog::SensorCatalog::default();
                 last_success = None;
             } else if last_revision != revision
                 || last_success.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
@@ -313,7 +319,8 @@ impl Manager {
                 let result = self.fetch_catalog(&profile).await;
                 if self.snapshot().0 == revision {
                     match result {
-                        Ok(catalog) => {
+                        Ok((catalog, sensors)) => {
+                            *self.sensors.lock().unwrap() = sensors;
                             *self.catalog.lock().unwrap() = catalog;
                             last_success = Some(std::time::Instant::now());
                         }
@@ -324,6 +331,11 @@ impl Manager {
                                 error: error.clone(),
                             };
                             last_success = None;
+                            *self.sensors.lock().unwrap() = ha_catalog::SensorCatalog {
+                                server: profile.url.clone(),
+                                sensors: Vec::new(),
+                                error: error.clone(),
+                            };
                             eprintln!("Home Assistant discovery failed: {error}");
                         }
                     }
@@ -571,6 +583,7 @@ fn current_ids(window: &SettingsWindow) -> Vec<String> {
 
 pub fn attach(window: &SettingsWindow, runtime: Handle, manager: Arc<Manager>) {
     attach_extra_servers(window, runtime.clone(), manager.clone());
+    attach_catalog_ui(window, runtime.clone(), manager.clone());
     runtime.spawn(manager.clone().refresh_catalog());
     let (_, profile) = manager.snapshot();
     window.set_ha_url(profile.url.clone().into());
@@ -1231,6 +1244,575 @@ fn attach_extra_servers(
             }).is_err() {
                 break;
             }
+        }
+    });
+}
+
+
+
+fn move_favorite<T: Clone + PartialEq + Serialize>(
+    store: &mut Result<BTreeMap<String, Vec<T>>>,
+    path: &std::path::Path,
+    server: &str,
+    key: &T,
+    direction: i32,
+) -> Result<()> {
+    if !matches!(direction, -1 | 1) {
+        return Err("Invalid direction".into());
+    }
+
+    let mut next = store.as_ref().map_err(|e| e.clone())?.clone();
+    let entries = next.get_mut(server).ok_or("Unknown server")?;
+    let index = entries.iter().position(|v| v == key)
+        .ok_or("Favorite not found")?;
+
+    let Some(target) = index.checked_add_signed(direction as isize) else {
+        return Ok(());
+    };
+
+    if target >= entries.len() {
+        return Ok(());
+    }
+
+    entries.swap(index, target);
+
+    let data = serde_json::to_vec_pretty(&next)
+        .map_err(|e| e.to_string())?;
+
+    crate::general::atomic_write(path, &data, 0o600)
+        .map_err(|e| e.to_string())?;
+
+    *store = Ok(next);
+    Ok(())
+}
+
+fn attach_catalog_ui(
+    window: &SettingsWindow,
+    runtime: Handle,
+    manager: Arc<Manager>,
+) {
+    type Saved = BTreeMap<String, Vec<String>>;
+
+    let path = manager.path.with_file_name("ha-sensors.json");
+
+    let loaded: Result<Saved> = match fs::read(&path) {
+        Ok(data) => serde_json::from_slice(&data)
+            .map_err(|e| format!("Invalid sensor settings: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound =>
+            Ok(Saved::new()),
+        Err(e) => Err(format!("Cannot read sensor settings: {e}")),
+    };
+
+    if let Err(e) = &loaded {
+        window.set_ha_sensor_message(e.clone().into());
+    }
+
+    let saved = Arc::new(Mutex::new(loaded));
+
+    type SavedActions = BTreeMap<String, Vec<(String, String)>>;
+
+    let action_path = manager.path.with_file_name("ha-actions.json");
+
+    let loaded_actions: Result<SavedActions> = match fs::read(&action_path) {
+        Ok(data) => serde_json::from_slice(&data)
+            .map_err(|e| format!("Invalid action settings: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound =>
+            Ok(SavedActions::new()),
+        Err(e) => Err(format!("Cannot read action settings: {e}")),
+    };
+
+    if let Err(e) = &loaded_actions {
+        window.set_ha_action_message(e.clone().into());
+    }
+
+    let saved_actions = Arc::new(Mutex::new(loaded_actions));
+
+    type FavoriteNames = BTreeMap<String, BTreeMap<String, String>>;
+
+    let names_path = manager.path.with_file_name("ha-favorite-names.json");
+
+    let loaded_names: Result<FavoriteNames> = match fs::read(&names_path) {
+        Ok(data) => serde_json::from_slice(&data)
+            .map_err(|e| format!("Invalid favorite names: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound =>
+            Ok(FavoriteNames::new()),
+        Err(e) => Err(e.to_string()),
+    };
+
+    let saved_names = Arc::new(Mutex::new(loaded_names));
+
+    let names = saved_names.clone();
+    let sensor_store = saved.clone();
+    let action_store = saved_actions.clone();
+    let m = manager.clone();
+    let weak = window.as_weak();
+
+    window.on_ha_rename_favorite(move |server, entity, service, name| {
+        let Some(w) = weak.upgrade() else { return; };
+
+        if m.snapshot().1.url != server.as_str() {
+            return;
+        }
+
+        let is_sensor = service.as_str().is_empty();
+
+        let exists = if is_sensor {
+            sensor_store.lock().unwrap().as_ref().ok()
+                .and_then(|v| v.get(server.as_str()))
+                .is_some_and(|v| v.contains(&entity.to_string()))
+        } else {
+            action_store.lock().unwrap().as_ref().ok()
+                .and_then(|v| v.get(server.as_str()))
+                .is_some_and(|v| v.contains(
+                    &(entity.to_string(), service.to_string())
+                ))
+        };
+
+        if !exists {
+            return;
+        }
+
+        let result = (|| -> Result<()> {
+            let name = name.trim();
+
+            if name.chars().count() > 120 || name.chars().any(char::is_control) {
+                return Err("Invalid name".into());
+            }
+
+            let key = if is_sensor {
+                entity.to_string()
+            } else {
+                format!("{entity}/{service}")
+            };
+
+            let mut guard = names.lock().unwrap();
+            let mut next = guard.as_ref().map_err(|e| e.clone())?.clone();
+            let entries = next.entry(server.to_string()).or_default();
+
+            if name.is_empty() {
+                entries.remove(&key);
+            } else {
+                entries.insert(key, name.to_owned());
+            }
+
+            let data = serde_json::to_vec_pretty(&next)
+                .map_err(|e| e.to_string())?;
+
+            crate::general::atomic_write(&names_path, &data, 0o600)
+                .map_err(|e| e.to_string())?;
+
+            *guard = Ok(next);
+            Ok(())
+        })();
+
+        let message = match result {
+            Ok(()) => {
+                w.set_ha_rename_open(false);
+                "Saved".to_owned()
+            }
+            Err(e) => format!("Rename failed: {e}"),
+        };
+
+        if is_sensor {
+            w.set_ha_sensor_message(message.into());
+        } else {
+            w.set_ha_action_message(message.into());
+        }
+    });
+
+
+    let m = manager.clone();
+    let store = saved_actions.clone();
+    let file = action_path.clone();
+    let weak = window.as_weak();
+
+    window.on_ha_move_action(move |server, entity, service, direction| {
+        let Some(w) = weak.upgrade() else { return; };
+        if m.snapshot().1.url != server.as_str() {
+            return;
+        }
+
+        let result = move_favorite(
+            &mut *store.lock().unwrap(),
+            &file,
+            server.as_str(),
+            &(entity.to_string(), service.to_string()),
+            direction,
+        );
+
+        if let Err(e) = result {
+            w.set_ha_action_message(e.into());
+        }
+    });
+
+    let m = manager.clone();
+    let store = saved.clone();
+    let file = path.clone();
+    let weak = window.as_weak();
+
+    window.on_ha_move_sensor(move |server, entity, direction| {
+        let Some(w) = weak.upgrade() else { return; };
+        if m.snapshot().1.url != server.as_str() {
+            return;
+        }
+
+        let result = move_favorite(
+            &mut *store.lock().unwrap(),
+            &file,
+            server.as_str(),
+            &entity.to_string(),
+            direction,
+        );
+
+        if let Err(e) = result {
+            w.set_ha_sensor_message(e.into());
+        }
+    });
+
+
+    let m = manager.clone();
+    let store = saved_actions.clone();
+    let weak = window.as_weak();
+
+    window.on_ha_select_action(move |server, entity, service, selected| {
+        let Some(w) = weak.upgrade() else { return; };
+
+        let (_, profile) = m.snapshot();
+
+        if profile.url != server.as_str() {
+            return;
+        }
+
+        if selected {
+            let catalog = m.catalog();
+
+            if catalog.server != server.as_str()
+                || !catalog.targets.iter().any(|target| {
+                    target.entity == entity.as_str()
+                        && target.actions.iter().any(|action| {
+                            action.service == service.as_str()
+                        })
+                })
+            {
+                return;
+            }
+        }
+
+        let mut guard = store.lock().unwrap();
+        let Ok(current) = guard.as_ref() else { return; };
+        let mut next = current.clone();
+
+        let key = (entity.to_string(), service.to_string());
+        let entries = next.entry(server.to_string()).or_default();
+
+        entries.retain(|entry| entry != &key);
+
+        if selected {
+            entries.push(key);
+        }
+
+        let result = serde_json::to_vec_pretty(&next)
+            .map_err(|e| e.to_string())
+            .and_then(|data| {
+                crate::general::atomic_write(&action_path, &data, 0o600)
+                    .map_err(|e| e.to_string())
+            });
+
+        match result {
+            Ok(()) => {
+                *guard = Ok(next);
+                w.set_ha_action_message("Saved".into());
+            }
+            Err(e) => w.set_ha_action_message(
+                format!("Save failed: {e}").into()
+            ),
+        }
+    });
+
+
+    let m = manager.clone();
+    let weak = window.as_weak();
+    let handle = runtime.clone();
+
+    window.on_ha_run_action(move |server, entity, service| {
+        let Some(w) = weak.upgrade() else { return; };
+        if w.get_ha_action_busy() {
+            return;
+        }
+
+        let binding = DirectBinding {
+            server: server.to_string(),
+            entity: entity.to_string(),
+            service: service.to_string(),
+        };
+
+        w.set_ha_action_busy(true);
+        w.set_ha_action_message("Running...".into());
+
+        let m = m.clone();
+        let weak = weak.clone();
+
+        handle.spawn(async move {
+            let result = m.execute_direct(&binding).await;
+
+            let _ = weak.upgrade_in_event_loop(move |w| {
+                w.set_ha_action_busy(false);
+                w.set_ha_action_message(match result {
+                    Ok(()) => "Action accepted".into(),
+                    Err(e) => e.into(),
+                });
+            });
+        });
+    });
+
+    let m = manager.clone();
+    let store = saved.clone();
+    let weak = window.as_weak();
+
+    window.on_ha_select_sensor(move |server, entity, selected| {
+        let Some(w) = weak.upgrade() else { return; };
+
+        let (_, profile) = m.snapshot();
+        if profile.url != server.as_str() {
+            return;
+        }
+
+        if selected {
+            let catalog = m.sensors.lock().unwrap();
+            if !profile.enabled || catalog.server != server.as_str()
+                || !catalog.sensors.iter().any(|s| s.entity == entity.as_str())
+            {
+                return;
+            }
+        }
+
+        let mut guard = store.lock().unwrap();
+        let Ok(current) = guard.as_ref() else { return; };
+        let mut next = current.clone();
+
+        let entries = next.entry(server.to_string()).or_default();
+
+        entries.retain(|v| v != entity.as_str());
+        if selected {
+            entries.push(entity.to_string());
+        }
+
+        let result = serde_json::to_vec_pretty(&next)
+            .map_err(|e| e.to_string())
+            .and_then(|data| {
+                crate::general::atomic_write(&path, &data, 0o600)
+                    .map_err(|e| e.to_string())
+            });
+
+        match result {
+            Ok(()) => {
+                *guard = Ok(next);
+                w.set_ha_sensor_message("Saved".into());
+            }
+            Err(e) => w.set_ha_sensor_message(
+                format!("Save failed: {e}").into()
+            ),
+        }
+    });
+
+    let weak = window.as_weak();
+
+    runtime.spawn(async move {
+        let mut previous = None;
+
+        loop {
+            let (_, profile) = manager.snapshot();
+            let catalog = manager.catalog();
+
+            let sensors = {
+                let current = manager.sensors.lock().unwrap();
+                if profile.enabled && current.server == profile.url {
+                    current.clone()
+                } else {
+                    ha_catalog::SensorCatalog::default()
+                }
+            };
+
+            let selected = saved.lock().unwrap()
+                .as_ref().ok()
+                .and_then(|v| v.get(&profile.url))
+                .cloned().unwrap_or_default();
+
+            let favorite_actions = saved_actions.lock().unwrap()
+                .as_ref().ok()
+                .and_then(|v| v.get(&profile.url))
+                .cloned().unwrap_or_default();
+
+            let names = saved_names.lock().unwrap()
+                .as_ref().ok()
+                .and_then(|v| v.get(&profile.url))
+                .cloned().unwrap_or_default();
+
+            let snapshot = (
+                profile.url.clone(),
+                catalog.clone(),
+                sensors.clone(),
+                selected.clone(),
+                favorite_actions.clone(),
+                names.clone(),
+            );
+
+            if previous.as_ref() != Some(&snapshot) {
+                previous = Some(snapshot);
+
+                let mut actions = Vec::new();
+
+                for target in &catalog.targets {
+                    for action in &target.actions {
+                        actions.push(crate::HaActionRow {
+                            server: catalog.server.clone().into(),
+                            entity: target.entity.clone().into(),
+                            service: action.service.clone().into(),
+                            label: target.label.clone().into(),
+                            action: action.label.clone().into(),
+                            selected: favorite_actions.contains(
+                                &(target.entity.clone(), action.service.clone())
+                            ),
+                            available: true,
+                        });
+                    }
+                }
+
+                for (entity, service) in &favorite_actions {
+                    if !actions.iter().any(|row| {
+                        row.entity.as_str() == entity.as_str()
+                            && row.service.as_str() == service.as_str()
+                    }) {
+                        actions.push(crate::HaActionRow {
+                            server: profile.url.clone().into(),
+                            entity: entity.clone().into(),
+                            service: service.clone().into(),
+                            label: entity.clone().into(),
+                            action: service.clone().into(),
+                            selected: true,
+                            available: false,
+                        });
+                    }
+                }
+
+                let mut rows = Vec::new();
+
+                for sensor in &sensors.sensors {
+                    rows.push(crate::HaSensorRow {
+                        server: profile.url.clone().into(),
+                        entity: sensor.entity.clone().into(),
+                        label: sensor.label.clone().into(),
+                        value: format!(
+                            "{} {}", sensor.state, sensor.unit
+                        ).trim().into(),
+                        selected: selected.contains(&sensor.entity),
+                        available: !matches!(
+                            sensor.state.as_str(),
+                            "unavailable" | "unknown" | ""
+                        ),
+                    });
+                }
+
+                for entity in &selected {
+                    if !sensors.sensors.iter().any(|s| &s.entity == entity) {
+                        rows.push(crate::HaSensorRow {
+                            server: profile.url.clone().into(),
+                            entity: entity.clone().into(),
+                            label: entity.clone().into(),
+                            value: "Unavailable".into(),
+                            selected: true,
+                            available: false,
+                        });
+                    }
+                }
+
+                rows.sort_by(|a, b| {
+                    b.selected.cmp(&a.selected)
+                        .then(a.label.as_str().cmp(b.label.as_str()))
+                });
+
+                if weak.upgrade_in_event_loop(move |w| {
+                    let mut favorite_action_rows = actions.iter()
+                        .filter(|row| row.selected)
+                        .cloned()
+                        .collect::<Vec<_>>();
+
+                    let available_action_rows = actions.into_iter()
+                        .filter(|row| row.available)
+                        .collect::<Vec<_>>();
+
+                    favorite_action_rows.sort_by_key(|row| {
+                        favorite_actions.iter().position(|(entity, service)| {
+                            entity.as_str() == row.entity.as_str()
+                                && service.as_str() == row.service.as_str()
+                        }).unwrap_or(usize::MAX)
+                    });
+
+                    for row in &mut favorite_action_rows {
+                        let key = format!("{}/{}", row.entity, row.service);
+
+                        if let Some(name) = names.get(&key) {
+                            row.label = name.clone().into();
+                        }
+                    }
+
+                    w.set_ha_favorite_action_rows(
+                        ModelRc::new(VecModel::from(favorite_action_rows))
+                    );
+
+                    w.set_ha_action_rows(
+                        ModelRc::new(VecModel::from(available_action_rows))
+                    );
+                    let mut favorites = rows.iter()
+                        .filter(|row| row.selected)
+                        .cloned()
+                        .collect::<Vec<_>>();
+
+                    favorites.sort_by_key(|row| {
+                        selected.iter().position(|entity| {
+                            entity.as_str() == row.entity.as_str()
+                        }).unwrap_or(usize::MAX)
+                    });
+
+                    for row in &mut favorites {
+                        if let Some(name) = names.get(row.entity.as_str()) {
+                            row.label = name.clone().into();
+                        }
+                    }
+
+                    w.set_ha_favorite_rows(ModelRc::new(VecModel::from(favorites)));
+                    let system = |row: &crate::HaSensorRow| {
+                        row.entity.as_str().starts_with("sensor.backup_")
+                    };
+
+                    let default_rows = rows.iter()
+                        .filter(|row| row.available && !system(row))
+                        .cloned().collect::<Vec<_>>();
+
+                    let available_rows = rows.iter()
+                        .filter(|row| row.available)
+                        .cloned().collect::<Vec<_>>();
+
+                    let nonsystem_rows = rows.iter()
+                        .filter(|row| !system(row))
+                        .cloned().collect::<Vec<_>>();
+
+                    w.set_ha_sensor_default_rows(
+                        ModelRc::new(VecModel::from(default_rows))
+                    );
+                    w.set_ha_sensor_available_rows(
+                        ModelRc::new(VecModel::from(available_rows))
+                    );
+                    w.set_ha_sensor_nonsystem_rows(
+                        ModelRc::new(VecModel::from(nonsystem_rows))
+                    );
+                    w.set_ha_sensor_rows(ModelRc::new(VecModel::from(rows)));
+                }).is_err() {
+                    break;
+                }
+            }
+
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
 }

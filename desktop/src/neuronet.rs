@@ -77,6 +77,7 @@ fn refresh(w: &SettingsWindow, entries: &[Entry]) {
             })
             .collect::<Vec<_>>(),
     )));
+    crate::neuronet_chat::refresh(w);
 }
 
 fn selected(w: &SettingsWindow, api: bool) -> Result<Entry, String> {
@@ -308,13 +309,11 @@ pub fn attach(
 
         let endpoint = next.remove(index as usize).endpoint();
 
-        if save(next) {
-            if let Some(w) = weak.upgrade() {
-                if w.get_neuronet_edit_target().as_str() == endpoint.as_str() {
+        if save(next)
+            && let Some(w) = weak.upgrade()
+                && w.get_neuronet_edit_target().as_str() == endpoint.as_str() {
                     clear_form(&w);
                 }
-            }
-        }
     });
 
     Ok(())
@@ -444,12 +443,10 @@ pub fn start_monitor(
                 for row in &mut rows {
                     if let Some((_, status)) = states.iter()
                         .find(|(endpoint, _)| endpoint == row.endpoint.as_str())
-                    {
-                        if row.status.as_str() != *status {
+                        && row.status.as_str() != *status {
                             row.status = (*status).into();
                             updated = true;
                         }
-                    }
                 }
 
                 if updated {

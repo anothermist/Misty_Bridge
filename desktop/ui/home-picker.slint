@@ -1,10 +1,11 @@
 import { ComboBox } from "std-widgets.slint";
-import { ActionGroup } from "action-picker.slint";
+import { BridgeStyle } from "bridge-style.slint";
+import { ActionGroup, PickerMetrics } from "action-picker.slint";
 
 export component HomePicker inherits Rectangle {
     callback interaction-sound();
 
-    in property <length> action-width: 180px;
+    in property <length> action-width: PickerMetrics.action-width;
     in property <bool> legacy-active: false;
     in property <[string]> targets;
     in property <[ActionGroup]> action-groups;
@@ -28,26 +29,27 @@ export component HomePicker inherits Rectangle {
         root.action-index = root.saved-action;
     }
 
-    min-height: 36px;
+    min-height: BridgeStyle.row-height;
     HorizontalLayout {
-        spacing: 8px;
+        spacing: BridgeStyle.gap;
         device := ComboBox {
             model: root.targets;
             current-index <=> root.target-index;
             enabled: root.selectable;
             min-width: 0px;
             preferred-width: 0px;
-            horizontal-stretch: 2;
+            horizontal-stretch: 1;
             selected(value) => { root.interaction-sound(); root.action-index = -1; }
         }
         choice := ComboBox {
             model: root.target-index >= 0 && root.target-index < root.action-groups.length ? root.action-groups[root.target-index].labels : ["Select device"];
             current-index <=> root.action-index;
-            enabled: root.selectable && root.target-index >= 0;
-            min-width: root.action-width;
-            preferred-width: root.action-width;
-            max-width: root.action-width > 0px ? root.action-width : 100000px;
-            horizontal-stretch: root.action-width > 0px ? 0 : 1;
+            enabled: root.selectable
+                && root.target-index >= 0
+                && root.target-index < root.action-groups.length
+                && root.current-target != "";
+            width: root.action-width > 0px ? root.action-width : PickerMetrics.action-width;
+            horizontal-stretch: 0;
             selected(value) => { root.interaction-sound(); if root.current-target != "" && value != "" { root.commit(root.current-target, value); } }
         }
     }

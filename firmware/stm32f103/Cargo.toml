@@ -1,7 +1,8 @@
 [package]
 name = "misty-bridge-stm32f103"
-version = "0.0.3"
+version = "0.0.39"
 edition = "2024"
+license = "GPL-3.0-only"
 
 [dependencies]
 embedded-io-async = "0.7"

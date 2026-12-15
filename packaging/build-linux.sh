@@ -17,7 +17,6 @@ export SLINT_EMBED_RESOURCES=true
 cargo build --manifest-path desktop/Cargo.toml --release --locked -j 2
 binary=desktop/target/release/desktop
 ldd "$binary"
-strip "$binary"
 
 out="$PWD/dist"
 mkdir -p "$out"
@@ -25,13 +24,28 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 stage="$tmp/stage"
 install -Dm755 "$binary" "$stage/usr/bin/misty-bridge"
+strip "$stage/usr/bin/misty-bridge"
 install -Dm755 packaging/install.sh "$stage/usr/bin/misty-bridge-update"
 install -Dm644 packaging/misty-bridge.desktop "$stage/usr/share/applications/net.mistyhome.Bridge.desktop"
 install -Dm644 desktop/ui/assets/icons/purple.svg "$stage/usr/share/icons/hicolor/scalable/apps/net.mistyhome.Bridge.svg"
 install -Dm644 packaging/70-misty-bridge.rules "$stage/usr/lib/udev/rules.d/70-misty-bridge.rules"
-if [[ -f LICENSE ]]; then
-    install -Dm644 LICENSE "$stage/usr/share/licenses/misty-bridge/LICENSE"
-fi
+install -Dm644 LICENSE "$stage/usr/share/licenses/misty-bridge/LICENSE"
+install -Dm644 packaging/licenses/desktop.txt "$stage/usr/share/doc/misty-bridge/licenses-desktop.txt"
+install -Dm644 packaging/licenses/stm32f103.txt "$stage/usr/share/doc/misty-bridge/licenses-firmware.txt"
+install -Dm644 desktop/ui/assets/icons/LICENSE-Lucide.txt "$stage/usr/share/licenses/misty-bridge/Lucide.txt"
+install -Dm644 desktop/vendor/sctk-adwaita/LICENSE "$stage/usr/share/licenses/misty-bridge/sctk-adwaita.txt"
+install -Dm644 firmware/stm32f103/fonts/OFL.txt "$stage/usr/share/licenses/misty-bridge/RobotoMono.txt"
+
+install -Dm644 packaging/licenses/Cantarell.txt "$stage/usr/share/licenses/misty-bridge/Cantarell.txt"
+install -Dm644 packaging/licenses/NotoColorEmoji.txt "$stage/usr/share/licenses/misty-bridge/NotoColorEmoji.txt"
+
+{
+    printf 'Misty Bridge\nSource: https://github.com/anothermist/Misty_Bridge\n\n'
+    for license in "$stage/usr/share/licenses/misty-bridge/"* "$stage/usr/share/doc/misty-bridge/"*.txt; do
+        printf '\n===== %s =====\n\n' "$(basename "$license")"
+        cat "$license"
+    done
+} > "$stage/usr/share/doc/misty-bridge/copyright"
 
 # Debian / Armbian
 base=${version%%-*}
@@ -53,11 +67,15 @@ Maintainer: Misty
 Homepage: https://github.com/anothermist/Misty_Bridge
 Section: utils
 Priority: optional
-Depends: libc6 (>= 2.41), libgcc-s1, libudev1, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libx11-6, libxcb1, libegl1, libgl1, libglib2.0-bin, curl, python3, dfu-util
+Depends: libc6 (>= 2.41), libgcc-s1, libudev1, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libx11-6, libxcb1, libegl1, libgl1, libglib2.0-bin, curl, python3, dfu-util, ca-certificates, sudo, udev
 Recommends: pipewire-bin | pulseaudio-utils | alsa-utils, libgl1-mesa-dri
 Description: Misty Bridge hardware and home automation bridge
  Rust desktop application for STM32 USB controllers and Home Assistant.
 EOF
+(
+    cd "$tmp/deb"
+    find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums
+)
 dpkg-deb --root-owner-group --build "$tmp/deb" "$out/misty-bridge_${debver//~/.}_${deb_arch}.deb"
 dpkg-deb --info "$out/misty-bridge_${debver//~/.}_${deb_arch}.deb"
 
@@ -66,6 +84,7 @@ size=$(du -sb "$stage/usr" | cut -f1)
 cat > "$stage/.PKGINFO" <<EOF
 pkgname = misty-bridge
 pkgbase = misty-bridge
+license = GPL-3.0-only
 xdata = pkgtype=pkg
 pkgver = $archver
 pkgdesc = Misty Bridge hardware and home automation bridge
@@ -77,6 +96,7 @@ arch = $arch
 depend = glibc>=2.41
 depend = gcc-libs
 depend = systemd-libs
+depend = systemd
 depend = fontconfig
 depend = libxkbcommon
 depend = libxkbcommon-x11
@@ -88,6 +108,8 @@ depend = glib2
 depend = curl
 depend = python
 depend = dfu-util
+depend = ca-certificates
+depend = sudo
 optdepend = libpulse: paplay sound playback
 optdepend = pipewire: pw-play sound playback
 optdepend = alsa-utils: aplay sound playback
@@ -98,7 +120,7 @@ EOF
         --options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' \
         -czf .MTREE .PKGINFO usr
     bsdtar --uid 0 --gid 0 --uname root --gname root -cf - .PKGINFO .MTREE usr |
-        zstd -T2 -12 -o "$out/misty-bridge-${archver}-${arch}.pkg.tar.zst"
+        zstd -f -T2 -12 -o "$out/misty-bridge-${archver}-${arch}.pkg.tar.zst"
 )
 bsdtar -tf "$out/misty-bridge-${archver}-${arch}.pkg.tar.zst"
-(cd "$out"; sha256sum -- *.deb *.pkg.tar.zst > "SHA256SUMS-$arch")
+(cd "$out"; sha256sum -- "misty-bridge_${debver//~/.}_${deb_arch}.deb" "misty-bridge-${archver}-${arch}.pkg.tar.zst" > "SHA256SUMS-$arch")

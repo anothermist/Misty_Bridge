@@ -112,8 +112,8 @@ impl Check {
     }
 
     pub fn display(&self) -> (String, String, String, i32) {
-        if let Some(info) = &self.identity {
-            if info.platform != Platform::Stm32f103 {
+        if let Some(info) = &self.identity
+            && info.platform != Platform::Stm32f103 {
                 return (
                     info.version.to_string(),
                     "N/A".into(),
@@ -121,7 +121,6 @@ impl Check {
                     0,
                 );
             }
-        }
 
         let installed = self
             .installed

@@ -28,12 +28,13 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates curl git build-essential pkg-config cmake clang \
             libudev-dev libfontconfig1-dev libssl-dev libxkbcommon-dev \
-            libwayland-dev libgl-dev libegl-dev python3 zstd libarchive-tools
+            libwayland-dev libgl-dev libegl-dev python3 zstd libarchive-tools binutils-arm-none-eabi
       - uses: actions/checkout@v7.0.1
       - name: Install Rust
         run: |
           curl --proto '=https' --tlsv1.2 -fsSLo /tmp/rustup-init.sh https://sh.rustup.rs
           sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain 1.96.1
+          "$HOME/.cargo/bin/rustup" target add thumbv7m-none-eabi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Build packages
         run: bash packaging/build-linux.sh

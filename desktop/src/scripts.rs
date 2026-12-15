@@ -42,7 +42,7 @@ impl Scripts {
     }
     pub fn set(&mut self, uid: &str, input: &str, note: &str, command: &str) -> Result<(), String> {
         let valid_ir = input
-            .strip_prefix("IR1 HASH ")
+            .strip_prefix("IR1 NEC ")
             .and_then(crate::actions::ir_key)
             .as_deref()
             == Some(input);
@@ -111,7 +111,7 @@ impl Scripts {
             .into_iter()
             .flat_map(|m| m.keys())
             .filter_map(|input| {
-                let code = input.strip_prefix("IR1 HASH ")?;
+                let code = input.strip_prefix("IR1 NEC ")?;
                 Some(row(input, code))
             })
             .collect();

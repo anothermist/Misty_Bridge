@@ -35,6 +35,72 @@ pub struct ServiceAction {
     pub label: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SensorCatalog {
+    pub server: String,
+    pub sensors: Vec<Sensor>,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sensor {
+    pub entity: String,
+    pub label: String,
+    pub state: String,
+    pub unit: String,
+    pub device_class: String,
+}
+
+pub fn discover_sensors(server: String, states: &Value) -> Result<SensorCatalog, String> {
+    let states = states.as_array().ok_or("Invalid sensor catalog")?;
+    let mut sensors = Vec::new();
+
+    for value in states {
+        let Some(entity) = value.get("entity_id").and_then(Value::as_str) else {
+            continue;
+        };
+
+        if !matches!(
+            split_entity(entity),
+            Some(("sensor" | "binary_sensor", _))
+        ) {
+            continue;
+        }
+
+        let attribute = |key: &str| {
+            value.get("attributes")
+                .and_then(|a| a.get(key))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned()
+        };
+
+        let name = attribute("friendly_name");
+
+        sensors.push(Sensor {
+            entity: entity.to_owned(),
+            label: if name.is_empty() { entity.to_owned() } else { name },
+            state: value.get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_owned(),
+            unit: attribute("unit_of_measurement"),
+            device_class: attribute("device_class"),
+        });
+    }
+
+    sensors.sort_by(|a, b| {
+        a.label.to_lowercase().cmp(&b.label.to_lowercase())
+            .then(a.entity.cmp(&b.entity))
+    });
+
+    Ok(SensorCatalog {
+        server,
+        sensors,
+        error: String::new(),
+    })
+}
+
 #[derive(Deserialize)]
 struct Entity {
     entity_id: String,
@@ -194,11 +260,7 @@ pub fn discover(server: String, states: Value, services: Value) -> Result<Catalo
         let label = if name.is_empty() || name == state.entity_id {
             state.entity_id.clone()
         } else {
-            format!(
-                "{} ({})",
-                name.replace(['\n', '\r', '\t'], " "),
-                state.entity_id
-            )
+            name.replace(['\n', '\r', '\t'], " ")
         };
         targets.push(Target {
             entity: state.entity_id,
@@ -206,6 +268,25 @@ pub fn discover(server: String, states: Value, services: Value) -> Result<Catalo
             actions,
         });
     }
+    let mut counts = BTreeMap::<String, usize>::new();
+    let ids = targets.iter()
+        .map(|t| t.entity.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+
+    for target in &targets {
+        *counts.entry(target.label.clone()).or_default() += 1;
+    }
+
+    for target in &mut targets {
+        if counts.get(&target.label).copied().unwrap_or(0) > 1
+            || (target.label != target.entity && ids.contains(&target.label))
+            || GROUP_LABELS.contains(&target.label.as_str())
+            || target.label == "Unassigned"
+        {
+            target.label = target.entity.clone();
+        }
+    }
+
     targets.sort_by(|a, b| {
         a.label
             .to_lowercase()
@@ -224,6 +305,26 @@ pub fn discover(server: String, states: Value, services: Value) -> Result<Catalo
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn detects_sensors() {
+        let states = json!([
+            {"entity_id":"sensor.temperature","state":"23.5",
+             "attributes":{"unit_of_measurement":"°C"}},
+            {"entity_id":"binary_sensor.window","state":"on"},
+            {"entity_id":"sensor.pressure","state":"unavailable"},
+            {"entity_id":"switch.light","state":"off"}
+        ]);
+
+        let catalog = discover_sensors("http://ha.local:8123".into(), &states).unwrap();
+        assert_eq!(catalog.sensors.len(), 3);
+
+        let temperature = catalog.sensors.iter()
+            .find(|s| s.entity == "sensor.temperature").unwrap();
+
+        assert_eq!(temperature.state, "23.5");
+        assert_eq!(temperature.unit, "°C");
+    }
 
     #[test]
     fn detects_unrelated_installations_and_filters_actions() {

@@ -157,56 +157,6 @@ pub fn transfer(device: &Device) -> Result<(), String> {
     result
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn manifestation_disconnect() {
-        assert!(transfer_completed(true, ""));
-
-        assert!(transfer_completed(
-            false,
-            concat!(
-                "Download done.\\n",
-                "DFU state(7) = dfuMANIFEST, status(0)\\n",
-                "unable to read DFU status after completion (LIBUSB_ERROR_NO_DEVICE)"
-            )
-        ));
-
-        assert!(!transfer_completed(false, "LIBUSB_ERROR_NO_DEVICE"));
-        assert!(!transfer_completed(false, "Download done."));
-    }
-
-    #[test]
-    fn reject_unknown_device() {
-        let device = Device {
-            version: 0,
-            port: "invalid".into(),
-            serial: "invalid".into(),
-            uid: "invalid".into(),
-        };
-
-        assert!(transfer(&device).is_err());
-    }
-
-    #[test]
-    fn embedded_firmware() {
-        assert!((8..=122880).contains(&IMAGE.len()));
-    }
-
-    #[test]
-    fn uid_conversion() {
-        assert_eq!(
-            normalize_uid("311224874970515651FF7406"),
-            Some("51FF74064970515631122487".into())
-        );
-
-        assert!(normalize_uid("UNKNOWN").is_none());
-        assert!(normalize_uid("000000000000000000000000").is_none());
-    }
-}
-
 pub fn controller_port(path: &str, uid: &str) -> Option<String> {
     let tty = fs::canonicalize(path).ok()?;
     let name = tty.file_name()?;
@@ -309,5 +259,55 @@ impl Job {
         }
 
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifestation_disconnect() {
+        assert!(transfer_completed(true, ""));
+
+        assert!(transfer_completed(
+            false,
+            concat!(
+                "Download done.\\n",
+                "DFU state(7) = dfuMANIFEST, status(0)\\n",
+                "unable to read DFU status after completion (LIBUSB_ERROR_NO_DEVICE)"
+            )
+        ));
+
+        assert!(!transfer_completed(false, "LIBUSB_ERROR_NO_DEVICE"));
+        assert!(!transfer_completed(false, "Download done."));
+    }
+
+    #[test]
+    fn reject_unknown_device() {
+        let device = Device {
+            version: 0,
+            port: "invalid".into(),
+            serial: "invalid".into(),
+            uid: "invalid".into(),
+        };
+
+        assert!(transfer(&device).is_err());
+    }
+
+    #[test]
+    fn embedded_firmware() {
+        assert!((8..=122880).contains(&IMAGE.len()));
+    }
+
+    #[test]
+    fn uid_conversion() {
+        assert_eq!(
+            normalize_uid("311224874970515651FF7406"),
+            Some("51FF74064970515631122487".into())
+        );
+
+        assert!(normalize_uid("UNKNOWN").is_none());
+        assert!(normalize_uid("000000000000000000000000").is_none());
     }
 }

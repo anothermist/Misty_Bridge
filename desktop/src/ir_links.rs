@@ -1,7 +1,7 @@
 use crate::{
     actions::{self, Bindings},
     general, macros,
-    scripts::{NamedScripts, Row},
+    scripts::NamedScripts,
     tray_actions::TrayAction,
 };
 use serde::{Deserialize, Serialize};
@@ -48,9 +48,16 @@ impl Target {
                 scripts.get(id).ok_or("Script not found")?;
                 Ok(vec![TrayAction::NamedScript { id: id.clone() }])
             }
-            Self::Macro { id, .. } => {
+            Self::Macro { id, increase } => {
                 let sources = macros::sources(bindings, scripts);
-                store.edit_row(id, 9, 0, 0, "", "", &sources)
+                let op = if *increase || matches!(store.action_mode(id), "Run" | "Toggle") {
+                    9
+                } else {
+                    10
+                };
+                store.edit_row(id, macros::MacroEdit {
+                    op, step: 0, index: 0, value: "", key: "",
+                }, &sources)
             }
         }
     }
@@ -61,6 +68,22 @@ struct Link {
     uid: String,
     input: String,
     target: Target,
+    #[serde(default)]
+    alias: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkRow {
+    pub code: String,
+    pub alias: String,
+    pub target: String,
+    pub action: String,
+}
+
+pub struct RenameEdit<'a> {
+    pub new_code: &'a str,
+    pub alias: &'a str,
+    pub increase: bool,
 }
 
 pub struct Links {
@@ -104,6 +127,12 @@ impl Links {
         let input = actions::ir_key(code).ok_or("Invalid IR code")?;
         let mut next = self.items.clone();
 
+        let alias = next.iter()
+            .find(|item| item.uid == uid && item.input == input
+                && item.target.is_macro() == is_macro)
+            .map(|item| item.alias.clone())
+            .unwrap_or_default();
+
         next.retain(|item| {
             !(item.uid == uid && item.input == input && item.target.is_macro() == is_macro)
         });
@@ -113,6 +142,7 @@ impl Links {
                 uid: uid.into(),
                 input,
                 target,
+                alias,
             });
         }
 
@@ -124,18 +154,94 @@ impl Links {
         Ok(())
     }
 
+    pub fn set_direction(
+        &mut self,
+        uid: &str,
+        code: &str,
+        increase: bool,
+    ) -> Result<(), String> {
+        let input = actions::ir_key(code)
+            .ok_or("Invalid IR code")?;
+
+        let mut next = self.items.clone();
+
+        let link = next.iter_mut()
+            .find(|item| item.uid == uid
+                && item.input == input
+                && item.target.is_macro())
+            .ok_or("Macro binding not found")?;
+
+        if let Target::Macro {
+            increase: saved, ..
+        } = &mut link.target {
+            if *saved == increase {
+                return Ok(());
+            }
+            *saved = increase;
+        }
+
+        let data = serde_json::to_vec_pretty(&next)
+            .map_err(|e| e.to_string())?;
+
+        general::atomic_write(&self.path, &data, 0o600)
+            .map_err(|e| format!("Save failed: {e}"))?;
+
+        self.items = next;
+        Ok(())
+    }
+
+    pub fn rename(
+        &mut self, uid: &str, code: &str, is_macro: bool,
+        edit: RenameEdit<'_>, store: &macros::Store,
+    ) -> Result<(), String> {
+        let RenameEdit { new_code, alias, increase } = edit;
+        let alias = alias.trim();
+        if alias.chars().any(char::is_control) {
+            return Err("Invalid button name".into());
+        }
+        let input = actions::ir_key(code).ok_or("Invalid IR code")?;
+        let mut next = self.items.clone();
+        let new_input = actions::ir_key(new_code)
+            .ok_or("Invalid IR code")?;
+
+        if new_input != input && next.iter().any(|item|
+            item.uid == uid && item.input == new_input
+                && item.target.is_macro() == is_macro)
+        {
+            return Err("IR code already assigned".into());
+        }
+
+        let link = next.iter_mut()
+            .find(|item| item.uid == uid && item.input == input
+                && item.target.is_macro() == is_macro)
+            .ok_or("Assignment not found")?;
+        link.input = new_input;
+        link.alias = alias.to_owned();
+        if let Target::Macro { id, increase: saved } = &mut link.target
+            && store.action_mode(id) == "Directional" {
+                *saved = increase;
+            }
+        let data = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
+        general::atomic_write(&self.path, &data, 0o600)
+            .map_err(|e| format!("Save failed: {e}"))?;
+        self.items = next;
+        Ok(())
+    }
+
     pub fn rows(
         &self,
         uid: &str,
         scripts: &NamedScripts,
         store: &macros::Store,
         is_macro: bool,
-    ) -> Vec<Row> {
+    ) -> Vec<LinkRow> {
         let names = store.choices();
 
         self.items
             .iter()
-            .filter(|item| item.uid == uid && item.target.is_macro() == is_macro)
+            .filter(|item| item.uid == uid
+                && item.input.starts_with("IR1 NEC ")
+                && item.target.is_macro() == is_macro)
             .map(|item| {
                 let (name, direction) = match &item.target {
                     Target::Computer(key) => (key.clone(), String::new()),
@@ -152,15 +258,19 @@ impl Links {
                             .find(|(key, _)| key == id)
                             .map(|(_, name)| name.clone())
                             .unwrap_or_else(|| "Unavailable macro".into()),
-                        if *increase { "Increase" } else { "Decrease" }.into(),
+                        match store.action_mode(id) {
+                            "Directional" if *increase => "Increase".into(),
+                            "Directional" => "Decrease".into(),
+                            mode => mode.into(),
+                        },
                     ),
                 };
 
-                Row {
-                    input: item.input.clone(),
-                    code: item.input.trim_start_matches("IR1 HASH ").into(),
-                    note: name,
-                    command: direction,
+                LinkRow {
+                    code: item.input.trim_start_matches("IR1 NEC ").into(),
+                    alias: if item.alias.is_empty() { name.clone() } else { item.alias.clone() },
+                    target: name,
+                    action: if direction.is_empty() { "Run".into() } else { direction },
                 }
             })
             .collect()

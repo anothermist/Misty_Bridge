@@ -5,8 +5,10 @@ mod general;
 mod ha_catalog;
 mod home_assistant;
 mod ir_links;
+mod ir_transceiver;
 mod macros;
 mod neuronet;
+mod neuronet_chat;
 mod public_ip;
 mod pc;
 mod scripts;
@@ -39,6 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings = SettingsWindow::new()?;
     let ai_changed = Arc::new(tokio::sync::Notify::new());
     neuronet::attach(&settings, ai_changed.clone())?;
+    neuronet_chat::attach(&settings, runtime.handle().clone())?;
     let ai = neuronet::start_monitor(
         runtime.handle(),
         settings.as_weak(),
@@ -81,10 +84,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tx.clone(),
         actions::Bindings::load()?,
         general.clone(),
-        ha.clone(),
-        ai,
-        public_ip,
-        scripts::Scripts::load()?,
+        serial::SetupServices {
+            ha: ha.clone(),
+            ai,
+            public_ip,
+            scripts: scripts::Scripts::load()?,
+        },
     )?;
 
     let weak = settings.as_weak();
@@ -147,6 +152,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    ir_transceiver::attach(&settings);
     home_assistant::attach(&settings, runtime.handle().clone(), ha);
 
     let _minimize_timer = general.attach(&settings, &tray)?;

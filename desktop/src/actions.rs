@@ -64,7 +64,7 @@ pub fn ir_key(code: &str) -> Option<String> {
         return None;
     }
 
-    Some(format!("IR1 HASH {code}"))
+    Some(format!("IR1 NEC {code}"))
 }
 
 pub fn valid_uid(uid: &str) -> bool {
@@ -118,6 +118,17 @@ impl Assignment {
     }
 
     fn note(&self) -> &str {
+        if let Action::Pc(pc) = self.action()
+            && (matches!(self, Self::Legacy(_))
+                || matches!(self, Self::Named { note, .. }
+                    if note.trim().is_empty()))
+            {
+                return crate::pc::GROUPS.iter()
+                    .flat_map(|(_, items)| items.iter())
+                    .find_map(|(action, label)| (*action == pc).then_some(*label))
+                    .unwrap_or("");
+            }
+
         match self {
             Self::Legacy(_) => "",
             Self::Named { note, .. }
@@ -129,6 +140,8 @@ impl Assignment {
 }
 
 type Assignments = BTreeMap<String, BTreeMap<String, Assignment>>;
+
+pub type TraySources = Vec<(String, String)>;
 
 pub struct Bindings {
     path: PathBuf,
@@ -204,7 +217,7 @@ impl Bindings {
         note: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
         if !valid_uid(uid)
-            || input.strip_prefix("IR1 HASH ").and_then(ir_key).as_deref() != Some(input)
+            || input.strip_prefix("IR1 NEC ").and_then(ir_key).as_deref() != Some(input)
             || !(matches!(action, Action::Pc(_)) || action == Action::Disabled)
         {
             return Err("Invalid computer assignment".into());
@@ -244,7 +257,7 @@ impl Bindings {
         note: &str,
         rf2: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let valid_ir = input.strip_prefix("IR1 HASH ").and_then(ir_key).as_deref() == Some(input);
+        let valid_ir = input.strip_prefix("IR1 NEC ").and_then(ir_key).as_deref() == Some(input);
         if !valid_uid(uid)
             || !(INPUTS.contains(&input) || valid_ir)
             || matches!(action, Action::Pc(_) | Action::Direct)
@@ -284,7 +297,7 @@ impl Bindings {
         target: DirectBinding,
         note: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let valid_ir = input.strip_prefix("IR1 HASH ").and_then(ir_key).as_deref() == Some(input);
+        let valid_ir = input.strip_prefix("IR1 NEC ").and_then(ir_key).as_deref() == Some(input);
         if !valid_uid(uid) || !(INPUTS.contains(&input) || valid_ir) {
             return Err("Invalid controller or input".into());
         }
@@ -334,7 +347,7 @@ impl Bindings {
         Ok(())
     }
 
-    pub fn tray_sources(&self) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    pub fn tray_sources(&self) -> (TraySources, TraySources) {
         let mut home = Vec::new();
         let mut computer_actions = Vec::new();
 
@@ -380,7 +393,7 @@ impl Bindings {
                 let code = key
                     .strip_prefix("PC:")
                     .unwrap_or(key)
-                    .strip_prefix("IR1 HASH ")?;
+                    .strip_prefix("IR1 NEC ")?;
                 Some((code.to_owned(), item.note().to_owned(), item.action()))
             })
             .collect()
@@ -403,7 +416,7 @@ impl Bindings {
         action: Action,
         note: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let valid_ir = input.strip_prefix("IR1 HASH ").and_then(ir_key).as_deref() == Some(input);
+        let valid_ir = input.strip_prefix("IR1 NEC ").and_then(ir_key).as_deref() == Some(input);
 
         if !valid_uid(uid) || !(INPUTS.contains(&input) || valid_ir) {
             return Err("Invalid controller or input".into());
@@ -446,7 +459,7 @@ mod tests {
             assignments: BTreeMap::new(),
         };
         let uid = "000000000000000000000001";
-        let input = "IR1 HASH 12345678";
+        let input = "IR1 NEC 12345678";
         let pc = Action::Pc(crate::pc::PcAction::ToggleMode);
         b.set_pc_ir(uid, input, pc, "PC").unwrap();
         b.set_ir(uid, input, Action::ToggleStage1, "Home").unwrap();
@@ -462,7 +475,7 @@ mod tests {
     #[test]
     fn explicit_control_groups_survive_serialization() {
         let uid = "000000000000000000000001";
-        let input = "IR1 HASH 12345678";
+        let input = "IR1 NEC 12345678";
         let group = Assignment::Group {
             action: Action::Increase,
             note: "Up".into(),
@@ -481,7 +494,7 @@ mod tests {
         assert!(b.group_rf2(uid, input));
         assert!(b.group_rf2(uid, "RF2 D0"));
         assert!(!b.group_rf2(uid, "RF1 D0"));
-        assert!(!b.group_rf2(uid, "IR1 HASH 87654321"));
+        assert!(!b.group_rf2(uid, "IR1 NEC 87654321"));
     }
 
     #[test]
