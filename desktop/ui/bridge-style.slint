@@ -12,6 +12,11 @@ export global BridgeStyle {
     out property <brush> cell-border: MistyTheme.theme-index == 1
         ? #80808055 : Palette.border;
     out property <length> row-height: 36px;
+    out property <length> header-height: 24px;
+    out property <length> meter-label-width: 320px;
+    out property <length> meter-track-width: 140px;
+    out property <length> meter-height: 20px;
+    out property <length> meter-width: meter-label-width + meter-track-width + 6px;
     out property <length> gap: 8px;
     out property <length> page-top-padding: 2px;
     out property <length> vertical-gap: 4px;
@@ -36,8 +41,15 @@ export component BridgeRow inherits Rectangle {
 }
 
 export component BridgeHeader inherits Rectangle {
-    background: BridgeStyle.header-background;
-    border-radius: 3px;
+    background: transparent;
+    Rectangle {
+        width: parent.width;
+        height: min(parent.height, BridgeStyle.header-height);
+        y: (parent.height - self.height) / 2;
+        background: BridgeStyle.header-background;
+        border-radius: 3px;
+    }
+    @children
 }
 
 export component BridgeCell inherits Rectangle {
@@ -63,5 +75,80 @@ export component BridgeValue inherits BridgeCell {
         text: root.value;
         vertical-alignment: center;
         overflow: elide;
+    }
+}
+
+// Shared controller and non-volatile memory usage meter.
+component BridgeMeterText inherits Text {
+    in property <bool> reported: true;
+    font-size: 16px;
+    font-weight: 400;
+    color: root.reported ? #dddddd : #999999;
+    horizontal-alignment: left;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+export component BridgeMeter inherits Rectangle {
+    in property <string> label;
+    in property <float> fraction;
+    in property <brush> fill-color;
+    in property <bool> reported: true;
+    in property <int> region-index: -1;
+    private property <[string]> addresses: ["0000-007F", "0080-00BF", "00C0-01FF", "0200-03FF", "0400-07FF", "0800-0BFF", "0C00-0FFF"];
+    private property <[string]> names: ["System", "Display", "Reserved", "RF 315/433", "Schedules", "IR Remote", "Barograph"];
+    width: BridgeStyle.meter-width;
+    height: BridgeStyle.meter-height;
+
+    Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: BridgeStyle.meter-track-width;
+        height: 8px;
+        background: #353535;
+        border-radius: 4px;
+        clip: true;
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width * min(1.0, max(0.0, root.fraction));
+            height: parent.height;
+            background: root.fill-color;
+            border-radius: 4px;
+            visible: root.reported && root.fraction > 0.0;
+        }
+    }
+
+    if root.region-index < 0: BridgeMeterText {
+        x: BridgeStyle.meter-track-width + 6px;
+        y: 0px;
+        width: BridgeStyle.meter-label-width;
+        height: parent.height;
+        text: root.label;
+        reported: root.reported;
+    }
+
+    if root.region-index >= 0: HorizontalLayout {
+        x: BridgeStyle.meter-track-width + 6px;
+        y: 0px;
+        width: BridgeStyle.meter-label-width;
+        height: parent.height;
+        spacing: 4px;
+        BridgeMeterText {
+            width: 104px;
+            text: root.addresses[root.region-index];
+            reported: root.reported;
+        }
+        BridgeMeterText {
+            width: 104px;
+            text: root.names[root.region-index];
+            reported: root.reported;
+        }
+        BridgeMeterText {
+            width: 104px;
+            text: root.label;
+            reported: root.reported;
+            horizontal-alignment: right;
+        }
     }
 }

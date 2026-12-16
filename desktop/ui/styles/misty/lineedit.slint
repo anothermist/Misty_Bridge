@@ -7,6 +7,8 @@ import { LineEditBase, LineEditClearIcon, LineEditPasswordIcon } from "../common
 import { LineEditInterface } from "../common/std-widget-interfaces.slint";
 
 export component LineEdit {
+    in property <TextHorizontalAlignment> bridge-code-alignment: left;
+    in property <brush> status-text-color: FluentPalette.foreground;
     implement LineEditInterface <=> base;
 
     accessible-role: text-input;
@@ -49,7 +51,8 @@ export component LineEdit {
             base := LineEditBase {
                 selection-background-color: FluentPalette.selection-background;
                 selection-foreground-color: FluentPalette.accent-foreground;
-                text-color: FluentPalette.foreground;
+                text-color: root.status-text-color;
+                horizontal-alignment: root.bridge-code-alignment;
                 placeholder-color: FluentPalette.text-secondary;
                 margin: layout.padding-left + layout.padding-right;
                 horizontal-stretch: 1;

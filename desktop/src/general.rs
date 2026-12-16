@@ -80,6 +80,8 @@ struct Preferences {
     app_icon: String,
     custom_icon: String,
     theme: i32,
+    last_tab: i32,
+    last_ir_view: i32,
 }
 
 impl Default for Preferences {
@@ -100,6 +102,8 @@ impl Default for Preferences {
             app_icon: "purple".into(),
             custom_icon: String::new(),
             theme: 1,
+            last_tab: 0,
+            last_ir_view: -1,
         }
     }
 }
@@ -561,6 +565,8 @@ impl General {
             startup_delay: window.get_general_delay().clamp(0, 300) as u32,
             custom_icon: self.get().custom_icon,
             theme: 1,
+            last_tab: window.get_active_page(),
+            last_ir_view: window.get_ir_view(),
             app_icon: ICON_STYLES
                 .get(window.get_general_app_icon() as usize)
                 .unwrap_or(&ICON_STYLES[2])
@@ -654,6 +660,9 @@ impl General {
         let sound_general = self.clone();
         window.on_play_key_sound(move || sound_general.play_key());
         self.populate(window);
+        let saved_view = self.get();
+        window.set_active_page(if matches!(saved_view.last_tab, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10) { saved_view.last_tab } else { 0 });
+        window.set_ir_view(saved_view.last_ir_view.clamp(-1, 3));
         apply_tray_icon(tray, &self.get());
         window.set_general_status("".into());
 
@@ -868,6 +877,14 @@ impl General {
         let weak = window.as_weak();
         timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
             if let Some(w) = weak.upgrade() {
+                let mut p = g.get();
+                let tab = w.get_active_page();
+                let ir = w.get_ir_view();
+                if p.last_tab != tab || p.last_ir_view != ir {
+                    p.last_tab = tab;
+                    p.last_ir_view = ir;
+                    if let Err(e) = g.save(p) { eprintln!("Navigation save failed: {e}"); }
+                }
                 if fs::remove_file(g.path.join(".show-request")).is_ok() {
                     g.restore(&w);
                     return;

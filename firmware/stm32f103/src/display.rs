@@ -727,6 +727,7 @@ pub async fn run(
     state: DisplayState<'_>,
     connected: impl Fn() -> bool,
     mut touch: crate::touch::Touch<'_>,
+    config: &Cell<crate::display_profile::Settings>,
     on_touch: impl Fn([u16; 4]),
 ) {
     let DisplayState {
@@ -743,31 +744,6 @@ pub async fn run(
         ha_status,
     } = state;
 
-    command(&mut spi, &mut cs, &mut dc, 0x01, &[]);
-    Timer::after_millis(150).await;
-    command(&mut spi, &mut cs, &mut dc, 0x11, &[]);
-    Timer::after_millis(500).await;
-
-    let init: &[(u8, &[u8])] = &[
-        (0xc0, &[0x23]),
-        (0xc1, &[0x10]),
-        (0xc5, &[0x3e, 0x28]),
-        (0xc7, &[0x86]),
-        (0x36, &[0x48]),
-        (0x3a, &[0x55]),
-        (0xb1, &[0x00, 0x18]),
-        (0xb6, &[0x08, 0x82, 0x27]),
-        (0x20, &[]),
-        (0x13, &[]),
-        (0x29, &[]),
-    ];
-
-    for (cmd, data) in init {
-        command(&mut spi, &mut cs, &mut dc, *cmd, data);
-    }
-    Timer::after_millis(100).await;
-
-
     let mut band = Band::new();
     let mut current_color = display_color.get();
     band.frame = Rgb565::from_rgb888(current_color);
@@ -783,7 +759,6 @@ pub async fn run(
 
     let mut touch_down = false;
     let mut released = false;
-    let _ = touch.read(&mut spi);
 
     let mut previous_weather = None;
     let mut previous_clock = None;
@@ -795,11 +770,82 @@ pub async fn run(
     let mut previous_ha = None;
     let mut ever_connected = false;
 
-    for y in (0..320).step_by(24) {
-        flush(&mut spi, &mut cs, &mut dc, y, &band).await;
-    }
+    let mut initialized = false;
+    let mut display_on = false;
+    let mut active_hz = 0u32;
 
     loop {
+        let settings = config.get();
+        if active_hz != settings.lcd_hz {
+            let mut spi_config = spi.get_current_config();
+            spi_config.frequency = embassy_stm32::time::Hertz(settings.lcd_hz);
+            if spi.set_config(&spi_config).is_ok() { active_hz = settings.lcd_hz; }
+        }
+
+        if update_state.get() == 1 && !settings.display {
+            update_state.set(2);
+            core::future::pending::<()>().await;
+        }
+
+        if !settings.display {
+            if display_on {
+                command(&mut spi, &mut cs, &mut dc, 0x28, &[]);
+                display_on = false;
+            }
+            if settings.touch {
+                let (pressed, sample) = touch.calibration_read(&mut spi, settings.touch_hz);
+                if pressed {
+                    released = false;
+                    if !touch_down && let Some(raw) = sample {
+                        touch_down = true;
+                        on_touch(raw);
+                    }
+                } else if touch_down {
+                    if released { touch_down = false; } else { released = true; }
+                }
+            } else {
+                touch_down = false;
+                released = false;
+            }
+            Timer::after_millis(40).await;
+            continue;
+        }
+
+        if !display_on {
+            if !initialized {
+                command(&mut spi, &mut cs, &mut dc, 0x01, &[]);
+                Timer::after_millis(150).await;
+                command(&mut spi, &mut cs, &mut dc, 0x11, &[]);
+                Timer::after_millis(500).await;
+
+                let init: &[(u8, &[u8])] = &[
+                    (0xc0, &[0x23]),
+                    (0xc1, &[0x10]),
+                    (0xc5, &[0x3e, 0x28]),
+                    (0xc7, &[0x86]),
+                    (0x36, &[0x48]),
+                    (0x3a, &[0x55]),
+                    (0xb1, &[0x00, 0x18]),
+                    (0xb6, &[0x08, 0x82, 0x27]),
+                    (0x20, &[]),
+                    (0x13, &[]),
+                    (0x29, &[]),
+                ];
+
+                for (cmd, data) in init {
+                    command(&mut spi, &mut cs, &mut dc, *cmd, data);
+                }
+                Timer::after_millis(100).await;
+                if settings.touch { let _ = touch.read(&mut spi, settings.touch_hz); }
+                initialized = true;
+            } else {
+                command(&mut spi, &mut cs, &mut dc, 0x29, &[]);
+            }
+            display_on = true;
+            calibration_visible = true;
+            rendered = None;
+        }
+
         if current_color != display_color.get() {
             current_color = display_color.get();
             band.frame = Rgb565::from_rgb888(current_color);
@@ -829,7 +875,7 @@ pub async fn run(
             core::future::pending::<()>().await;
         }
 
-        if calibration.get() == 1 {
+        if calibration.get() == 1 && settings.touch {
             calibration.set(2);
             calibration_index = 0;
             taps = 0;
@@ -913,7 +959,11 @@ pub async fn run(
         }
 
         // Touch input
-        let (pressed, sample) = touch.calibration_read(&mut spi);
+        let (pressed, sample) = if settings.touch {
+            touch.calibration_read(&mut spi, settings.touch_hz)
+        } else {
+            (false, None)
+        };
 
         if pressed {
             released = false;

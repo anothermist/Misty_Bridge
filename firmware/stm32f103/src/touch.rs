@@ -37,10 +37,10 @@ impl<'a> Touch<'a> {
         ])
     }
 
-    pub fn calibration_read(&mut self, spi: &mut Bus<'_>) -> (bool, Option<[u16; 4]>) {
+    pub fn calibration_read(&mut self, spi: &mut Bus<'_>, hz: u32) -> (bool, Option<[u16; 4]>) {
         let original = spi.get_current_config();
         let mut slow = spi.get_current_config();
-        slow.frequency = Hertz(562_500);
+        slow.frequency = Hertz(hz);
 
         if spi.set_config(&slow).is_err() {
             return (true, None);
@@ -70,16 +70,10 @@ impl<'a> Touch<'a> {
         )
     }
 
-    pub fn read(&mut self, spi: &mut Bus<'_>) -> Option<[u16; 4]> {
-        const TOUCH_ENABLED: bool = true;
-
-        if !TOUCH_ENABLED {
-            return None;
-        }
-
+    pub fn read(&mut self, spi: &mut Bus<'_>, hz: u32) -> Option<[u16; 4]> {
         let original = spi.get_current_config();
         let mut slow = spi.get_current_config();
-        slow.frequency = Hertz(562_500);
+        slow.frequency = Hertz(hz);
 
         spi.set_config(&slow).ok()?;
 

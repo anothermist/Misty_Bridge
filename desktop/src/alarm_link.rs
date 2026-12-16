@@ -12,8 +12,9 @@ struct Link {
     snapshot: Option<Snapshot>, polling: bool,
     poll_at: Option<std::time::Instant>,
     gate: Arc<Mutex<()>>,
-    eeprom_info: Option<(String, usize, usize)>,
+    eeprom_info: Option<(String, usize, usize, u8, Option<[usize; 7]>)>,
     probe_at: Option<std::time::Instant>,
+    auto_checked: bool,
 }
 struct Waiting { uid: String, id: u64, reply: mpsc::SyncSender<String> }
 #[derive(Default)]
@@ -23,7 +24,7 @@ fn registry() -> &'static Mutex<Registry> {
     REGISTRY.get_or_init(|| Mutex::new(Registry::default()))
 }
 pub(crate) fn opened(uid: &str, id: u64, sender: Sender<String>) {
-    registry().lock().unwrap().links.insert(uid.into(), Link { id, sender, snapshot: None, polling: false, poll_at: None, gate: Arc::new(Mutex::new(())), eeprom_info: None, probe_at: None });
+    registry().lock().unwrap().links.insert(uid.into(), Link { id, sender, snapshot: None, polling: false, poll_at: None, gate: Arc::new(Mutex::new(())), eeprom_info: None, probe_at: None, auto_checked: false });
 }
 pub(crate) fn closed(uid: &str, id: u64) {
     let mut r = registry().lock().unwrap();
@@ -150,7 +151,7 @@ pub(crate) fn change(uid: &str, slot: Option<(usize, Slot)>, operation: impl FnO
 }
 
 
-pub(crate) fn eeprom_info(uid: &str) -> Option<(String, usize, usize)> {
+pub(crate) fn eeprom_info(uid: &str) -> Option<(String, usize, usize, u8, Option<[usize; 7]>)> {
     registry().lock().unwrap().links.get(uid).filter(|l| !l.sender.is_closed()).and_then(|l| l.eeprom_info.clone())
 }
 pub(crate) fn probe_eeprom(uid: &str) {
@@ -182,11 +183,50 @@ pub(crate) fn probe_eeprom(uid: &str) {
             let chip = u8::from_str_radix(address.strip_prefix("0x")?,16).ok()?;
             let used = fields.next()?.parse::<usize>().ok()?;
             let size = fields.next()?.parse::<usize>().ok()?;
-            if !(0x50..=0x57).contains(&chip) || !matches!(size,1024|2048|4096|8192|16384|32768|65536) || used > size || fields.next().is_some() { return None; }
-            Some((address.to_owned(), used, size))
+            let map = match fields.next() {
+                None | Some("0") => 0u8,
+                Some("2") => 2,
+                Some("3") => 3,
+                _ => return None,
+            };
+            if !(0x50..=0x57).contains(&chip) || !matches!(size,1024|2048|4096|8192|16384|32768|65536) || used > size { return None; }
+            let extra: Vec<_> = fields.collect();
+                let regions = if extra.is_empty() {
+                    None
+                } else {
+                    if size != 4096 || map != 3 || extra.len() != 7 { return None; }
+                    let caps = [128usize, 64, 320, 512, 1024, 1024, 1024];
+                    let mut values = [0usize; 7];
+                    for (i, value) in extra.iter().enumerate() {
+                        values[i] = value.parse().ok()?;
+                        if values[i] > caps[i] || values[i] % 32 != 0 { return None; }
+                    }
+                    if values.iter().sum::<usize>() != used { return None; }
+                    Some(values)
+                };
+                Some((address.to_owned(), used, size, map, regions))
         })();
-        if let Some(info) = info
-            && let Some(l) = registry().lock().unwrap().links.get_mut(&uid).filter(|l| l.id == id) { l.eeprom_info = Some(info); }
+        let initialize = if let Some(info) = info {
+            let unknown = info.3 == 0 && reply.split_whitespace().nth(3) == Some("0");
+            let mut r = registry().lock().unwrap();
+            if let Some(l) = r.links.get_mut(&uid).filter(|l| l.id == id) {
+                if info.3 != 0 { l.auto_checked = false; }
+                l.eeprom_info = Some(info);
+                unknown && !l.auto_checked
+            } else { false }
+        } else { false };
+        drop(_guard);
+        if initialize {
+            match eeprom_transfer_inner(&uid, EepromOperation::Initialize, Some(id), |_| {}) {
+                Ok(message) => {
+                    eprintln!("EEPROM {uid}: {message}");
+                    if let Some(l) = registry().lock().unwrap().links.get_mut(&uid).filter(|l| l.id == id) {
+                        l.auto_checked = true;
+                    }
+                }
+                Err(error) => eprintln!("EEPROM {uid}: {error}"),
+            }
+        }
     });
 }
 
@@ -203,46 +243,98 @@ fn eeprom_read(uid: &str, id: u64, size: usize, report: &impl Fn(String)) -> Res
     }
     Ok(image)
 }
+fn expected_eeprom_header(size: usize) -> Result<[u8;32],String> {
+    let (profiles, alarms, remotes) = match size {
+        1024 => (1u16,4u16,24u16), 2048 => (2,8,48), 4096 => (1,16,128),
+        8192 => (5,32,200), 16384 => (5,100,304), 32768 | 65536 => (8,100,1024),
+        _ => return Err("Unsupported EEPROM size".into()),
+    };
+    let alarm_base = if size == 4096 { 0x0400u32 } else { 128 + u32::from(profiles)*64 };
+    let pressure_base = alarm_base + u32::from(alarms)*64 + u32::from(remotes)*8;
+    let mut raw = [0u8;32];
+    raw[..4].copy_from_slice(if size == 4096 { b"MB03" } else { b"MB02" });
+    raw[4..8].copy_from_slice(&(size as u32).to_le_bytes());
+    raw[8..10].copy_from_slice(&profiles.to_le_bytes());
+    raw[10..12].copy_from_slice(&alarms.to_le_bytes());
+    raw[12..14].copy_from_slice(&remotes.to_le_bytes());
+    raw[16..20].copy_from_slice(&pressure_base.to_le_bytes());
+    let mut crc = !0u32;
+    for &byte in &raw[..28] {
+        crc ^= u32::from(byte);
+        for _ in 0..8 { crc = (crc >> 1) ^ (0xEDB88320 & 0u32.wrapping_sub(crc & 1)); }
+    }
+    raw[28..32].copy_from_slice(&(!crc).to_le_bytes());
+    Ok(raw)
+}
+
+fn blank_eeprom(data: &[u8]) -> bool {
+    !data.is_empty() && (data.iter().all(|&b| b == 0xff) || data.iter().all(|&b| b == 0))
+}
+
+#[derive(Clone, Copy)]
+enum EepromOperation<'a> {
+    Download(&'a std::path::Path),
+    Upload(&'a std::path::Path),
+    Format,
+    Initialize,
+}
+
 pub(crate) fn eeprom_transfer(uid: &str, path: &std::path::Path, upload: bool, report: impl Fn(String)) -> Result<String,String> {
-    let (_,_,size) = eeprom_info(uid).ok_or("EEPROM not detected")?;
-    let input = if upload {
-        let data = std::fs::read(path).map_err(|e| e.to_string())?;
-        if data.len() != size { return Err(format!("EEPROM image must contain exactly {size} bytes")); }
-        // Accept only the versioned format for the selected geometry. The migration tool converts old images.
-        if data.get(..4) != Some(b"MB02".as_slice()) || data.get(4..8) != Some((size as u32).to_le_bytes().as_slice()) {
-            return Err("EEPROM format mismatch; migrate the image with tools/eeprom.py first".into());
+    eeprom_transfer_inner(uid, if upload { EepromOperation::Upload(path) } else { EepromOperation::Download(path) }, None, report)
+}
+
+pub(crate) fn eeprom_format(uid: &str, report: impl Fn(String)) -> Result<String,String> {
+    eeprom_transfer_inner(uid, EepromOperation::Format, None, report)
+}
+
+fn eeprom_transfer_inner(uid: &str, operation: EepromOperation<'_>, expected_id: Option<u64>, report: impl Fn(String)) -> Result<String,String> {
+    let (_,_,size,_,_) = eeprom_info(uid).ok_or("EEPROM not detected")?;
+    let header = expected_eeprom_header(size)?;
+    let input = match operation {
+        EepromOperation::Upload(path) => {
+            let data = std::fs::read(path).map_err(|e| e.to_string())?;
+            if data.len() != size { return Err(format!("EEPROM image must contain exactly {size} bytes")); }
+            if data[..32] != header { return Err("EEPROM format mismatch; migrate the image with tools/eeprom.py first".into()); }
+            Some(data)
         }
-        let (profiles, alarms, remotes) = match size {
-            1024 => (1u16,4u16,24u16), 2048 => (2,8,48), 4096 => (5,16,200),
-            8192 => (5,32,200), 16384 => (5,100,304), _ => (8,100,1024),
-        };
-        let pressure_base = 128u32 + u32::from(profiles)*64 + u32::from(alarms)*64 + u32::from(remotes)*8;
-        if data[8..10] != profiles.to_le_bytes() || data[10..12] != alarms.to_le_bytes()
-            || data[12..14] != remotes.to_le_bytes() || data[14..16] != [0;2]
-            || data[16..20] != pressure_base.to_le_bytes() || data[20..28] != [0;8] {
-            return Err("EEPROM layout fields do not match capacity".into());
+        EepromOperation::Format | EepromOperation::Initialize => {
+            let mut data = vec![0u8;size];
+            data[..32].copy_from_slice(&header);
+            Some(data)
         }
-        let mut crc = !0u32;
-        for &byte in &data[..28] {
-            crc ^= u32::from(byte);
-            for _ in 0..8 { crc = (crc >> 1) ^ (0xEDB88320 & 0u32.wrapping_sub(crc & 1)); }
-        }
-        if data[28..32] != (!crc).to_le_bytes() { return Err("Invalid EEPROM layout checksum".into()); }
-        Some(data)
-    } else { None };
+        EepromOperation::Download(_) => None,
+    };
     let (id, gate) = {
         let r = registry().lock().unwrap();
         let l = r.links.get(uid).ok_or("Controller not connected")?;
         (l.id,l.gate.clone())
     };
+    if expected_id.is_some_and(|expected| expected != id) { return Err("Controller connection changed".into()); }
     let _guard = gate.lock().map_err(|_| "EEPROM lock error")?;
+    if !matches!(operation, EepromOperation::Download(_)) {
+        // Old firmware cannot validate the new geometry. Never write MB03 through it.
+        let info = request(uid,id,"EINFO")?;
+        let fields: Vec<_> = info.split_whitespace().collect();
+        if !matches!(fields.len(), 4 | 11) || fields[2].parse::<usize>().ok() != Some(size)
+            || !matches!(fields[3], "0" | "2" | "3") {
+            return Err("Update controller firmware before writing EEPROM".into());
+        }
+        if matches!(operation, EepromOperation::Initialize) && fields[3] != "0" {
+            return Ok("EEPROM already initialized".into());
+        }
+    }
     eeprom_ok(uid,id,"ELOCK")?;
     let result = (|| {
         let before = eeprom_read(uid,id,size,&report)?;
+        if matches!(operation, EepromOperation::Initialize) && !blank_eeprom(&before) {
+            return Ok("EEPROM contains existing data; automatic format skipped".into());
+        }
         if let Some(data) = input {
             let backup = crate::general::config_dir().join(format!("eeprom-{uid}.bak.bin"));
             // Do not write to the controller unless the complete backup is on disk.
-            crate::general::atomic_write(&backup,&before,0o600).map_err(|e| format!("Backup failed: {e}"))?;
+            if !matches!(operation, EepromOperation::Initialize) {
+                crate::general::atomic_write(&backup,&before,0o600).map_err(|e| format!("Backup failed: {e}"))?;
+            }
             let write_result = (|| {
                 if data == before { return Ok::<(),String>(()); }
                 // A partially restored image must never be treated as initialized.
@@ -265,15 +357,26 @@ pub(crate) fn eeprom_transfer(uid: &str, path: &std::path::Path, upload: bool, r
                 if final_header != hex { return Err("EEPROM header verification failed".into()); }
                 Ok::<(),String>(())
             })();
-            write_result.map_err(|e| format!("Restore incomplete: {e}. Backup: {}",backup.display()))?;
-            Ok(format!("Uploaded and verified {size} bytes. Backup: {}",backup.display()))
+            write_result.map_err(|e| if matches!(operation, EepromOperation::Initialize) {
+                format!("Automatic initialization incomplete: {e}")
+            } else { format!("EEPROM write incomplete: {e}. Backup: {}",backup.display()) })?;
+            match operation {
+                EepromOperation::Initialize => Ok(format!("Initialized and verified {size} bytes")),
+                EepromOperation::Format => Ok(format!("Formatted and verified {size} bytes. Backup: {}",backup.display())),
+                _ => Ok(format!("Uploaded and verified {size} bytes. Backup: {}",backup.display())),
+            }
         } else {
+            let EepromOperation::Download(path) = operation else { return Err("Invalid EEPROM operation".into()); };
             crate::general::atomic_write(path,&before,0o600).map_err(|e| format!("Save failed: {e}"))?;
             Ok(format!("Downloaded {size} bytes: {}",path.display()))
         }
     })();
     let end = eeprom_ok(uid,id,"EEND");
-    if upload
+    if let Some(l) = registry().lock().unwrap().links.get_mut(uid)
+        .filter(|l| l.id == id) {
+        l.probe_at = None;
+    }
+    if !matches!(operation, EepromOperation::Download(_))
         && let Some(l) = registry().lock().unwrap().links.get_mut(uid).filter(|l| l.id == id) {
             l.snapshot = None; l.probe_at = None; l.poll_at = None;
         }
@@ -281,5 +384,26 @@ pub(crate) fn eeprom_transfer(uid: &str, path: &std::path::Path, upload: bool, r
         (Ok(message),Ok(())) => Ok(message),
         (Ok(message),Err(e)) => Err(format!("{message}; controller reload not confirmed: {e}")),
         (Err(e),_) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod eeprom_format_tests {
+    use super::*;
+    #[test]
+    fn eeprom_blank_and_map() {
+        assert!(blank_eeprom(&[0xff;4096]));
+        assert!(blank_eeprom(&[0;4096]));
+        assert!(!blank_eeprom(&[]));
+        assert!(!blank_eeprom(&[0,255]));
+        let mut data = [0xff;4096];
+        data[4095] = 0x42;
+        assert!(!blank_eeprom(&data));
+        let h = expected_eeprom_header(4096).unwrap();
+        assert_eq!(&h[..4], b"MB03");
+        assert_eq!(&h[8..14], &[1,0,16,0,128,0]);
+        assert_eq!(&h[16..20], &3072u32.to_le_bytes());
+        assert_eq!(&expected_eeprom_header(8192).unwrap()[..4], b"MB02");
+        assert!(expected_eeprom_header(1234).is_err());
     }
 }

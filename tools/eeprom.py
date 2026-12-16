@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Misty Bridge MB02 EEPROM format: migration, initialization and pressure CSV.
+"""Misty Bridge MB02/MB03 EEPROM formats: migration, initialization and pressure CSV.
 All times are DS3231 local wall-clock timestamps; no time zone is inferred.
 """
 from pathlib import Path
@@ -16,7 +16,9 @@ BLOCK_HOURS = 28
 SIZES = (1, 2, 4, 8, 16, 32, 64)
 
 
-def geometry(size):
+def geometry(size, version=None):
+    if size == 4096 and version != b'MB02':
+        return 1, 16, 128, 0x0400, 0x0800, 0x0C00, 32
     p, a, r = {1024: (1,4,24), 2048: (2,8,48), 4096: (5,16,200),
                8192: (5,32,200), 16384: (5,100,304),
                32768: (8,100,1024), 65536: (8,100,1024)}[size]
@@ -27,10 +29,14 @@ def geometry(size):
     return p, a, r, alarm, remote, pressure, (size-pressure)//PAGE
 
 
-def header(size):
-    p, a, r, _, _, pressure, _ = geometry(size)
+def header(size, version=None):
+    if version is None:
+        version = b'MB03' if size == 4096 else b'MB02'
+    if version not in (b'MB02', b'MB03') or (version == b'MB03' and size != 4096):
+        raise ValueError('Unsupported EEPROM format')
+    p, a, r, _, _, pressure, _ = geometry(size, version)
     out = bytearray(PAGE)
-    struct.pack_into('<4sIHHH',out,0,b'MB02',size,p,a,r)
+    struct.pack_into('<4sIHHH',out,0,version,size,p,a,r)
     struct.pack_into('<I',out,16,pressure)
     struct.pack_into('<I',out,28,zlib.crc32(out[:28]))
     return bytes(out)
@@ -38,8 +44,8 @@ def header(size):
 
 def check(data):
     size = len(data)
-    if size not in [s*1024 for s in SIZES] or data[:PAGE] != header(size):
-        raise ValueError('Not a valid MB02 image for its declared EEPROM size')
+    if size not in [s*1024 for s in SIZES] or data[:PAGE] != header(size, bytes(data[:4])):
+        raise ValueError('Invalid EEPROM image for its declared size and version')
     return size
 
 
@@ -64,7 +70,7 @@ def block_header(block):
 
 def pages(image):
     size = check(image)
-    *_, base, count = geometry(size)
+    *_, base, count = geometry(size, bytes(image[:4]))
     out = []
     for i in range(count):
         page = image[base+i*PAGE:base+(i+1)*PAGE]
@@ -80,11 +86,27 @@ def pages(image):
 def migrate(data, size):
     new = empty(size)
     p, a, r, alarm, remote, pressure, count = geometry(size)
+    if data.startswith(b'MB03'):
+        previous = check(data)
+        if size != previous:
+            raise ValueError('MB03 resizing is not supported yet; preserve the RF region')
+        return bytearray(data)
     if data.startswith(b'MB02'):
         previous = check(data)
+        if previous == size == 4096:
+            # Preserve system, calibration, all 16 alarm slots and all barograph bytes.
+            # Reserved old display profiles remain at their original offsets.
+            if any(not blank(data[i:i+PAGE]) for i in range(0x05C0, 0x0C00, PAGE)):
+                raise ValueError('Old remote area contains data; refusing to discard it')
+            new[32:0x01C0] = data[32:0x01C0]
+            new[0x0400:0x0800] = data[0x01C0:0x05C0]
+            new[0x0C00:0x1000] = data[0x0C00:0x1000]
+            return new
         if size < previous:
             raise ValueError('Shrinking an EEPROM image is deliberately unsupported')
-        op, oa, ore, oalarm, oremote, opressure, _ = geometry(previous)
+        if size == 4096:
+            raise ValueError('First migrate a smaller MB02 image using a dedicated MB03 converter')
+        op, oa, ore, oalarm, oremote, opressure, _ = geometry(previous, b'MB02')
         new[32:SYSTEM] = data[32:SYSTEM]
         new[SYSTEM:SYSTEM+op*64] = data[SYSTEM:oalarm]
         new[alarm:alarm+oa*64] = data[oalarm:oremote]
@@ -170,7 +192,8 @@ def main():
             size = args.size_kib*1024 if args.size_kib else len(data)
             if size not in [s*1024 for s in SIZES]:
                 raise ValueError('Unsupported EEPROM size')
-            out = args.source.with_name(args.source.stem+f'.v2-{size//1024}KiB.bin')
+            version = 'v3' if size == 4096 else 'v2'
+            out = args.source.with_name(args.source.stem+f'.{version}-{size//1024}KiB.bin')
             save_new(out,migrate(data,size))
         else:
             out = args.output or args.source.with_suffix('.pressure.csv')

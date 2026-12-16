@@ -4,6 +4,7 @@
 import { FluentPalette, FluentFontSettings, FluentSizeSettings } from "styling.slint";
 
 export component FocusBorder inherits Rectangle {
+    opacity: 0;
     border-width: 2px;
     border-color: FluentPalette.focus-stroke-outer;
 
@@ -34,6 +35,7 @@ export component MenuBorder inherits Rectangle {
 
 export component ListItem {
     in property <bool> is-selected;
+    in property <bool> item-enabled: true;
     in property <StandardListViewItem> item;
     in property <bool> has-focus;
     in property <bool> has-hover;
@@ -48,7 +50,8 @@ export component ListItem {
     horizontal-stretch: 1;
     accessible-role: list-item;
     accessible-label: root.item.text;
-    accessible-item-selectable: true;
+    accessible-item-selectable: root.item-enabled;
+    accessible-enabled: root.item-enabled;
     accessible-item-selected: root.is-selected;
     accessible-item-index: root.index;
 
@@ -84,7 +87,7 @@ export component ListItem {
 
             i-text := Text {
                 text: root.item.text;
-                color: FluentPalette.control-foreground;
+                color: root.item-enabled ? FluentPalette.control-foreground : FluentPalette.text-disabled;
                 vertical-alignment: center;
                 horizontal-alignment: left;
                 overflow: elide;

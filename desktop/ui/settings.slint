@@ -1,5 +1,5 @@
 import { MistyTheme, Palette } from "std-widgets.slint";
-import { BridgeStyle, BridgePanel, BridgeRow, BridgeHeader, BridgeCell, BridgeDivider, BridgeValue }
+import { BridgeStyle, BridgePanel, BridgeRow, BridgeHeader, BridgeCell, BridgeDivider, BridgeValue, BridgeMeter }
     from "bridge-style.slint";
 import { ActionPicker, ActionGroup, PickerMetrics } from "action-picker.slint";
 import { HomePicker } from "home-picker.slint";
@@ -11,6 +11,7 @@ import { Button, ComboBox, LineEdit, TextEdit, ListView, Switch }
 export struct IrTxRow {
     name: string,
     code: string,
+    selected: bool,
 }
 
 export struct IrAssignment {
@@ -57,6 +58,11 @@ export struct HaSensorRow {
 }
 
 export struct EepromRow {
+        region-labels: [string],
+        region-fractions: [float],
+        regions-reported: bool,
+    capacity-label: string,
+    map-label: string,
     model: string,
     uid: string,
     address: string,
@@ -65,7 +71,12 @@ export struct EepromRow {
 }
 
 export struct FirmwareRow {
+    rtc-status: string,
     display-reported: bool,
+    display-configurable: bool,
+    display-enabled: bool,
+    touch-enabled: bool,
+    touch-frequency: string,
     display-model: string,
     display-orientation: string,
     display-frequency: string,
@@ -598,7 +609,9 @@ export component SettingsWindow inherits Window {
     in property <[EepromRow]> eeprom-rows;
     in-out property <bool> eeprom-busy: false;
     in property <string> eeprom-status;
+    in-out property <int> eeprom-status-generation: 0;
     callback eeprom-transfer(string, bool);
+    callback eeprom-format(string);
     in property <bool> firmware-update-ready: false;
     // 0: Unknown, 1: Supported, 2: Legacy, 3: DFU, 4: Unsupported
     in property <int> firmware-bootloader-state: 0;
@@ -870,7 +883,7 @@ export component SettingsWindow inherits Window {
     callback script-catalog-add(string);
     callback script-catalog-update(string, string, int);
 
-    property <int> ir-view: -1;
+    in-out property <int> ir-view: -1;
 
     in-out property <string> ir-tx-code;
     in-out property <string> ir-tx-name;
@@ -878,6 +891,24 @@ export component SettingsWindow inherits Window {
     in property <bool> ir-recording: false;
     in property <string> ir-transmitting-code;
     in property <[IrTxRow]> ir-tx-rows;
+    in property <[IrTxRow]> ir-tx-selected-rows;
+    in property <int> ir-tx-set-index: 0;
+    in property <int> ir-tx-set-page: 0;
+    in property <int> ir-tx-set-page-count: 1;
+    in property <[string]> ir-tx-set-tabs;
+    in-out property <string> ir-tx-set-name;
+    in property <string> ir-tx-memory-usage;
+    in property <string> ir-tx-edit-original;
+    in-out property <string> ir-tx-edit-name;
+    in-out property <string> ir-tx-edit-code;
+    in-out property <bool> ir-tx-set-renaming: false;
+    callback ir-tx-cancel-rename();
+    callback ir-tx-edit(string);
+    callback ir-tx-edit-cancel();
+    callback ir-tx-rename-set(string);
+    callback ir-tx-add-set();
+    callback ir-tx-select-set(int);
+    callback ir-tx-membership(string, bool);
 
     callback ir-random();
     callback ir-transmit(string);
@@ -963,7 +994,7 @@ export component SettingsWindow inherits Window {
                     spacing: BridgeStyle.vertical-gap;
 
                     BridgeHeader {
-                        height: BridgeStyle.row-height;
+                        height: BridgeStyle.header-height;
                         horizontal-stretch: 1;
                         Text {
                             x: 8px;
@@ -971,7 +1002,7 @@ export component SettingsWindow inherits Window {
                             height: parent.height;
                             text: "Startup";
                             vertical-alignment: center;
-                            font-size: 18px;
+                            font-size: 16px;
                             font-weight: 600;
                         }
                     }
@@ -1045,7 +1076,7 @@ export component SettingsWindow inherits Window {
                     }
                     Rectangle { height: 8px; }
                     BridgeHeader {
-                        height: BridgeStyle.row-height;
+                        height: BridgeStyle.header-height;
                         horizontal-stretch: 1;
                         Text {
                             x: 8px;
@@ -1053,7 +1084,7 @@ export component SettingsWindow inherits Window {
                             height: parent.height;
                             text: "Sound feedback";
                             vertical-alignment: center;
-                            font-size: 18px;
+                            font-size: 16px;
                             font-weight: 600;
                         }
                     }
@@ -1117,7 +1148,7 @@ export component SettingsWindow inherits Window {
                     Rectangle { height: 8px; }
 
                     BridgeHeader {
-                        height: BridgeStyle.row-height;
+                        height: BridgeStyle.header-height;
                         horizontal-stretch: 1;
                         Text {
                             x: 8px;
@@ -1125,7 +1156,7 @@ export component SettingsWindow inherits Window {
                             height: parent.height;
                             text: "Appearance";
                             vertical-alignment: center;
-                            font-size: 18px;
+                            font-size: 16px;
                             font-weight: 600;
                         }
                     }
@@ -1251,7 +1282,7 @@ export component SettingsWindow inherits Window {
                     }
 
                     BridgeHeader {
-                        height: BridgeStyle.row-height;
+                        height: BridgeStyle.header-height;
                         horizontal-stretch: 1;
                         Text {
                             x: BridgeStyle.gap;
@@ -1259,7 +1290,7 @@ export component SettingsWindow inherits Window {
                             height: parent.height;
                             text: "Menu items";
                             vertical-alignment: center;
-                            font-size: 18px;
+                            font-size: 16px;
                             font-weight: 600;
                         }
                     }
@@ -2052,17 +2083,26 @@ export component SettingsWindow inherits Window {
                             vertical-alignment: center;
                         }
 
-                        LineEdit {
-                            width: 240px;
+                        if root.ir-recording: LineEdit {
+                            width: 300px;
+                            text: root.ir-tx-status;
+                            read-only: true;
+                            status-text-color: #C084FC;
+                        }
+
+                        if !root.ir-recording: LineEdit {
+                            width: 300px;
                             text <=> root.ir-tx-code;
                             placeholder-text: "32-bit HEX code";
-                            enabled: !root.ir-recording && root.ir-transmitting-code == "";
+                            enabled: root.ir-transmitting-code == "";
+                            status-text-color: root.ir-tx-status == "Code captured | Test 3/3"
+                                ? #66BB6A : #AAAAAA;
                         }
 
                         Button {
                             text: "Random";
                             width: 100px;
-                            enabled: !root.ir-recording && root.ir-transmitting-code == "";
+                            enabled: root.ir-tx-edit-original == "" && !root.ir-recording && root.ir-transmitting-code == "";
                             clicked => {
                                 root.play-key-sound();
                                 root.ir-random();
@@ -2072,7 +2112,7 @@ export component SettingsWindow inherits Window {
                         Button {
                             text: root.ir-transmitting-code != "" ? "Stop" : "Transmit";
                             width: 110px;
-                            enabled: root.ir-transmitting-code != "" || (root.action-uid != "" && !root.ir-recording);
+                            enabled: root.ir-transmitting-code != "" || (root.action-uid != "" && !root.ir-recording && root.ir-tx-edit-original == "");
                             clicked => {
                                 root.play-key-sound();
                                 root.ir-transmit(root.ir-tx-code);
@@ -2082,7 +2122,7 @@ export component SettingsWindow inherits Window {
                         Button {
                             text: root.ir-recording ? "Cancel" : "Record";
                             width: 110px;
-                            enabled: root.ir-transmitting-code == "" && (root.ir-recording || root.action-uid != "");
+                            enabled: root.ir-tx-edit-original == "" && root.ir-transmitting-code == "" && (root.ir-recording || root.action-uid != "");
                             clicked => {
                                 root.play-key-sound();
                                 root.ir-record(root.action-uid, !root.ir-recording);
@@ -2098,7 +2138,7 @@ export component SettingsWindow inherits Window {
                         Button {
                             text: "Save";
                             width: 90px;
-                            enabled: !root.ir-recording && root.ir-transmitting-code == "";
+                            enabled: root.ir-tx-edit-original == "" && !root.ir-recording && root.ir-transmitting-code == "";
                             clicked => {
                                 root.play-key-sound();
                                 root.ir-tx-save(root.ir-tx-name, root.ir-tx-code);
@@ -2106,101 +2146,356 @@ export component SettingsWindow inherits Window {
                         }
                     }
 
-                    Text {
-                        text: root.ir-tx-status;
-                        height: 24px;
-                        color: root.ir-recording ? #5294e2 : #aaaaaa;
-                    }
-
                     BridgeDivider {
                         height: 1px;
                     }
 
-                    BridgeHeader {
-                        height: BridgeStyle.row-height;
-                        horizontal-stretch: 1;
-                        Text {
-                            x: 8px;
-                            width: parent.width - 16px;
-                            height: parent.height;
-                            text: "Saved Codes";
-                            vertical-alignment: center;
-                            font-size: 20px;
-                            font-weight: 600;
-                        }
-                    }
-
-                    ListView {
+                    HorizontalLayout {
+                        spacing: 12px;
                         vertical-stretch: 1;
 
-                        for item in root.ir-tx-rows: Rectangle {
-                            height: BridgeStyle.row-height + BridgeStyle.vertical-gap;
-                            BridgeRow {
-                                width: parent.width;
+                        VerticalLayout {
+                            spacing: BridgeStyle.gap;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            BridgeHeader {
+                                height: BridgeStyle.header-height;
+                                horizontal-stretch: 1;
+                                Text {
+                                    x: 8px;
+                                    width: parent.width - 16px;
+                                    height: parent.height;
+                                    text: "Saved Codes";
+                                    vertical-alignment: center;
+                                    font-size: 16px;
+                                    font-weight: 600;
+                                }
+                            }
+
+                            ListView {
+                                vertical-stretch: 1;
+
+                                for item in root.ir-tx-rows: Rectangle {
+                                    height: BridgeStyle.row-height + BridgeStyle.vertical-gap;
+                                    BridgeRow {
+                                        width: parent.width;
+                                        height: BridgeStyle.row-height;
+                                    }
+
+                                    HorizontalLayout {
+                                        width: parent.width;
+                                        height: BridgeStyle.row-height;
+                                        y: 0px;
+                                        spacing: BridgeStyle.gap;
+
+                                        if root.ir-tx-edit-original != item.code: BridgeCell {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            preferred-width: 0px;
+                                            Text {
+                                                x: 4px;
+                                                width: parent.width - 8px;
+                                                height: parent.height;
+                                                text: item.name;
+
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+
+                                        if root.ir-tx-edit-original == item.code: LineEdit {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            preferred-width: 0px;
+                                            text <=> root.ir-tx-edit-name;
+                                        }
+
+
+
+                                        if root.ir-tx-edit-original != item.code: BridgeCell {
+                                            width: 125px;
+                                            Text {
+                                                x: 4px;
+                                                width: parent.width - 8px;
+                                                height: parent.height;
+                                                text: item.code;
+                                                horizontal-alignment: center;
+
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+
+                                        if root.ir-tx-edit-original == item.code: LineEdit {
+                                            width: 125px;
+                                            text <=> root.ir-tx-edit-code;
+                                            bridge-code-alignment: center;
+                                        }
+
+                                        Button {
+                                            text: root.ir-tx-edit-original == item.code ? "Save" : "Edit";
+                                            width: 90px;
+                                            enabled: !root.ir-recording && root.ir-transmitting-code == ""
+                                                && (root.ir-tx-edit-original == "" || root.ir-tx-edit-original == item.code);
+                                            clicked => {
+                                                root.play-key-sound();
+                                                if root.ir-tx-edit-original == item.code {
+                                                    root.ir-tx-save(root.ir-tx-edit-name, root.ir-tx-edit-code);
+                                                } else {
+                                                    root.ir-tx-edit(item.code);
+                                                }
+                                            }
+                                        }
+
+                                        Button {
+                                            text: root.ir-transmitting-code == item.code ? "Stop" : "Transmit";
+                                            width: 110px;
+                                            enabled: root.ir-tx-edit-original == "" && (root.ir-transmitting-code == item.code || (root.ir-transmitting-code == "" && root.action-uid != "" && !root.ir-recording));
+                                            clicked => {
+                                                root.play-key-sound();
+                                                root.ir-transmit(item.code);
+                                            }
+                                        }
+
+                                        Button {
+                                            text: root.ir-tx-edit-original == item.code ? "Cancel" : "Remove";
+                                            width: 90px;
+                                            enabled: root.ir-tx-edit-original == item.code || (root.ir-tx-edit-original == "" && !root.ir-recording && root.ir-transmitting-code == "");
+                                            clicked => {
+                                                root.play-key-sound();
+                                                if root.ir-tx-edit-original == item.code {
+                                                    root.ir-tx-edit-cancel();
+                                                } else {
+                                                    root.ir-tx-delete(item.code);
+                                                }
+                                            }
+                                        }
+
+                                        Button {
+                                            text: "Add ->";
+                                            width: 90px;
+                                            enabled: root.ir-tx-edit-original == "" && !item.selected && !root.ir-recording && root.ir-transmitting-code == "";
+                                            clicked => {
+                                                root.play-key-sound();
+                                                root.ir-tx-membership(item.code, true);
+                                            }
+                                        }
+
+
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: BridgeStyle.gap;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            HorizontalLayout {
                                 height: BridgeStyle.row-height;
+                                spacing: 4px;
+
+                                BridgeHeader {
+                                    width: 110px;
+                                    Text {
+                                        x: 8px;
+                                        width: parent.width - 16px;
+                                        height: parent.height;
+                                        text: "Selected";
+                                        vertical-alignment: center;
+                                        font-size: 20px;
+                                        font-weight: 600;
+                                    }
+                                }
+
+                                for label[index] in root.ir-tx-set-tabs: Button {
+                                    text: label;
+                                    min-width: 64px;
+                                    preferred-width: 64px;
+                                    horizontal-stretch: 1;
+                                    primary: root.ir-tx-set-index == root.ir-tx-set-page * 10 + index;
+                                    clicked => {
+                                        root.play-key-sound();
+                                        root.ir-tx-select-set(root.ir-tx-set-page * 10 + index);
+                                    }
+                                }
                             }
 
                             HorizontalLayout {
-                                width: parent.width;
                                 height: BridgeStyle.row-height;
-                                y: 0px;
                                 spacing: BridgeStyle.gap;
 
-                                BridgeCell {
+                                if !root.ir-tx-set-renaming: BridgeCell {
                                     horizontal-stretch: 1;
                                     min-width: 0px;
-                                    preferred-width: 0px;
                                     Text {
-                                        x: 4px;
-                                        width: parent.width - 8px;
+                                        x: 8px;
+                                        width: parent.width - 16px;
                                         height: parent.height;
-                                        text: item.name;
-
+                                        text: root.ir-tx-set-name;
                                         vertical-alignment: center;
                                         overflow: elide;
                                     }
                                 }
 
-                                BridgeCell {
-                                    width: 240px;
-                                    Text {
-                                        x: 4px;
-                                        width: parent.width - 8px;
-                                        height: parent.height;
-                                        text: item.code;
+                                if root.ir-tx-set-renaming: LineEdit {
+                                    text <=> root.ir-tx-set-name;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                }
 
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                    }
+                                Text {
+                                    text: root.ir-tx-memory-usage;
+                                    width: 170px;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: center;
                                 }
 
                                 Button {
-                                    text: "Load";
-                                    width: 90px;
-                                    enabled: !root.ir-recording && root.ir-transmitting-code == "";
-                                    clicked => {
-                                        root.play-key-sound();
-                                        root.ir-tx-code = item.code;
-                                        root.ir-tx-name = item.name;
-                                    }
-                                }
-
-                                Button {
-                                    text: root.ir-transmitting-code == item.code ? "Stop" : "Transmit";
-                                    width: 110px;
-                                    enabled: root.ir-transmitting-code == item.code || (root.ir-transmitting-code == "" && root.action-uid != "" && !root.ir-recording);
-                                    clicked => {
-                                        root.play-key-sound();
-                                        root.ir-transmit(item.code);
-                                    }
-                                }
-
-                                Button {
-                                    text: "Delete";
+                                    text: root.ir-tx-set-renaming ? "Save" : "Rename";
                                     width: 90px;
                                     clicked => {
                                         root.play-key-sound();
-                                        root.ir-tx-delete(item.code);
+                                        if root.ir-tx-set-renaming {
+                                            root.ir-tx-rename-set(root.ir-tx-set-name);
+                                        } else {
+                                            root.ir-tx-set-renaming = true;
+                                        }
+                                    }
+                                }
+
+                                Button {
+                                    text: root.ir-tx-set-renaming ? "Cancel" : "Add Set";
+                                    width: 100px;
+                                    clicked => {
+                                        root.play-key-sound();
+                                        if root.ir-tx-set-renaming {
+                                            root.ir-tx-cancel-rename();
+                                        } else {
+                                            root.ir-tx-add-set();
+                                        }
+                                    }
+                                }
+
+                                if root.ir-tx-set-page-count > 1: Button {
+                                    text: "<";
+                                    width: 40px;
+                                    enabled: root.ir-tx-set-page > 0;
+                                    clicked => {
+                                        root.play-key-sound();
+                                        root.ir-tx-select-set((root.ir-tx-set-page - 1) * 10);
+                                    }
+                                }
+
+                                if root.ir-tx-set-page-count > 1: Button {
+                                    text: ">";
+                                    width: 40px;
+                                    enabled: root.ir-tx-set-page + 1 < root.ir-tx-set-page-count;
+                                    clicked => {
+                                        root.play-key-sound();
+                                        root.ir-tx-select-set((root.ir-tx-set-page + 1) * 10);
+                                    }
+                                }
+                            }
+
+                            ListView {
+                                vertical-stretch: 1;
+
+                                for item in root.ir-tx-selected-rows: Rectangle {
+                                    height: BridgeStyle.row-height + BridgeStyle.vertical-gap;
+                                    BridgeRow {
+                                        width: parent.width;
+                                        height: BridgeStyle.row-height;
+                                    }
+
+                                    HorizontalLayout {
+                                        width: parent.width;
+                                        height: BridgeStyle.row-height;
+                                        y: 0px;
+                                        spacing: BridgeStyle.gap;
+
+                                        if root.ir-tx-edit-original != item.code: BridgeCell {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            preferred-width: 0px;
+                                            Text {
+                                                x: 4px;
+                                                width: parent.width - 8px;
+                                                height: parent.height;
+                                                text: item.name;
+
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+
+                                        if root.ir-tx-edit-original == item.code: LineEdit {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            preferred-width: 0px;
+                                            text <=> root.ir-tx-edit-name;
+                                        }
+
+                                        if root.ir-tx-edit-original != item.code: BridgeCell {
+                                            width: 125px;
+                                            Text {
+                                                x: 4px;
+                                                width: parent.width - 8px;
+                                                height: parent.height;
+                                                text: item.code;
+                                                horizontal-alignment: center;
+
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+
+                                        if root.ir-tx-edit-original == item.code: LineEdit {
+                                            width: 125px;
+                                            text <=> root.ir-tx-edit-code;
+                                            bridge-code-alignment: center;
+                                        }
+
+                                        Button {
+                                            text: root.ir-tx-edit-original == item.code ? "Save" : "Edit";
+                                            width: 90px;
+                                            enabled: !root.ir-recording && root.ir-transmitting-code == ""
+                                                && (root.ir-tx-edit-original == "" || root.ir-tx-edit-original == item.code);
+                                            clicked => {
+                                                root.play-key-sound();
+                                                if root.ir-tx-edit-original == item.code {
+                                                    root.ir-tx-save(root.ir-tx-edit-name, root.ir-tx-edit-code);
+                                                } else {
+                                                    root.ir-tx-edit(item.code);
+                                                }
+                                            }
+                                        }
+
+                                        Button {
+                                            text: root.ir-transmitting-code == item.code ? "Stop" : "Transmit";
+                                            width: 110px;
+                                            enabled: root.ir-tx-edit-original == "" && (root.ir-transmitting-code == item.code || (root.ir-transmitting-code == "" && root.action-uid != "" && !root.ir-recording));
+                                            clicked => {
+                                                root.play-key-sound();
+                                                root.ir-transmit(item.code);
+                                            }
+                                        }
+
+                                        Button {
+                                            text: root.ir-tx-edit-original == item.code ? "Cancel" : "Remove";
+                                            width: 90px;
+                                            enabled: root.ir-tx-edit-original == item.code || (root.ir-tx-edit-original == "" && !root.ir-recording && root.ir-transmitting-code == "");
+                                            clicked => {
+                                                root.play-key-sound();
+                                                if root.ir-tx-edit-original == item.code {
+                                                    root.ir-tx-edit-cancel();
+                                                } else {
+                                                    root.ir-tx-membership(item.code, false);
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -2237,6 +2532,10 @@ export component SettingsWindow inherits Window {
                         }
 
                         linked-code := LineEdit {
+                            status-text-color: !root.ir-capture-enabled
+                                ? #AAAAAA
+                                : root.ir-confirmations == 3
+                                    ? #66BB6A : #C084FC;
                             text: (root.ir-capture-enabled && root.ir-confirmations == 3)
                                 ? root.ir-last-code
                                 : (root.ir-capture-enabled ? "Waiting for IR code... | Test " + root.ir-progress : "Capture paused");
@@ -2505,6 +2804,10 @@ export component SettingsWindow inherits Window {
                     }
 
                     compact-computer-code := LineEdit {
+                        status-text-color: !root.ir-capture-enabled
+                            ? #AAAAAA
+                            : root.ir-confirmations == 3
+                                ? #66BB6A : #C084FC;
                         text: (root.ir-capture-enabled && root.ir-confirmations == 3)
                             ? root.ir-last-code
                             : (root.ir-capture-enabled ? "Waiting for IR code... | Test " + root.ir-progress : "Capture paused");
@@ -2705,6 +3008,10 @@ export component SettingsWindow inherits Window {
                     }
 
                     compact-home-code := LineEdit {
+                        status-text-color: !root.ir-capture-enabled
+                            ? #AAAAAA
+                            : root.ir-confirmations == 3
+                                ? #66BB6A : #C084FC;
                         text: (root.ir-capture-enabled && root.ir-confirmations == 3)
                             ? root.ir-last-code
                             : (root.ir-capture-enabled ? "Waiting for IR code... | Test " + root.ir-progress : "Capture paused");
@@ -2918,7 +3225,7 @@ export component SettingsWindow inherits Window {
                         spacing: BridgeStyle.gap;
 
                         BridgeHeader {
-                            height: BridgeStyle.row-height;
+                            height: BridgeStyle.header-height;
                             horizontal-stretch: 1;
                             Text {
                                 x: 8px;
@@ -2926,7 +3233,7 @@ export component SettingsWindow inherits Window {
                                 height: parent.height;
                                 text: "Favorite Actions";
                                 vertical-alignment: center;
-                                font-size: 20px;
+                                font-size: 16px;
                                 font-weight: 600;
                             }
                         }
@@ -3082,7 +3389,7 @@ export component SettingsWindow inherits Window {
                         spacing: BridgeStyle.gap;
 
                         BridgeHeader {
-                            height: BridgeStyle.row-height;
+                            height: BridgeStyle.header-height;
                             horizontal-stretch: 1;
                             Text {
                                 x: 8px;
@@ -3090,7 +3397,7 @@ export component SettingsWindow inherits Window {
                                 height: parent.height;
                                 text: "Favorite Sensors";
                                 vertical-alignment: center;
-                                font-size: 20px;
+                                font-size: 16px;
                                 font-weight: 600;
                             }
                         }
@@ -3459,7 +3766,7 @@ export component SettingsWindow inherits Window {
                     vertical-stretch: 1;
 
                     BridgeHeader {
-                        height: BridgeStyle.row-height;
+                        height: BridgeStyle.header-height;
                         horizontal-stretch: 1;
                         Text {
                             x: 8px;
@@ -3467,7 +3774,7 @@ export component SettingsWindow inherits Window {
                             height: parent.height;
                             text: "Available Actions - Primary Server";
                             vertical-alignment: center;
-                            font-size: 20px;
+                            font-size: 16px;
                             font-weight: 600;
                         }
                     }
@@ -3550,7 +3857,7 @@ export component SettingsWindow inherits Window {
                     vertical-stretch: 1;
 
                     BridgeHeader {
-                        height: BridgeStyle.row-height;
+                        height: BridgeStyle.header-height;
                         horizontal-stretch: 1;
                         Text {
                             x: 8px;
@@ -3558,7 +3865,7 @@ export component SettingsWindow inherits Window {
                             height: parent.height;
                             text: "Sensors - Primary Server";
                             vertical-alignment: center;
-                            font-size: 20px;
+                            font-size: 16px;
                             font-weight: 600;
                         }
                     }
@@ -4528,7 +4835,7 @@ export component SettingsWindow inherits Window {
                 alignment: start;
 
                 BridgeHeader {
-                    height: BridgeStyle.row-height;
+                    height: BridgeStyle.header-height;
                     horizontal-stretch: 1;
                     Text {
                         x: 8px;
@@ -4536,7 +4843,7 @@ export component SettingsWindow inherits Window {
                         height: parent.height;
                         text: "Controller";
                         vertical-alignment: center;
-                        font-size: 20px;
+                        font-size: 16px;
                         font-weight: 600;
                     }
                 }
@@ -4546,14 +4853,14 @@ export component SettingsWindow inherits Window {
                     spacing: BridgeStyle.vertical-gap;
 
                     for item in root.firmware-rows: BridgeRow {
-                        height: 48px;
+                        height: 42px;
                         HorizontalLayout {
                             width: parent.width;
                             height: parent.height;
                             spacing: BridgeStyle.gap;
 
                             BridgeCell {
-                                width: 220px;
+                                width: 180px;
 
                                 Text {
                                     text: item.platform;
@@ -4563,7 +4870,7 @@ export component SettingsWindow inherits Window {
                             }
 
                             Rectangle {
-                                width: 320px;
+                                width: 288px;
 
                                 Button {
                                     width: parent.width;
@@ -4583,75 +4890,20 @@ export component SettingsWindow inherits Window {
                             }
 
                             VerticalLayout {
-                                width: 380px;
+                                width: BridgeStyle.meter-width;
                                 alignment: center;
-                                spacing: BridgeStyle.vertical-gap;
-
-                                HorizontalLayout {
-                                    height: 18px;
-                                    spacing: BridgeStyle.gap;
-
-                                    Rectangle {
-                                        width: 140px;
-                                        height: 18px;
-                                        Rectangle {
-                                            width: 140px;
-                                            height: 8px;
-                                            y: (parent.height - self.height) / 2;
-                                            background: #353535;
-                                            border-radius: 4px;
-
-                                            Rectangle {
-                                                x: 0px;
-                                                y: 0px;
-                                                height: parent.height;
-                                                width: parent.width * item.flash-usage;
-                                                background: #d4a044;
-                                                border-radius: 4px;
-                                            }
-                                        }
-                                    }
-
-                                    Text {
-                                        text: "Flash: " + item.flash-text;
-                                        font-size: 13px;
-                                        vertical-alignment: center;
-                                    }
+                                spacing: 1px;
+                                BridgeMeter {
+                                    label: "Flash: " + item.flash-text;
+                                    fraction: item.flash-usage;
+                                    fill-color: #d4a044;
                                 }
-
-                                HorizontalLayout {
-                                    height: 18px;
-                                    spacing: BridgeStyle.gap;
-
-                                    Rectangle {
-                                        width: 140px;
-                                        height: 18px;
-                                        Rectangle {
-                                            width: 140px;
-                                            height: 8px;
-                                            y: (parent.height - self.height) / 2;
-                                            background: #353535;
-                                            border-radius: 4px;
-
-                                            Rectangle {
-                                                x: 0px;
-                                                y: 0px;
-                                                height: parent.height;
-                                                width: parent.width * item.ram-usage;
-                                                background: #5294e2;
-                                                border-radius: 4px;
-                                            }
-                                        }
-                                    }
-
-                                    Text {
-                                        text: "SRAM: " + item.ram-text;
-                                        font-size: 13px;
-                                        vertical-alignment: center;
-                                    }
+                                BridgeMeter {
+                                    label: "SRAM: " + item.ram-text;
+                                    fraction: item.ram-usage;
+                                    fill-color: #5294e2;
                                 }
                             }
-
 
                             BridgeCell {
                                 min-width: 0px;
@@ -4721,7 +4973,7 @@ export component SettingsWindow inherits Window {
                             }
 
                             Text {
-                                text: "Connect";
+                                text: "Enable";
                                 vertical-alignment: center;
                             }
 
@@ -4736,7 +4988,7 @@ export component SettingsWindow inherits Window {
 
                             Button {
                                 text: "Reset";
-                                width: 80px;
+                                width: 96px;
                                 enabled: item.connected && !item.updating;
                                 clicked => {
                                     root.play-key-sound();
@@ -4748,12 +5000,429 @@ export component SettingsWindow inherits Window {
                 }
 
                 Rectangle {
-                    height: 44px;
+                    height: 24px;
+                    vertical-stretch: 0;
+                }
+
+                if root.eeprom-rows.length > 0: BridgeHeader {
+                    height: BridgeStyle.header-height;
+                    horizontal-stretch: 1;
+                    Text {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        height: parent.height;
+                        text: "Non-volatile Memory";
+                        vertical-alignment: center;
+                        font-size: 16px;
+                        font-weight: 600;
+                    }
+                }
+
+                for item in root.eeprom-rows: VerticalLayout {
+                    spacing: BridgeStyle.gap;
+                    BridgeRow {
+                        height: item.capacity-label == "4096 B" && root.firmware-rows.length <= 1 ? (4 * BridgeStyle.meter-height + 15px) : BridgeStyle.row-height;
+                        HorizontalLayout {
+                            width: parent.width;
+                            height: parent.height;
+                            spacing: BridgeStyle.gap;
+                            alignment: start;
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                HorizontalLayout {
+                                    height: BridgeStyle.row-height;
+                                    spacing: BridgeStyle.gap;
+                                    BridgeCell {
+                                        width: 180px;
+                                        Text {
+                                            x: 8px; width: parent.width - 16px; height: parent.height;
+                                            text: item.model; horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+
+                                        }
+                                    }
+                                    BridgeCell {
+                                        width: 72px;
+                                        Text {
+                                            x: 4px; width: parent.width - 8px; height: parent.height;
+                                            text: item.address; horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+
+                                        }
+                                    }
+                                    if root.firmware-rows.length > 1: BridgeCell {
+                                        width: 288px;
+                                        Text {
+                                            x: 8px; width: parent.width - 16px; height: parent.height;
+                                            text: item.uid; horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+
+                                        }
+                                    }
+                                    BridgeCell {
+                                        width: 70px;
+                                        Text {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            text: item.capacity-label;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    BridgeCell {
+                                        width: 88px;
+                                        Text {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            text: item.map-label;
+                                            color: item.map-label == "Map unknown" || (item.capacity-label == "4096 B" && item.map-label != "Map v3") ? #d9a64e : #4ade80;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    Button { text: "Download"; width: 96px; enabled: !root.eeprom-busy; clicked => { root.eeprom-transfer(item.uid, false); } }
+                                    Button { text: "Upload"; width: 80px; enabled: !root.eeprom-busy; clicked => { root.eeprom-transfer(item.uid, true); } }
+                                    Button { text: "Format"; width: 80px; enabled: !root.eeprom-busy; clicked => { root.eeprom-format(item.uid); } }
+                                }
+                            }
+                            if item.capacity-label == "4096 B" && root.firmware-rows.length <= 1: HorizontalLayout {
+                                height: 4 * BridgeStyle.meter-height + 15px;
+                                spacing: 8px;
+                                alignment: start;
+                                Rectangle {
+                                    width: BridgeStyle.meter-width + 12px;
+                                    height: parent.height;
+                                    border-width: 1px;
+                                    border-color: BridgeStyle.cell-border;
+                                    border-radius: 3px;
+
+                                    VerticalLayout {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        padding: 6px;
+                                        spacing: 1px;
+                                        alignment: start;
+                                        for idx in [0, 1, 2]: BridgeMeter {
+                                            region-index: idx;
+                                            label: item.region-labels[idx];
+                                            fraction: item.region-fractions[idx];
+                                            reported: item.regions-reported;
+                                            fill-color: idx == 0 ? #8d99ae : idx == 1 ? #5294e2 : idx == 2 ? #777777 : idx == 3 ? #22d3ee : idx == 4 ? #d9a64e : idx == 5 ? #c084fc : #33d17a;
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    width: BridgeStyle.meter-width + 12px;
+                                    height: parent.height;
+                                    border-width: 1px;
+                                    border-color: BridgeStyle.cell-border;
+                                    border-radius: 3px;
+
+                                    VerticalLayout {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        padding: 6px;
+                                        spacing: 1px;
+                                        alignment: start;
+                                        for idx in [3, 4, 5, 6]: BridgeMeter {
+                                            region-index: idx;
+                                            label: item.region-labels[idx];
+                                            fraction: item.region-fractions[idx];
+                                            reported: item.regions-reported;
+                                            fill-color: idx == 0 ? #8d99ae : idx == 1 ? #5294e2 : idx == 2 ? #777777 : idx == 3 ? #22d3ee : idx == 4 ? #d9a64e : idx == 5 ? #c084fc : #33d17a;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if item.capacity-label == "4096 B" && root.firmware-rows.length > 1: HorizontalLayout {
+                        height: 4 * BridgeStyle.meter-height + 15px;
+                        spacing: 8px;
+                        alignment: start;
+                        Rectangle {
+                            width: BridgeStyle.meter-width + 12px;
+                            height: parent.height;
+                            border-width: 1px;
+                            border-color: BridgeStyle.cell-border;
+                            border-radius: 3px;
+
+                            VerticalLayout {
+                                width: parent.width;
+                                height: parent.height;
+                                padding: 6px;
+                                spacing: 1px;
+                                alignment: start;
+                                for idx in [0, 1, 2]: BridgeMeter {
+                                    region-index: idx;
+                                    label: item.region-labels[idx];
+                                    fraction: item.region-fractions[idx];
+                                    reported: item.regions-reported;
+                                    fill-color: idx == 0 ? #8d99ae : idx == 1 ? #5294e2 : idx == 2 ? #777777 : idx == 3 ? #22d3ee : idx == 4 ? #d9a64e : idx == 5 ? #c084fc : #33d17a;
+                                }
+                            }
+                        }
+                        Rectangle {
+                            width: BridgeStyle.meter-width + 12px;
+                            height: parent.height;
+                            border-width: 1px;
+                            border-color: BridgeStyle.cell-border;
+                            border-radius: 3px;
+
+                            VerticalLayout {
+                                width: parent.width;
+                                height: parent.height;
+                                padding: 6px;
+                                spacing: 1px;
+                                alignment: start;
+                                for idx in [3, 4, 5, 6]: BridgeMeter {
+                                    region-index: idx;
+                                    label: item.region-labels[idx];
+                                    fraction: item.region-fractions[idx];
+                                    reported: item.regions-reported;
+                                    fill-color: idx == 0 ? #8d99ae : idx == 1 ? #5294e2 : idx == 2 ? #777777 : idx == 3 ? #22d3ee : idx == 4 ? #d9a64e : idx == 5 ? #c084fc : #33d17a;
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.eeprom-status != "": Text { text: root.eeprom-status; wrap: word-wrap; }
+
+                Rectangle {
+                    height: 24px;
                     vertical-stretch: 0;
                 }
 
                 BridgeHeader {
-                    height: BridgeStyle.row-height;
+                    height: BridgeStyle.header-height;
+                    horizontal-stretch: 1;
+                    Text {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        height: parent.height;
+                        text: "Real Time Clock";
+                        vertical-alignment: center;
+                        font-size: 16px;
+                        font-weight: 600;
+                    }
+                }
+
+                for item in root.firmware-rows: BridgeRow {
+                    height: 36px;
+                    HorizontalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        spacing: BridgeStyle.gap;
+
+                        BridgeCell {
+                            width: 180px;
+                            Text {
+                                text: "DS3231";
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        BridgeCell {
+                            width: 72px;
+                            Text {
+                                text: "0x68";
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if root.firmware-rows.length > 1: BridgeCell {
+                            width: 288px;
+                            Text {
+                                text: item.uid;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        BridgeCell {
+                            width: 180px;
+                            Text {
+                                text: item.rtc-status;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                color: item.rtc-status == "Detected" ? #33d17a :
+                                    item.rtc-status == "Not detected" ? #ff5f56 :
+                                    item.rtc-status == "Unsynced" ? #e5a84b :
+                                    #999999;
+                            }
+                        }
+
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+
+                Rectangle {
+                    height: 24px;
+                    vertical-stretch: 0;
+                }
+
+                BridgeHeader {
+                    height: BridgeStyle.header-height;
+                    horizontal-stretch: 1;
+                    Text {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        height: parent.height;
+                        text: "Display";
+                        vertical-alignment: center;
+                        font-size: 16px;
+                        font-weight: 600;
+                    }
+                }
+
+                for item in root.firmware-rows: VerticalLayout {
+                    spacing: BridgeStyle.gap;
+                    BridgeRow {
+                        height: BridgeStyle.row-height;
+                        HorizontalLayout {
+                            width: parent.width;
+                            height: parent.height;
+                            spacing: BridgeStyle.gap;
+                        BridgeCell {
+                            width: 180px;
+                            Text {
+                                width: parent.width; height: parent.height;
+                                text: item.display-model;
+                                horizontal-alignment: center; vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        if root.firmware-rows.length > 1: BridgeCell {
+                            width: 288px;
+                            Text {
+                                x: 8px; width: parent.width - 16px; height: parent.height;
+                                text: item.uid;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        ComboBox {
+                            width: 160px;
+                            model: item.display-configurable ? ["4.5 MHz", "9 MHz", "18 MHz", "36 MHz"] : [item.display-frequency];
+                            current-index: item.display-configurable ? (item.display-frequency == "4.5 MHz" ? 0 : item.display-frequency == "9 MHz" ? 1 : item.display-frequency == "18 MHz" ? 2 : item.display-frequency == "36 MHz" ? 3 : 0) : 0;
+                            enabled: item.connected && !item.updating && item.display-configurable;
+                            selected(value) => {
+                                root.play-key-sound();
+                                root.send-command(item.uid, "DISPLAY SET FREQ " + value);
+                            }
+                        }
+                        ComboBox {
+                            width: 160px;
+                            model: ["Vertical", "Horizontal"];
+                            disabled-index: 1;
+                            center-text: true;
+                            current-index: 0;
+                            enabled: item.connected && !item.updating && item.display-reported;
+                            selected(value) => {
+                                root.play-key-sound();
+                                self.current-index = 0;
+                            }
+                        }
+                        HorizontalLayout {
+                            width: 110px;
+                            spacing: BridgeStyle.gap;
+                            Text { text: "Enable"; vertical-alignment: center; }
+                            Switch {
+                                checked: item.display-enabled;
+                                enabled: item.connected && !item.updating && item.display-configurable;
+                                toggled => {
+                                    root.play-key-sound();
+                                    root.send-command(item.uid, "DISPLAY SET ENABLE " + (self.checked ? "1" : "0"));
+                                }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                    BridgeRow {
+                        height: BridgeStyle.row-height;
+                        HorizontalLayout {
+                            width: parent.width;
+                            height: parent.height;
+                            spacing: BridgeStyle.gap;
+                        BridgeCell {
+                            width: 180px;
+                            Text {
+                                width: parent.width; height: parent.height;
+                                text: item.display-touch;
+                                horizontal-alignment: center; vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        if root.firmware-rows.length > 1: BridgeCell {
+                            width: 288px;
+                            Text {
+                                x: 8px; width: parent.width - 16px; height: parent.height;
+                                text: item.uid;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        ComboBox {
+                            width: 160px;
+                            model: item.display-configurable ? ["0.28125 MHz", "0.5625 MHz", "1.125 MHz"] : [item.touch-frequency];
+                            current-index: item.display-configurable ? (item.touch-frequency == "0.28125 MHz" ? 0 : item.touch-frequency == "0.5625 MHz" ? 1 : item.touch-frequency == "1.125 MHz" ? 2 : 0) : 0;
+                            enabled: item.connected && !item.updating && item.display-configurable;
+                            selected(value) => {
+                                root.play-key-sound();
+                                root.send-command(item.uid, "TOUCH SET FREQ " + value);
+                            }
+                        }
+                        Button {
+                            width: 160px;
+                            text: "Calibrate";
+                            enabled: item.connected && !item.updating && item.display-enabled && item.touch-enabled;
+                            clicked => {
+                                root.play-key-sound();
+                                root.send-command(item.uid, "TOUCH CAL START");
+                            }
+                        }
+                        HorizontalLayout {
+                            width: 110px;
+                            spacing: BridgeStyle.gap;
+                            Text { text: "Enable"; vertical-alignment: center; }
+                            Switch {
+                                checked: item.touch-enabled;
+                                enabled: item.connected && !item.updating && item.display-configurable;
+                                toggled => {
+                                    root.play-key-sound();
+                                    root.send-command(item.uid, "TOUCH SET ENABLE " + (self.checked ? "1" : "0"));
+                                }
+                            }
+                        }
+                        BridgeCell {
+                            width: 180px;
+                            Text {
+                                x: 10px; width: parent.width - 20px; height: parent.height;
+                                text: item.calibration-status;
+                                color: item.calibration-status == "Captured" ? #33d17a :
+                                    item.calibration-status == "Required" ? #ff5f56 :
+                                    item.calibration-status == "Running" ? #5294e2 : #999999;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 24px;
+                    vertical-stretch: 0;
+                }
+
+                BridgeHeader {
+                    height: BridgeStyle.header-height;
                     horizontal-stretch: 1;
                     Text {
                         x: 8px;
@@ -4761,7 +5430,7 @@ export component SettingsWindow inherits Window {
                         height: parent.height;
                         text: "Sensor";
                         vertical-alignment: center;
-                        font-size: 20px;
+                        font-size: 16px;
                         font-weight: 600;
                     }
                 }
@@ -4775,7 +5444,7 @@ export component SettingsWindow inherits Window {
 
                         BridgeCell {
                             height: 36px;
-                            width: 220px;
+                            width: 180px;
 
                             Text {
                                 text: "BME280";
@@ -4786,21 +5455,21 @@ export component SettingsWindow inherits Window {
 
                         BridgeCell {
                             height: 36px;
-                            width: 80px;
+                            width: 72px;
                             Text {
-                                x: 10px;
-                                width: parent.width - 20px;
+                                x: 4px;
+                                width: parent.width - 8px;
                                 height: parent.height;
-                                text: item.bme-address;
+                                text: item.bme-address; horizontal-alignment: center;
 
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
                         }
 
-                        BridgeCell {
+                        if root.firmware-rows.length > 1: BridgeCell {
                             height: 36px;
-                            width: 320px;
+                            width: 288px;
                             Text {
                                 x: 10px;
                                 width: parent.width - 20px;
@@ -4877,157 +5546,6 @@ export component SettingsWindow inherits Window {
                         Rectangle { horizontal-stretch: 1; }
                     }
                 }
-
-                Rectangle {
-                    height: 44px;
-                    vertical-stretch: 0;
-                }
-
-                if root.eeprom-rows.length > 0: BridgeHeader {
-                    height: BridgeStyle.row-height;
-                    horizontal-stretch: 1;
-                    Text {
-                        x: 8px;
-                        width: parent.width - 16px;
-                        height: parent.height;
-                        text: "EEPROM";
-                        vertical-alignment: center;
-                        font-size: 20px;
-                        font-weight: 600;
-                    }
-                }
-
-                for item in root.eeprom-rows: BridgeRow {
-                    height: 36px;
-                    HorizontalLayout {
-                        width: parent.width; height: parent.height; spacing: BridgeStyle.gap;
-                        BridgeCell {
-                            width: 220px;
-                            Text {
-                                x: 8px; width: parent.width - 16px; height: parent.height;
-                                text: item.model; horizontal-alignment: center; vertical-alignment: center; overflow: elide;
-
-                            }
-                        }
-                        BridgeCell {
-                            width: 80px;
-                            Text {
-                                x: 8px; width: parent.width - 16px; height: parent.height;
-                                text: item.address; horizontal-alignment: center; vertical-alignment: center; overflow: elide;
-
-                            }
-                        }
-                        BridgeCell {
-                            width: 320px;
-                            Text {
-                                x: 8px; width: parent.width - 16px; height: parent.height;
-                                text: item.uid; horizontal-alignment: center; vertical-alignment: center; overflow: elide;
-
-                            }
-                        }
-                        Button { text: "Download"; width: 110px; enabled: !root.eeprom-busy; clicked => { root.eeprom-transfer(item.uid, false); } }
-                        Button { text: "Upload"; width: 110px; enabled: !root.eeprom-busy; clicked => { root.eeprom-transfer(item.uid, true); } }
-                        Rectangle { horizontal-stretch: 1; }
-                    }
-                }
-                Text { text: root.eeprom-status; visible: root.eeprom-status != ""; wrap: word-wrap; }
-                if root.eeprom-rows.length > 0: BridgeDivider { height: 1px; }
-
-                BridgeHeader {
-                    height: BridgeStyle.row-height;
-                    horizontal-stretch: 1;
-                    Text {
-                        x: 8px;
-                        width: parent.width - 16px;
-                        height: parent.height;
-                        text: "Display";
-                        vertical-alignment: center;
-                        font-size: 20px;
-                        font-weight: 600;
-                    }
-                }
-
-                for item in root.firmware-rows: BridgeRow {
-                    height: BridgeStyle.row-height;
-                    HorizontalLayout {
-                        width: parent.width;
-                        height: parent.height;
-                        spacing: BridgeStyle.gap;
-
-                        ComboBox {
-                            width: 220px;
-                            model: [item.display-model];
-                            current-index: 0;
-                            enabled: item.connected && !item.updating && item.display-reported;
-                        }
-
-                        BridgeCell {
-                            width: 320px;
-                            Text {
-                                x: 10px;
-                                width: parent.width - 20px;
-                                height: parent.height;
-                                text: item.uid;
-
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                        }
-
-
-                        ComboBox {
-                            width: 240px;
-                            model: [item.display-orientation];
-                            current-index: 0;
-                            enabled: item.connected && !item.updating && item.display-reported;
-                        }
-
-                        ComboBox {
-                            width: 240px;
-                            model: [item.display-frequency];
-                            current-index: 0;
-                            enabled: item.connected && !item.updating && item.display-reported;
-                        }
-
-                        ComboBox {
-                            width: 240px;
-                            model: [item.display-touch];
-                            current-index: 0;
-                            enabled: item.connected && !item.updating && item.display-reported;
-                        }
-
-                        Button {
-                            width: 100px;
-                            text: "Calibrate";
-                            enabled: item.connected && !item.updating;
-                            clicked => {
-                                root.play-key-sound();
-                                root.send-command(item.uid, "TOUCH CAL START");
-                            }
-                        }
-
-                        BridgeCell {
-                            min-width: 0px;
-                            preferred-width: 0px;
-                            horizontal-stretch: 1;
-                            Text {
-                                x: 10px;
-                                width: parent.width - 20px;
-                                height: parent.height;
-                                text: item.calibration-status;
-                                color: item.calibration-status == "Captured" ? #33d17a :
-                                    item.calibration-status == "Required" ? #ff5f56 :
-                                    item.calibration-status == "Running" ? #5294e2 :
-                                    #999999;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                        }
-
-                        Rectangle { horizontal-stretch: 1; }
-                    }
-                }
             }
         }
 
@@ -5072,7 +5590,7 @@ export component SettingsWindow inherits Window {
                 Rectangle { vertical-stretch: 1; }
 
                 BridgeHeader {
-                    height: BridgeStyle.row-height;
+                    height: BridgeStyle.header-height;
                     horizontal-stretch: 1;
 
                     Text {
@@ -5082,7 +5600,7 @@ export component SettingsWindow inherits Window {
                         text: "License & Disclaimer";
                         vertical-alignment: center;
                         horizontal-alignment: center;
-                        font-size: 22px;
+                        font-size: 16px;
                         font-weight: 600;
                     }
                 }
@@ -5109,7 +5627,7 @@ export component SettingsWindow inherits Window {
                 Rectangle { vertical-stretch: 1; }
 
                 BridgeHeader {
-                    height: BridgeStyle.row-height;
+                    height: BridgeStyle.header-height;
                     horizontal-stretch: 1;
                     Text {
                         x: 8px;
@@ -5117,7 +5635,7 @@ export component SettingsWindow inherits Window {
                         height: parent.height;
                         text: "Support development";
                         vertical-alignment: center;
-                        font-size: 22px;
+                        font-size: 16px;
                         font-weight: 600;
                         horizontal-alignment: center;
                     }
@@ -5129,7 +5647,7 @@ export component SettingsWindow inherits Window {
                  horizontal-alignment: center; }
 
                 BridgeHeader {
-                    height: BridgeStyle.row-height;
+                    height: BridgeStyle.header-height;
                     horizontal-stretch: 1;
                     Text {
                         x: 8px;
@@ -5137,6 +5655,7 @@ export component SettingsWindow inherits Window {
                         height: parent.height;
                         text: "Bitcoin (BTC)";
                         vertical-alignment: center;
+                        font-size: 16px;
                         font-weight: 600;
                         horizontal-alignment: center;
                     }

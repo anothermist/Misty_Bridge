@@ -536,13 +536,17 @@ async fn main(_spawner: Spawner) {
 
     let calibration = Cell::new(0u8);
     let calibration_points = Cell::new(None::<calibration::Points>);
+    let peripheral_config = Cell::new({
+        let mut bus = i2c.lock().await;
+        eeprom::load_peripherals(&mut bus)
+    });
 
     let calibration_data = Cell::new({
         let mut bus = i2c.lock().await;
         eeprom::load_calibration(&mut bus)
     });
 
-    if calibration_data.get().is_none() {
+    if calibration_data.get().is_none() && peripheral_config.get().display && peripheral_config.get().touch {
         calibration.set(1);
     }
 
@@ -559,7 +563,8 @@ async fn main(_spawner: Spawner) {
         alarm_revision.set(alarm_revision.get().wrapping_add(1));
         calibration_data.set(eeprom::load_calibration(bus));
         calibration_points.set(None);
-        calibration.set(if calibration_data.get().is_some() { 0 } else { 1 });
+        peripheral_config.set(eeprom::load_peripherals(bus));
+        calibration.set(if calibration_data.get().is_none() && peripheral_config.get().display && peripheral_config.get().touch { 1 } else { 0 });
         display_color.set(eeprom::load_color(bus).unwrap_or(0xFF00FF));
     };
     let bme_task = async {
@@ -737,6 +742,7 @@ async fn main(_spawner: Spawner) {
         },
         || control.dtr(),
         touch::Touch::new(touch_cs),
+        &peripheral_config,
         |raw| {
             touch_beep.set(Instant::now() + Duration::from_millis(45));
 
@@ -888,7 +894,9 @@ async fn main(_spawner: Spawner) {
                                 }
 
                                 b"TOUCH CAL START" => {
-                                    if calibration.get() == 3 {
+                                    if !peripheral_config.get().display || !peripheral_config.get().touch {
+                                        b"ERR TOUCH DISABLED\n"
+                                    } else if calibration.get() == 3 {
                                         b"TOUCH CAL RUNNING\n"
                                     } else {
                                         calibration_points.set(None);
@@ -943,7 +951,29 @@ async fn main(_spawner: Spawner) {
                                     }
                                 }
 
-                                b"DISPLAY INFO" => display_profile::INFO,
+                                b"DISPLAY INFO" => {
+                                    data_events.send(peripheral_config.get().frame()).await;
+                                    length = 0;
+                                    overflow = false;
+                                    continue;
+                                }
+                                command if command.starts_with(b"DISPLAY SET ") || command.starts_with(b"TOUCH SET ") => {
+                                    let mut saved = false;
+                                    if let Some(next) = peripheral_config.get().changed(command)
+                                        && eeprom_lease.get().is_none() && calibration.get() != 3 {
+                                        let mut bus = i2c.lock().await;
+                                        if eeprom_lease.get().is_none() && eeprom::save_peripherals(&mut bus, next).await.is_some() {
+                                            peripheral_config.set(next);
+                                            if !next.display || !next.touch {
+                                                calibration.set(0);
+                                                calibration_points.set(None);
+                                            }
+                                            saved = true;
+                                        }
+                                    }
+                                    data_events.send(peripheral_config.get().frame()).await;
+                                    if saved { b"OK PERIPHERAL CONFIG\n" } else { b"ERR PERIPHERAL CONFIG\n" }
+                                }
                                 b"DISPLAY COLOR INFO" => {
                                     data_events
                                         .send(eeprom::color_frame(display_color.get()))
@@ -1102,14 +1132,33 @@ async fn main(_spawner: Spawner) {
                                         None => b"ERR HID COMMAND\n",
                                     }
                                 }
-                                command if command.starts_with(b"IR SEND NEC ") => {
-                                    let code = core::str::from_utf8(&command[12..])
+                                command if command == b"IR SEND REPEAT" => {
+                                    ir_transmitting.set(true);
+
+                                    ir_pwm.ch1().set_duty_cycle_percent(33);
+                                    Timer::after_micros(9000).await;
+                                    ir_pwm.ch1().set_duty_cycle_percent(0);
+                                    Timer::after_micros(2250).await;
+                                    ir_pwm.ch1().set_duty_cycle_percent(33);
+                                    Timer::after_micros(560).await;
+                                    ir_pwm.ch1().set_duty_cycle_percent(0);
+
+                                    Timer::after_millis(20).await;
+                                    ir_transmitting.set(false);
+
+                                    b"OK IR SEND\n"
+                                }
+                                command if command.starts_with(b"IR SEND NEC ")
+                                    || command.starts_with(b"IR SEND BURST ") => {
+                                    let burst = command.starts_with(b"IR SEND BURST ");
+                                    let code = core::str::from_utf8(&command[if burst { 14 } else { 12 }..])
                                         .ok()
                                         .filter(|s| s.len() == 8)
                                         .and_then(|s| u32::from_str_radix(s, 16).ok());
 
                                     if let Some(code) = code {
                                         ir_transmitting.set(true);
+                                        let started = Instant::now();
 
                                         ir_pwm.ch1().set_duty_cycle_percent(33);
                                         Timer::after_micros(9000).await;
@@ -1135,6 +1184,20 @@ async fn main(_spawner: Spawner) {
                                         ir_pwm.ch1().set_duty_cycle_percent(33);
                                         Timer::after_micros(560).await;
                                         ir_pwm.ch1().set_duty_cycle_percent(0);
+
+                                        if burst {
+                                            for repeat in 1..=3 {
+                                                Timer::at(started + Duration::from_millis(108 * repeat)).await;
+
+                                                ir_pwm.ch1().set_duty_cycle_percent(33);
+                                                Timer::after_micros(9000).await;
+                                                ir_pwm.ch1().set_duty_cycle_percent(0);
+                                                Timer::after_micros(2250).await;
+                                                ir_pwm.ch1().set_duty_cycle_percent(33);
+                                                Timer::after_micros(560).await;
+                                                ir_pwm.ch1().set_duty_cycle_percent(0);
+                                            }
+                                        }
 
                                         Timer::after_millis(20).await;
                                         ir_transmitting.set(false);

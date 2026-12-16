@@ -11,10 +11,12 @@ type Bus<'a> = I2c<'a, Blocking, Master>;
 const SIZE: usize = 4096;
 const PAGE: usize = 32; // logical transfer/record size
 const WRITE_PAGE: usize = if SIZE < 4096 { 16 } else { 32 };
-const PROFILES: usize = match SIZE { 1024 => 1, 2048 => 2, 4096 | 8192 | 16384 => 5, _ => 8 };
+const PROFILES: usize = match SIZE { 1024 => 1, 2048 => 2, 4096 => 1, 8192 | 16384 => 5, _ => 8 };
 pub const ALARM_COUNT: usize = match SIZE { 1024 => 4, 2048 => 8, 4096 => 16, 8192 => 32, _ => 100 };
-const REMOTE_COUNT: usize = match SIZE { 1024 => 24, 2048 => 48, 4096 | 8192 => 200, 16384 => 304, _ => 1024 };
-const ALARM_BASE: usize = 128 + PROFILES * 64;
+const REMOTE_COUNT: usize = match SIZE { 1024 => 24, 2048 => 48, 4096 => 128, 8192 => 200, 16384 => 304, _ => 1024 };
+// MB03 4 KiB: system 0x0000, display 0x0080, reserve 0x00C0,
+// RF 0x0200..0x0400, alarms 0x0400..0x0800, IR 0x0800..0x0C00.
+const ALARM_BASE: usize = if SIZE == 4096 { 0x0400 } else { 128 + PROFILES * 64 };
 const PRESSURE_BASE: usize = ALARM_BASE + ALARM_COUNT * 64 + REMOTE_COUNT * 8;
 const PRESSURE_PAGES: usize = (SIZE - PRESSURE_BASE) / PAGE;
 const PRESSURE_HOURS: u32 = 28;
@@ -172,7 +174,7 @@ fn crc32(data: &[u8]) -> u32 {
 
 fn layout_header() -> [u8; 32] {
     let mut raw = [0u8; 32];
-    raw[..4].copy_from_slice(b"MB02");
+    raw[..4].copy_from_slice(if SIZE == 4096 { b"MB03" } else { b"MB02" });
     raw[4..8].copy_from_slice(&(SIZE as u32).to_le_bytes());
     raw[8..10].copy_from_slice(&(PROFILES as u16).to_le_bytes());
     raw[10..12].copy_from_slice(&(ALARM_COUNT as u16).to_le_bytes());
@@ -182,6 +184,34 @@ fn layout_header() -> [u8; 32] {
     raw[28..32].copy_from_slice(&checksum.to_le_bytes());
     raw
 }
+fn map_version(bus: &mut Bus<'_>, chip: u8) -> u8 {
+    let mut raw = [0u8; 32];
+    if read(bus, chip, 0, &mut raw).is_none() {
+        return 0;
+    }
+
+    let expected = layout_header();
+
+    if raw == expected {
+        return if SIZE == 4096 { 3 } else { 2 };
+    }
+
+    if SIZE == 4096 {
+        let mut old = expected;
+        old[..4].copy_from_slice(b"MB02");
+        old[8..10].copy_from_slice(&5u16.to_le_bytes());
+        old[12..14].copy_from_slice(&200u16.to_le_bytes());
+        let crc = crc32(&old[..28]);
+        old[28..32].copy_from_slice(&crc.to_le_bytes());
+
+        if raw == old {
+            return 2;
+        }
+    }
+
+    0
+}
+
 fn layout_valid(bus: &mut Bus<'_>, chip: u8) -> bool {
     let mut raw = [0u8; 32];
     read(bus,chip,0,&mut raw).is_some() && raw == layout_header()
@@ -326,6 +356,68 @@ pub async fn save_calibration(bus: &mut Bus<'_>, points: crate::calibration::Poi
     write(bus, chip, CAL_SLOTS[slot], &record).await?;
 
     (calibration_slot(bus, chip, slot) == Some((generation, points))).then_some(())
+}
+
+// System pages 0x0040 and 0x0060: persistent peripheral configuration.
+const PERIPHERAL_SLOTS: [usize; 2] = [64, 96];
+
+type PeripheralSettings = crate::display_profile::Settings;
+
+fn peripheral_slot(bus: &mut Bus<'_>, chip: u8, slot: usize) -> Option<(u32, PeripheralSettings)> {
+    let mut raw = [0u8; PAGE];
+    read(bus, chip, PERIPHERAL_SLOTS[slot], &mut raw)?;
+    if &raw[..4] != b"DP01" || crc32(&raw[..28]) != u32::from_le_bytes(raw[28..32].try_into().ok()?)
+        || raw[8] > 1 || raw[9] > 1 { return None; }
+    let settings = PeripheralSettings {
+        display: raw[8] == 1, touch: raw[9] == 1,
+        lcd_hz: u32::from_le_bytes(raw[12..16].try_into().ok()?),
+        touch_hz: u32::from_le_bytes(raw[16..20].try_into().ok()?),
+    };
+    settings.valid().then_some((u32::from_le_bytes(raw[4..8].try_into().ok()?), settings))
+}
+
+fn peripheral_latest(bus: &mut Bus<'_>, chip: u8) -> Option<(usize, u32, PeripheralSettings)> {
+    match (peripheral_slot(bus, chip, 0), peripheral_slot(bus, chip, 1)) {
+        (Some((a, x)), Some((b, y))) => {
+            if (b.wrapping_sub(a) as i32) > 0 { Some((1, b, y)) } else { Some((0, a, x)) }
+        }
+        (Some((a, x)), None) => Some((0, a, x)),
+        (None, Some((b, y))) => Some((1, b, y)),
+        _ => None,
+    }
+}
+
+pub fn load_peripherals(bus: &mut Bus<'_>) -> PeripheralSettings {
+    configured_chip(bus).and_then(|chip| peripheral_latest(bus, chip))
+        .map_or(PeripheralSettings::DEFAULT, |(_, _, settings)| settings)
+}
+
+pub async fn save_peripherals(bus: &mut Bus<'_>, settings: PeripheralSettings) -> Option<()> {
+    if !settings.valid() { return None; }
+    let chip = configured_chip(bus)?;
+    let (slot, generation) = if let Some((old, generation, previous)) = peripheral_latest(bus, chip) {
+        if previous == settings { return Some(()); }
+        (1 - old, generation.wrapping_add(1))
+    } else {
+        // Never overwrite unknown system data. A failed first write requires recovery.
+        for address in PERIPHERAL_SLOTS {
+            let mut raw = [0u8; PAGE];
+            read(bus, chip, address, &mut raw)?;
+            if !raw.iter().all(|&b| b == 0) && !raw.iter().all(|&b| b == 0xff) { return None; }
+        }
+        (0, 1)
+    };
+    let mut raw = [0u8; PAGE];
+    raw[..4].copy_from_slice(b"DP01");
+    raw[4..8].copy_from_slice(&generation.to_le_bytes());
+    raw[8] = u8::from(settings.display);
+    raw[9] = u8::from(settings.touch);
+    raw[12..16].copy_from_slice(&settings.lcd_hz.to_le_bytes());
+    raw[16..20].copy_from_slice(&settings.touch_hz.to_le_bytes());
+    let crc = crc32(&raw[..28]);
+    raw[28..32].copy_from_slice(&crc.to_le_bytes());
+    write(bus, chip, PERIPHERAL_SLOTS[slot], &raw).await?;
+    (peripheral_slot(bus, chip, slot) == Some((generation, settings))).then_some(())
 }
 
 const COLOR_ADDRESS: usize = 32;
@@ -681,35 +773,54 @@ pub async fn transfer_command(
         if op == "EINFO" {
             if f.next().is_some() { return None; }
             let chip = detect(bus)?;
-            let initialized = layout_valid(bus,chip);
-            let mut used = if initialized { PAGE } else { 0 };
-            if initialized {
-            for index in 0..ALARM_COUNT {
-                if alarm_latest(bus, chip, index).is_some_and(|(_, _, a)| a.state != 0) {
-                    used += 2 * PAGE;
+            let map = map_version(bus, chip);
+                let initialized = layout_valid(bus, chip);
+                // System, Display, Reserved, RF, Schedules, IR, Barograph.
+                let mut used = [0usize; 7];
+                if initialized {
+                    used[0] = PAGE;
+                    if peripheral_latest(bus, chip).is_some() { used[0] += 2 * PAGE; }
+                    let mut color = [0u8; 12];
+                    read(bus, chip, COLOR_ADDRESS, &mut color)?;
+                    if &color[..4] == b"DC01"
+                        && crc32(&color[..8]) == u32::from_le_bytes(color[8..12].try_into().ok()?)
+                        && u32::from_le_bytes(color[4..8].try_into().ok()?) <= 0xFFFFFF {
+                        used[0] += PAGE;
+                    }
+                    if latest_calibration(bus, chip).is_some() { used[1] = 2 * PAGE; }
+                    for index in 0..ALARM_COUNT {
+                        if alarm_latest(bus, chip, index).is_some_and(|(_, _, a)| a.state != 0) {
+                            used[4] += 2 * PAGE;
+                        }
+                        Timer::after_millis(1).await;
+                    }
+                    let mut header = [0u8; 4];
+                    for page in 0..PRESSURE_PAGES {
+                        read(bus, chip, PRESSURE_BASE + page * PAGE, &mut header)?;
+                        if pressure_block(&header, page).is_some() { used[6] += PAGE; }
+                        Timer::after_millis(1).await;
+                    }
+                    if SIZE == 4096 && map == 3 {
+                        let mut raw = [0u8; PAGE];
+                        for (index, start, end) in [(2usize, 0x00C0usize, 0x0200usize),
+                            (3, 0x0200, 0x0400), (5, 0x0800, 0x0C00)] {
+                            for address in (start..end).step_by(PAGE) {
+                                read(bus, chip, address, &mut raw)?;
+                                if !raw.iter().all(|&b| b == 0) && !raw.iter().all(|&b| b == 0xff) {
+                                    used[index] += PAGE;
+                                }
+                                Timer::after_millis(1).await;
+                            }
+                        }
+                    }
                 }
-                Timer::after_millis(1).await;
-            }
-            if latest_calibration(bus, chip).is_some() {
-                used += 2 * PAGE;
-            }
-            let mut color = [0u8; 12];
-            read(bus, chip, COLOR_ADDRESS, &mut color)?;
-            if &color[..4] == b"DC01"
-                && crc32(&color[..8]) == u32::from_le_bytes(color[8..12].try_into().ok()?)
-                && u32::from_le_bytes(color[4..8].try_into().ok()?) <= 0xFFFFFF
-            {
-                used += PAGE;
-            }
-            let mut header = [0u8;4];
-            for page in 0..PRESSURE_PAGES {
-                read(bus,chip,PRESSURE_BASE+page*PAGE,&mut header)?;
-                if pressure_block(&header,page).is_some() { used += PAGE; }
-                Timer::after_millis(1).await;
-            }
-            }
-            writeln!(frame, "0x{chip:02X} {used} {SIZE}").ok()?;
-            return Some(());
+                let total: usize = used.iter().sum();
+                write!(frame, "0x{chip:02X} {total} {SIZE} {map}").ok()?;
+                if initialized && SIZE == 4096 && map == 3 {
+                    for value in used { write!(frame, " {value}").ok()?; }
+                }
+                writeln!(frame).ok()?;
+                return Some(());
         }
         if op == "ELOCK" {
             if f.next().is_some() || lease.get().is_some() || calibration_busy { return None; }

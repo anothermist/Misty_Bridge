@@ -21,8 +21,10 @@ export component ComboBoxBase {
     callback show-popup();
     callback close-popup();
 
+    in property <int> disabled-index: -1;
+
     public function select(index: int) {
-        if !root.enabled {
+        if !root.enabled || index == root.disabled-index {
             return;
         }
         root.current-index = index;

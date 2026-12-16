@@ -75,7 +75,9 @@ struct Session {
     alarm_uid: String,
     calibration_status: &'static str,
     calibration_poll: Option<Instant>,
-    display_profile: Option<[String; 4]>,
+    display_profile: Option<[String; 7]>,
+    rtc_status: Option<(&'static str, Instant)>,
+    rtc_poll: Option<Instant>,
     display_poll: Option<Instant>,
     memory_report: Option<[u32; 4]>,
     memory_requested: bool,
@@ -837,7 +839,7 @@ pub fn setup(
         let Some(w) = eeprom_weak.upgrade() else { return; };
         if w.get_eeprom_busy() { return; }
         let uid = uid.to_string();
-        let Some((_,_,size)) = alarm_link::eeprom_info(&uid) else {
+        let Some((_,_,size,_,_)) = alarm_link::eeprom_info(&uid) else {
             w.set_eeprom_status("EEPROM not detected".into());
             return;
         };
@@ -849,6 +851,7 @@ pub fn setup(
         if upload && rfd::MessageDialog::new().set_title("Restore EEPROM")
             .set_description(format!("Replace all {size} bytes on {uid}, including alarms, calibration and barograph history? A backup will be saved first."))
             .set_buttons(rfd::MessageButtons::OkCancel).show() != rfd::MessageDialogResult::Ok { return; }
+        w.set_eeprom_status_generation(w.get_eeprom_status_generation().wrapping_add(1));
         w.set_eeprom_busy(true);
         w.set_eeprom_status("Preparing EEPROM transfer...".into());
         let weak = w.as_weak();
@@ -858,7 +861,72 @@ pub fn setup(
             });
             let _ = weak.upgrade_in_event_loop(move |w| {
                 w.set_eeprom_busy(false);
-                w.set_eeprom_status(result.unwrap_or_else(|e| format!("Error: {e}")).into());
+                match result {
+                    Ok(message) => {
+                        let message: slint::SharedString = message.into();
+                        w.set_eeprom_status(message.clone());
+                        let generation = w.get_eeprom_status_generation();
+                        let weak = w.as_weak();
+                        slint::Timer::single_shot(Duration::from_secs(5), move || {
+                            if let Some(w) = weak.upgrade() {
+                                if !w.get_eeprom_busy()
+                                    && w.get_eeprom_status_generation() == generation
+                                    && w.get_eeprom_status() == message
+                                {
+                                    w.set_eeprom_status("".into());
+                                }
+                            }
+                        });
+                    }
+                    Err(e) => w.set_eeprom_status(format!("Error: {e}").into()),
+                }
+            });
+        });
+    });
+
+    let eeprom_weak = window.as_weak();
+    window.on_eeprom_format(move |uid| {
+        let Some(w) = eeprom_weak.upgrade() else { return; };
+        if w.get_eeprom_busy() { return; }
+        let uid = uid.to_string();
+        let Some((_,_,size,_,_)) = alarm_link::eeprom_info(&uid) else {
+            w.set_eeprom_status("EEPROM not detected".into());
+            return;
+        };
+        if rfd::MessageDialog::new()
+            .set_title("Format EEPROM")
+            .set_level(rfd::MessageLevel::Warning)
+            .set_description(format!("EEPROM will be reset. All {size} bytes of stored data on {uid}, including alarms, calibration and barograph history, will be erased. A backup will be saved first."))
+            .set_buttons(rfd::MessageButtons::OkCancel).show() != rfd::MessageDialogResult::Ok { return; }
+        w.set_eeprom_status_generation(w.get_eeprom_status_generation().wrapping_add(1));
+        w.set_eeprom_busy(true);
+        w.set_eeprom_status("Preparing EEPROM format...".into());
+        let weak = w.as_weak();
+        std::thread::spawn(move || {
+            let result = alarm_link::eeprom_format(&uid, |message| {
+                let _ = weak.upgrade_in_event_loop(move |w| w.set_eeprom_status(message.into()));
+            });
+            let _ = weak.upgrade_in_event_loop(move |w| {
+                w.set_eeprom_busy(false);
+                match result {
+                    Ok(message) => {
+                        let message: slint::SharedString = message.into();
+                        w.set_eeprom_status(message.clone());
+                        let generation = w.get_eeprom_status_generation();
+                        let weak = w.as_weak();
+                        slint::Timer::single_shot(Duration::from_secs(5), move || {
+                            if let Some(w) = weak.upgrade() {
+                                if !w.get_eeprom_busy()
+                                    && w.get_eeprom_status_generation() == generation
+                                    && w.get_eeprom_status() == message
+                                {
+                                    w.set_eeprom_status("".into());
+                                }
+                            }
+                        });
+                    }
+                    Err(e) => w.set_eeprom_status(format!("Error: {e}").into()),
+                }
             });
         });
     });
@@ -912,7 +980,7 @@ pub fn setup(
         let mut ir_repeat_tick = interval(Duration::from_millis(10));
         ir_repeat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-        let mut ir_record: Option<(String, Instant)> = None;
+        let mut ir_record: Option<(String, Instant, Option<(String, u8)>)> = None;
         let mut ir_record_cooldown: Option<(String, Instant)> = None;
 
         let mut action_status = "".to_owned();
@@ -1013,10 +1081,9 @@ pub fn setup(
                             } else if now >= r.next
                                 && let Some(session) = session
                                 && session.sender.try_send(
-                                    format!("IR SEND NEC {}", r.code)
+                                    format!("IR SEND BURST {}", r.code)
                                 ).is_ok() {
                                     r.pending = Some(now + Duration::from_secs(3));
-                                    r.next = now + Duration::from_millis(110);
                                 }
                         }
                     }
@@ -1143,7 +1210,7 @@ pub fn setup(
                 }
 
                 _ = ticker.tick() => {
-                    if ir_record.as_ref().is_some_and(|(uid, until)| {
+                    if ir_record.as_ref().is_some_and(|(uid, until, _)| {
                         Instant::now() >= *until
                             || !sessions.get(uid).is_some_and(|s| s.connected)
                     }) {
@@ -1151,7 +1218,7 @@ pub fn setup(
 
                         let _ = weak.upgrade_in_event_loop(move |w| {
                             w.set_ir_recording(false);
-                            w.set_ir_tx_status("Recording ended: no NEC code".into());
+                            w.set_ir_tx_status("".into());
                         });
                     }
 
@@ -1238,6 +1305,8 @@ pub fn setup(
         calibration_status: "Not reported",
         calibration_poll: None,
         display_profile: None,
+        rtc_status: None,
+        rtc_poll: None,
         display_poll: None,
     memory_report: None,
     memory_requested: false,
@@ -1973,12 +2042,12 @@ pub fn setup(
                         Command::IrRecord(uid, enabled) => {
                             let (recording, message) = if !enabled {
                                 ir_record = None;
-                                (false, "Recording cancelled")
+                                (false, "")
                             } else if sessions.get(&uid).is_some_and(|s| s.connected) {
                                 ir_record = Some((
-                                    uid, Instant::now() + Duration::from_secs(15)
+                                    uid, Instant::now() + Duration::from_secs(60), None
                                 ));
-                                (true, "Press a NEC remote button (15 seconds)")
+                                (true, "Waiting for IR code... | Test 0/3")
                             } else {
                                 ir_record = None;
                                 (false, "Controller not connected")
@@ -2096,6 +2165,8 @@ pub fn setup(
         session.calibration_status = "Not reported";
         session.calibration_poll = None;
         session.display_profile = None;
+        session.rtc_status = None;
+        session.rtc_poll = None;
         session.display_poll = None;
     session.memory_report = None;
     session.memory_requested = false;
@@ -2163,15 +2234,40 @@ pub fn setup(
                                     _ => {}
                                 }
 
+                                match line.as_str() {
+                                    "RX > RTC DS3231 READY" => {
+                                        session.rtc_status = Some(("Detected", Instant::now()));
+                                    }
+                                    "RX > RTC DS3231 UNSYNCED" => {
+                                        session.rtc_status = Some(("Unsynced", Instant::now()));
+                                    }
+                                    "RX > ERR RTC NOT FOUND" => {
+                                        session.rtc_status = Some(("Not detected", Instant::now()));
+                                    }
+                                    _ => {}
+                                }
+
                                 if let Some(data) = line.strip_prefix("RX > DISPLAY CONFIG ") {
                                     let fields: Vec<&str> = data.split('|').collect();
-                                    if let [driver, orientation, frequency, touch] = fields.as_slice()
-                                        && fields.iter().all(|v| !v.is_empty() && v.len() <= 64) {
-                                            session.display_profile = Some([
-                                                (*driver).to_owned(), (*orientation).to_owned(),
-                                                (*frequency).to_owned(), (*touch).to_owned(),
-                                            ]);
+                                    if fields.iter().all(|v| !v.is_empty() && v.len() <= 64) {
+                                        match fields.as_slice() {
+                                            [driver, orientation, frequency, touch] => {
+                                                session.display_profile = Some([
+                                                    (*driver).into(), (*orientation).into(), (*frequency).into(),
+                                                    (*touch).into(), String::new(), String::new(), String::new(),
+                                                ]);
+                                            }
+                                            [driver, orientation, frequency, touch, touch_freq, lcd_on, touch_on]
+                                                if matches!(*lcd_on, "0" | "1") && matches!(*touch_on, "0" | "1") => {
+                                                session.display_profile = Some([
+                                                    (*driver).into(), (*orientation).into(), (*frequency).into(),
+                                                    (*touch).into(), (*touch_freq).into(), (*lcd_on).into(), (*touch_on).into(),
+                                                ]);
+                                                previous_firmware_rows = None;
+                                            }
+                                            _ => {}
                                         }
+                                    }
                                 }
                                 if let Some(data) = line.strip_prefix("RX > BME DATA ") {
                                     let values: Vec<_> = data.split_whitespace().collect();
@@ -2202,13 +2298,30 @@ pub fn setup(
 
                             append(&mut log, format!("[{key}] {line}"));
 
-                            if ir_record.as_ref().is_some_and(|(uid, until)| {
+                            if ir_record.as_ref().is_some_and(|(uid, until, _)| {
                                 uid == &key && Instant::now() < *until
                             }) {
                                 if let Some(code) = line.strip_prefix("RX > IR1 NEC ")
                                     .and_then(|s| s.strip_suffix(" PRESS"))
                                     .and_then(crate::ir_transceiver::normalize)
                                 {
+                                    let candidate = &mut ir_record.as_mut().unwrap().2;
+
+                                    let count = candidate.as_ref()
+                                        .filter(|(previous, _)| previous == &code)
+                                        .map_or(1, |(_, count)| *count + 1);
+
+                                    *candidate = Some((code.clone(), count));
+
+                                    if count < 3 {
+                                        let _ = weak.upgrade_in_event_loop(move |w| {
+                                            w.set_ir_tx_status(
+                                                format!("Waiting for IR code... | Test {count}/3").into()
+                                            );
+                                        });
+                                        continue;
+                                    }
+
                                     ir_record = None;
                                     ir_record_cooldown = Some((
                                         key.clone(),
@@ -2219,7 +2332,7 @@ pub fn setup(
                                         w.set_ir_tx_code(code.into());
                                         w.set_ir_tx_name("".into());
                                         w.set_ir_recording(false);
-                                        w.set_ir_tx_status("Code captured".into());
+                                        w.set_ir_tx_status("Code captured | Test 3/3".into());
                                     });
                                     continue;
                                 }
@@ -2243,6 +2356,7 @@ pub fn setup(
                                     r.uid == key && r.id == id && r.pending.is_some()
                                 }) {
                                     r.pending = None;
+                                    r.next = Instant::now() + Duration::from_millis(980);
                                     if !ok {
                                         ir_repeat = None;
                                         let _ = weak.upgrade_in_event_loop(move |w| {
@@ -2582,7 +2696,25 @@ pub fn setup(
         }
     }
 
+    if update.is_none() {
+        for session in sessions.values_mut() {
+            if session.connected
+                && session.rtc_poll.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+                && session.sender.try_send("RTC INFO".into()).is_ok()
+            {
+                session.rtc_poll = Some(Instant::now());
+            }
+        }
+    }
+
     let firmware_rows = row_uids.into_iter().map(|uid| {
+        let rtc_status = sessions.get(&uid)
+            .filter(|s| s.connected)
+            .map_or("Disconnected", |s| {
+                s.rtc_status
+                    .filter(|(_, t)| t.elapsed() < Duration::from_secs(90))
+                    .map_or("Not reported", |(status, _)| status)
+            });
         let display_profile = sessions.get(&uid)
             .filter(|s| s.connected)
             .and_then(|s| s.display_profile.clone());
@@ -2647,15 +2779,15 @@ pub fn setup(
                 }
 
                 (uid, installed, latest, status, level,
-                    connected, enabled, bootloader, updating, memory, (calibration_status, platform, display_profile), bme)
+                    connected, enabled, bootloader, updating, memory, (calibration_status, platform, display_profile, rtc_status), bme)
             }).collect::<Vec<_>>();
 
             let eeprom_rows = firmware_rows.iter().filter_map(|row| {
                 let uid = &row.0;
                 if !row.5 || row.8 { return None; }
                 alarm_link::probe_eeprom(uid);
-                let (address, used, size) = alarm_link::eeprom_info(uid)?;
-                Some((uid.clone(), address, used, size))
+                let (address, used, size, map, regions) = alarm_link::eeprom_info(uid)?;
+                Some((uid.clone(), address, used, size, map, regions))
             }).collect::<Vec<_>>();
             let eeprom_changed = previous_eeprom_rows.as_ref() != Some(&eeprom_rows);
             if eeprom_changed { previous_eeprom_rows = Some(eeprom_rows.clone()); }
@@ -2954,10 +3086,33 @@ pub fn setup(
 
 
                     if eeprom_changed {
-                        window.set_eeprom_rows(ModelRc::new(VecModel::from(eeprom_rows.into_iter().map(|(uid,address,used,size)| {
+                        window.set_eeprom_rows(ModelRc::new(VecModel::from(eeprom_rows.into_iter().map(|(uid,address,used,size,map,regions)| {
+                                let sections = [("0000-007F:System",128usize), ("0080-00BF:Display",64),
+                                    ("00C0-01FF:Reserved",320), ("0200-03FF:RF 315/433",512),
+                                    ("0400-07FF:Schedules",1024), ("0800-0BFF:IR Remote",1024),
+                                    ("0C00-0FFF:Barograph",1024)];
+                                let labels: Vec<slint::SharedString> = sections.iter().enumerate().map(|(i,(_name,cap))| {
+                                    if let Some(values) = regions {
+                                        format!("{}/{cap} B", values[i]).into()
+                                    } else {
+                                        format!("—/{cap} B").into()
+                                    }
+                                }).collect();
+                                let fractions: Vec<f32> = sections.iter().enumerate().map(|(i,(_,cap))| {
+                                    regions.map_or(0.0, |v| v[i] as f32 / *cap as f32)
+                                }).collect();
                             crate::EepromRow {
                                 uid: uid.into(), address: address.into(),
                                 model: format!("AT24C{}",size/128).into(),
+                                capacity_label: format!("{size} B").into(),
+                                    region_labels: ModelRc::new(VecModel::from(labels)),
+                                    region_fractions: ModelRc::new(VecModel::from(fractions)),
+                                    regions_reported: regions.is_some(),
+                                map_label: if map == 0 {
+                                    "Map unknown".into()
+                                } else {
+                                    format!("Map v{map}").into()
+                                },
                                 usage: format!("{} / {size} bytes ({:.1}%)", used, used as f64 * 100.0 / size as f64).into(),
                                 usage_fraction: (used as f32 / size as f32).clamp(0.0, 1.0),
                             }
@@ -2966,11 +3121,16 @@ pub fn setup(
                     if firmware_changed {
                         window.set_firmware_rows(ModelRc::new(VecModel::from(
                             firmware_rows.into_iter().map(
-                                |(uid, installed, latest, status, level, connected, enabled, bootloader, updating, memory, (calibration_status, platform, display_profile), bme)| {
+                                |(uid, installed, latest, status, level, connected, enabled, bootloader, updating, memory, (calibration_status, platform, display_profile, rtc_status), bme)| {
                                     crate::FirmwareRow {
         platform: platform.into(),
         calibration_status: calibration_status.into(),
+        rtc_status: rtc_status.into(),
         display_reported: display_profile.is_some(),
+        display_configurable: display_profile.as_ref().is_some_and(|p| !p[5].is_empty()),
+        display_enabled: display_profile.as_ref().is_some_and(|p| p[5] != "0"),
+        touch_enabled: display_profile.as_ref().is_some_and(|p| p[6] != "0"),
+        touch_frequency: display_profile.as_ref().filter(|p| !p[4].is_empty()).map_or("Not reported", |p| p[4].as_str()).into(),
         display_model: display_profile.as_ref().map_or("Not reported", |p| p[0].as_str()).into(),
         display_orientation: display_profile.as_ref().map_or("Not reported", |p| p[1].as_str()).into(),
         display_frequency: display_profile.as_ref().map_or("Not reported", |p| p[2].as_str()).into(),
