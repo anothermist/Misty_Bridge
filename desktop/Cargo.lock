@@ -1137,7 +1137,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.0.4"
+version = "0.0.410"
 dependencies = [
  "chrono",
  "dirs",

@@ -48,7 +48,7 @@ fn unit_value(p: f64, unit: i32) -> f64 {
     if unit == 1 { p * 0.750061683 } else { p }
 }
 fn chart(points: &[Point], style: i32, period: i32, unit: i32, now: i64) -> Option<(String, String)> {
-    let span = match period { 1 => 72, 2 => 168, 3 => 720, 4 => 896, _ => 24 };
+    let span = match period { 1 => 72, 2 => 168, 3 => 720, 4 => 896, 5 => 6, 6 => 12, 7 => 336, 8 => 480, 9 => 3, 10 => 48, _ => 24 };
     let mut start = now - span + 1;
     if period == 4 {
         if let Some(first) = points.iter().find(|p| p.0 >= start && p.0 <= now) {
@@ -85,7 +85,7 @@ fn chart(points: &[Point], style: i32, period: i32, unit: i32, now: i64) -> Opti
         let yy = bottom-(bottom-top)*i as f64/ticks as f64;
         let _ = write!(svg, r##"<path d="M{left} {yy} H{right}" stroke="#454545" stroke-width="1"/><text x="70" y="{}" text-anchor="end">{:.1}</text>"##, yy+5.0, unit_value(p,unit));
     }
-    let time_format = if period <= 1 { "%d %b %H:%M" } else { "%d %b" };
+    let time_format = if span <= 72 { "%d %b %H:%M" } else { "%d %b" };
     for i in 0..=6 {
         let hour = start+(now-start)*i/6;
         let xx = x(hour);
@@ -147,6 +147,21 @@ fn tick(w: &SettingsWindow, s: &mut State) {
             w.set_barograph_uid(uid.clone().into());
         }
     }
+    if let Some(row) = rows.iter().find(|r|
+        r.connected && r.uid.as_str() == uid.as_str()
+        && r.bme_status.as_str() == "Ready"
+    ) {
+        w.set_local_bme_model("BME280".into());
+        w.set_local_bme_temperature(row.bme_temperature);
+        w.set_local_bme_humidity(row.bme_humidity);
+        w.set_local_bme_pressure(row.bme_pressure);
+    } else {
+        w.set_local_bme_model("—".into());
+        w.set_local_bme_temperature("—".into());
+        w.set_local_bme_humidity("—".into());
+        w.set_local_bme_pressure("—".into());
+    }
+
     if uid != s.uid {
         *s = State { uid: uid.clone(), ..State::default() };
         w.set_barograph_has_data(false);
@@ -215,7 +230,74 @@ fn tick(w: &SettingsWindow, s: &mut State) {
     }
 }
 
+fn display_sensor_value(
+    value: &str,
+    temperature_unit: i32,
+    pressure_unit: i32,
+) -> String {
+    let mut parts = value.split_whitespace();
+
+    let Some(number) = parts.next()
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+    else {
+        return value.to_owned();
+    };
+
+    let Some(unit) = parts.next() else {
+        return value.to_owned();
+    };
+
+    if parts.next().is_some() {
+        return value.to_owned();
+    }
+
+    match unit {
+        "°C" if temperature_unit == 1 =>
+            format!("{:.2} °F", number * 1.8 + 32.0),
+        "°F" if temperature_unit == 0 =>
+            format!("{:.2} °C", (number - 32.0) / 1.8),
+        "hPa" | "mbar" | "mmHg" | "Pa" | "kPa" => {
+            let hpa = match unit {
+                "mmHg" => number / 0.750061683,
+                "Pa" => number / 100.0,
+                "kPa" => number * 10.0,
+                _ => number,
+            };
+
+            if pressure_unit == 1 {
+                format!("{:.2} mmHg", hpa * 0.750061683)
+            } else {
+                format!("{:.2} hPa", hpa)
+            }
+        }
+        _ => value.to_owned(),
+    }
+}
+
 pub(crate) fn setup(window: &SettingsWindow) {
+    window.on_sensor_display_value(|value, temperature, pressure| {
+        display_sensor_value(value.as_str(), temperature, pressure).into()
+    });
+
+    let units_path = crate::general::config_dir().join("sensor-units");
+
+    if let Ok(data) = std::fs::read_to_string(&units_path) {
+        let units: Vec<i32> = data.split_whitespace()
+            .filter_map(|v| v.parse::<i32>().ok())
+            .collect();
+
+        if units.len() == 2 {
+            window.set_ha_history_unit(units[0].clamp(0, 1));
+            window.set_barograph_unit(units[1].clamp(0, 1));
+        }
+    }
+
+    let saved_units = std::cell::Cell::new((
+        window.get_ha_history_unit(),
+        window.get_barograph_unit(),
+    ));
+
     let state = Rc::new(RefCell::new(State::default()));
     let style_path = crate::general::config_dir().join("barograph-style");
     if let Some(style) = std::fs::read_to_string(&style_path).ok()
@@ -235,6 +317,22 @@ pub(crate) fn setup(window: &SettingsWindow) {
                     eprintln!("Barograph style: {error}");
                 }
             }
+            let units = (
+                w.get_ha_history_unit(),
+                w.get_barograph_unit(),
+            );
+
+            if units != saved_units.get() {
+                let data = format!("{} {}\\n", units.0, units.1);
+
+                match crate::general::atomic_write(
+                    &units_path, data.as_bytes(), 0o600
+                ) {
+                    Ok(()) => saved_units.set(units),
+                    Err(error) => eprintln!("Sensor units: {error}"),
+                }
+            }
+
             tick(&w, &mut state_tick.borrow_mut());
         }
     });

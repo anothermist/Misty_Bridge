@@ -152,3 +152,71 @@ export component BridgeMeter inherits Rectangle {
         }
     }
 }
+
+export component BridgeSensorValue inherits BridgeCell {
+    in property <string> value;
+    in property <brush> value-color;
+    height: BridgeStyle.row-height;
+
+    Text {
+        x: 4px;
+        width: parent.width - 8px;
+        height: parent.height;
+        text: root.value;
+        color: root.value-color;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+export component BridgeUserMemory inherits HorizontalLayout {
+    in property <[string]> labels;
+    in property <[float]> fractions;
+    in property <bool> reported;
+
+    spacing: BridgeStyle.gap;
+    height: 42px;
+
+    for idx in [3, 4, 5, 6]: BridgeCell {
+        min-width: 120px;
+        preferred-width: 200px;
+        horizontal-stretch: 1;
+
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            padding: 5px;
+            spacing: 3px;
+
+            Rectangle {
+                height: 8px;
+                background: #353535;
+                border-radius: 4px;
+                clip: true;
+
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * min(1.0, max(0.0, root.fractions[idx]));
+                    height: parent.height;
+                    background: idx == 3 ? #22d3ee :
+                        idx == 4 ? #d9a64e :
+                        idx == 5 ? #c084fc : #33d17a;
+                    border-radius: 4px;
+                    visible: root.reported;
+                }
+            }
+
+            Text {
+                text: (idx == 3 ? "RF 315/433" :
+                    idx == 4 ? "Schedules" :
+                    idx == 5 ? "IR Remote" : "Barograph")
+                    + "  " + root.labels[idx];
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                font-size: 14px;
+                overflow: elide;
+            }
+        }
+    }
+}

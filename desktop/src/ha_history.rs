@@ -49,6 +49,51 @@ pub(crate) fn decode(data: &Value, entity: &str, fallback_unit: &str, start: i64
     Ok(History { start, end, points, unit, binary })
 }
 
+fn unit_kind(unit: &str) -> i32 {
+    match unit {
+        "°C" | "°F" => 1,
+        "hPa" | "mbar" | "mmHg" | "Pa" | "kPa" => 2,
+        _ => 0,
+    }
+}
+
+fn chart_in_unit(h: &History, style: i32, unit: i32)
+    -> Option<(String, String)>
+{
+    let (target, scale, offset) = match h.unit.as_str() {
+        "°C" if unit == 1 => ("°F", 1.8, 32.0),
+        "°F" if unit == 0 => ("°C", 1.0 / 1.8, -32.0 / 1.8),
+        "°C" | "°F" => return chart(h, style),
+        "hPa" | "mbar" | "mmHg" | "Pa" | "kPa" => {
+            let to_hpa = match h.unit.as_str() {
+                "mmHg" => 1.0 / 0.750061683,
+                "Pa" => 0.01,
+                "kPa" => 10.0,
+                _ => 1.0,
+            };
+
+            if unit == 1 {
+                ("mmHg", to_hpa * 0.750061683, 0.0)
+            } else {
+                ("hPa", to_hpa, 0.0)
+            }
+        }
+        _ => return chart(h, style),
+    };
+
+    let converted = History {
+        start: h.start,
+        end: h.end,
+        points: h.points.iter()
+            .map(|&(t, v)| (t, v.map(|v| v * scale + offset)))
+            .collect(),
+        unit: target.to_owned(),
+        binary: h.binary,
+    };
+
+    chart(&converted, style)
+}
+
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
@@ -100,6 +145,30 @@ fn chart(h: &History, style: i32) -> Option<(String, String)> {
     }
     // Unknown/unavailable events are explicit gaps, not zeros.
     for run in h.points.split(|p| p.1.is_none()).filter(|r| !r.is_empty()) {
+        let mut reduced = Vec::new();
+
+        let run = if !h.binary && run.len() > 2400 {
+            for chunk in run.chunks(run.len().div_ceil(1000)) {
+                let min = chunk.iter().enumerate()
+                    .min_by(|a,b| a.1.1.unwrap().total_cmp(&b.1.1.unwrap()))
+                    .unwrap().0;
+                let max = chunk.iter().enumerate()
+                    .max_by(|a,b| a.1.1.unwrap().total_cmp(&b.1.1.unwrap()))
+                    .unwrap().0;
+                let mut indices = [0,min,max,chunk.len()-1];
+                indices.sort_unstable();
+
+                for (i,&index) in indices.iter().enumerate() {
+                    if i == 0 || index != indices[i-1] {
+                        reduced.push(chunk[index]);
+                    }
+                }
+            }
+            reduced.as_slice()
+        } else {
+            run
+        };
+
         let mut path = String::new();
         for (i,&(t,v)) in run.iter().enumerate() {
             let yy = y(v.unwrap());
@@ -144,7 +213,7 @@ struct State {
     history: Option<History>,
     pending: Option<(JoinHandle<()>, oneshot::Receiver<Result<History,String>>)>,
     attempted: Option<Instant>,
-    style: Option<i32>,
+    style: Option<(i32,i32)>,
     force: bool,
 }
 impl State {
@@ -164,10 +233,15 @@ fn tick(w:&SettingsWindow,s:&mut State, runtime:&Handle, manager:&Arc<Manager>) 
         w.set_ha_history_entity("".into());
         return;
     }
-    let period=w.get_barograph_period().clamp(0,3);
+    if let Some(row) = w.get_sensors_panel_favorites().iter().find(|r|
+        r.entity.as_str()==entity && r.server.as_str()==server) {
+        w.set_ha_history_label(row.label);
+    }
+    let period=w.get_ha_history_period().clamp(0,16);
     let key=(server.clone(),entity.clone(),period);
     if s.key.as_ref()!=Some(&key) {
         s.cancel(); s.key=Some(key); s.history=None; s.attempted=None; s.style=None;
+        w.set_ha_history_unit_kind(0);
         w.set_ha_history_has_data(false); w.set_ha_history_summary("".into());
         w.set_ha_history_status("Loading history...".into());
     }
@@ -179,24 +253,37 @@ fn tick(w:&SettingsWindow,s:&mut State, runtime:&Handle, manager:&Arc<Manager>) 
     if let Some(result)=result {
         s.pending=None;
         match result {
-            Ok(history)=>{s.history=Some(history); s.style=None; w.set_ha_history_status("Home Assistant history".into());}
+            Ok(history)=>{
+                w.set_ha_history_unit_kind(unit_kind(&history.unit));
+                s.history=Some(history); s.style=None; w.set_ha_history_status("Home Assistant history".into());}
             Err(error)=>{w.set_ha_history_status(error.into());}
         }
     }
-    if s.pending.is_none() && (s.force || s.attempted.is_none_or(|t|t.elapsed()>=Duration::from_secs(60))) {
+    if s.pending.is_none() && (s.force || s.attempted.is_none_or(|t|t.elapsed()>=Duration::from_secs(
+            if period >= 14 { 900 }
+            else if period >= 12 { 300 }
+            else { 60 }
+        ))) {
         s.force=false; s.attempted=Some(Instant::now());
         w.set_ha_history_status("Loading history...".into());
-        let hours=match period {1=>72,2=>168,3=>720,_=>24};
-        let end=Utc::now(); let start=end-chrono::Duration::hours(hours);
+        let seconds=[900,1800,3600,10800,21600,43200,
+            86400,172800,259200,604800,1209600,1728000,
+            2592000,5184000,7776000,15552000,31536000][period as usize];
+        let end=Utc::now(); let start=end-chrono::Duration::seconds(seconds);
         let (tx,rx)=oneshot::channel(); let manager=manager.clone();
         let task=runtime.spawn(async move {let result=manager.sensor_history(&server,&entity,start,end).await; let _=tx.send(result);});
         s.pending=Some((task,rx));
     }
-    let style=w.get_barograph_style();
+    let unit = if w.get_ha_history_unit_kind() == 2 {
+        w.get_barograph_unit()
+    } else {
+        w.get_ha_history_unit()
+    };
+    let style=(w.get_barograph_style(),unit);
     if s.style!=Some(style) {
         s.style=Some(style);
         if let Some(history)=s.history.as_ref() {
-            match chart(history,style) {
+            match chart_in_unit(history,style.0,style.1) {
                 Some((svg,summary))=>match slint::Image::load_from_svg_data(svg.as_bytes()) {
                     Ok(image)=>{w.set_ha_history_image(image); w.set_ha_history_has_data(true); w.set_ha_history_summary(summary.into());}
                     Err(_)=>{w.set_ha_history_has_data(false); w.set_ha_history_status("Chart rendering failed".into());}
@@ -219,7 +306,7 @@ pub(crate) fn setup(w:&SettingsWindow, runtime:Handle, manager:Arc<Manager>) {
         let mut s=state.borrow_mut();
         s.cancel(); s.force=true;
         if let Some(w)=weak.upgrade() {
-            let key=(w.get_ha_history_server().to_string(),w.get_ha_history_entity().to_string(),w.get_barograph_period().clamp(0,3));
+            let key=(w.get_ha_history_server().to_string(),w.get_ha_history_entity().to_string(),w.get_ha_history_period().clamp(0,16));
             if s.key.as_ref()!=Some(&key) {
                 w.set_ha_history_has_data(false); w.set_ha_history_summary("".into()); w.set_ha_history_status("Loading history...".into());
             }
