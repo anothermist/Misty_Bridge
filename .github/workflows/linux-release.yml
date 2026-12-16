@@ -48,6 +48,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
+      - name: Install ARM binutils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils-arm-none-eabi
       - name: Install Rust target
         run: |
           rustup toolchain install 1.96.1 --profile minimal
@@ -58,10 +62,15 @@ jobs:
           cargo +1.96.1 build --release --locked
           mkdir -p ../../dist
           cp target/thumbv7m-none-eabi/release/misty-bridge-stm32f103 ../../dist/misty-bridge-stm32f103.elf
+      - name: Build factory image
+        run: bash packaging/build-factory.sh dist/misty-bridge-stm32f103.elf dist
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: firmware-stm32f103
-          path: dist/misty-bridge-stm32f103.elf
+          path: |
+            dist/*.elf
+            dist/*.bin
+            dist/*.hex
           if-no-files-found: error
 
   publish:
@@ -81,7 +90,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           cd dist
-          sha256sum -- *.deb *.pkg.tar.zst *.elf > SHA256SUMS
+          sha256sum -- *.deb *.pkg.tar.zst *.elf *.bin *.hex > SHA256SUMS
           flags=()
           if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
           title=${TAG#v}
@@ -89,4 +98,4 @@ jobs:
           title=${title/-alpha/ Alpha}
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Misty Bridge ${title}" --generate-notes "${flags[@]}" \
-            *.deb *.pkg.tar.zst *.elf SHA256SUMS
+            *.deb *.pkg.tar.zst *.elf *.bin *.hex SHA256SUMS
