@@ -346,6 +346,36 @@ impl Manager {
         }
     }
 
+    pub(crate) async fn sensor_history(
+        &self, server: &str, entity: &str,
+        start: chrono::DateTime<chrono::Utc>, end: chrono::DateTime<chrono::Utc>,
+    ) -> Result<crate::ha_history::History> {
+        let (revision, profile) = self.snapshot();
+        if !profile.enabled || profile.url != server {
+            return Err("Home Assistant disconnected or changed".into());
+        }
+        if !matches!(ha_catalog::split_entity(entity), Some(("sensor" | "binary_sensor", _))) {
+            return Err("Invalid sensor entity".into());
+        }
+        let unit = self.sensors.lock().unwrap().sensors.iter()
+            .find(|sensor| sensor.entity == entity)
+            .map(|sensor| sensor.unit.clone()).unwrap_or_default();
+        let timestamp = start.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let end_time = end.to_rfc3339();
+        let response = self.client.get(format!("{}/api/history/period/{timestamp}", profile.url))
+            .query(&[("filter_entity_id", entity), ("end_time", end_time.as_str()),
+                ("minimal_response", "true"), ("significant_changes_only", "0")])
+            .timeout(Duration::from_secs(30))
+            .bearer_auth(&profile.token)
+            .send().await.map_err(api_error)?;
+        if !response.status().is_success() {
+            return Err(format!("History: HTTP {}", response.status().as_u16()));
+        }
+        let data: serde_json::Value = response.json().await.map_err(api_error)?;
+        if self.snapshot().0 != revision { return Err("Home Assistant connection changed".into()); }
+        crate::ha_history::decode(&data, entity, &unit, start.timestamp(), end.timestamp())
+    }
+
     pub fn connection(&self, rf2: bool) -> Option<Connection> {
         let (_, mut profile) = self.snapshot();
         if rf2 {
@@ -518,6 +548,23 @@ impl Connection {
         }
         Ok(())
     }
+}
+
+fn sensor_panel_visible(entity: &str, label: &str) -> bool {
+    let name = format!("{entity} {label}").to_lowercase();
+
+    !name.split(|c: char| !c.is_alphanumeric())
+        .any(|word| {
+            let base = word.trim_end_matches(|c: char| c.is_ascii_digit());
+
+            matches!(base,
+                "relay" | "socket" | "plug" | "outlet" |
+                "switch" | "smartplug" | "smartsocket" |
+                "ip" | "mac" | "ssid" | "bssid" | "rssi" |
+                "build" | "firmware" | "hostname" |
+                "uptime" | "version"
+            )
+        })
 }
 
 fn state_label(state: &str) -> &'static str {
@@ -1780,6 +1827,36 @@ fn attach_catalog_ui(
                             row.label = name.clone().into();
                         }
                     }
+
+                    let panel_rows = rows.iter()
+                        .filter(|row| sensor_panel_visible(
+                            row.entity.as_str(), row.label.as_str()
+                        ))
+                        .cloned()
+                        .collect::<Vec<_>>();
+
+                    let panel_favorites = favorites.iter()
+                        .filter(|row| panel_rows.iter().any(|r|
+                            r.entity == row.entity && r.server == row.server
+                        ))
+                        .cloned()
+                        .collect::<Vec<_>>();
+
+                    let panel_available = panel_rows.iter()
+                        .filter(|row| row.available
+                            && !row.entity.as_str().starts_with("sensor.backup_"))
+                        .cloned()
+                        .collect::<Vec<_>>();
+
+                    w.set_sensors_panel_favorites(
+                        ModelRc::new(VecModel::from(panel_favorites))
+                    );
+                    w.set_sensors_panel_available(
+                        ModelRc::new(VecModel::from(panel_available))
+                    );
+                    w.set_sensors_panel_all(
+                        ModelRc::new(VecModel::from(panel_rows))
+                    );
 
                     w.set_ha_favorite_rows(ModelRc::new(VecModel::from(favorites)));
                     let system = |row: &crate::HaSensorRow| {

@@ -16,7 +16,7 @@ supporting multiple microcontrollers and communication transports.
 ## Hardware
 
 The current firmware targets STM32F103 controllers.
-Firmware 0.0.301 requires a verified 128 KiB flash device
+Firmware 0.0.4 requires a verified 128 KiB flash device
 and a compatible Misty bootloader.
 
 Standard 64 KiB devices cannot accommodate the current firmware.

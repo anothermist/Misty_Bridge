@@ -1357,7 +1357,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ========================================================================
 GNU General Public License v3.0 only
 
-desktop 0.0.3-alpha
+desktop 0.0.4
 i-slint-backend-selector 1.19.1
 i-slint-backend-winit 1.19.1
 i-slint-common 1.19.1

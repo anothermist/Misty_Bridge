@@ -3,6 +3,7 @@ mod firmware_check;
 mod firmware_update;
 mod general;
 mod ha_catalog;
+mod ha_history;
 mod home_assistant;
 mod ir_links;
 mod ir_transceiver;
@@ -155,6 +156,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     ir_transceiver::attach(&settings);
+    ha_history::setup(&settings, runtime.handle().clone(), ha.clone());
     home_assistant::attach(&settings, runtime.handle().clone(), ha);
 
     let _minimize_timer = general.attach(&settings, &tray)?;

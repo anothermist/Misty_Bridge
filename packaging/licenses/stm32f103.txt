@@ -3,7 +3,7 @@ Misty Bridge - Third-party licenses
 ========================================================================
 GNU General Public License v3.0 only
 
-misty-bridge-stm32f103 0.0.39
+misty-bridge-stm32f103 0.0.4
 
 GNU GENERAL PUBLIC LICENSE
 Version 3, 29 June 2007

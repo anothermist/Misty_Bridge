@@ -975,6 +975,19 @@ export component SettingsWindow inherits Window {
     callback schedule-test(int);
 
     in-out property <int> active-page: 0;
+    in-out property <string> ha-history-server;
+    in-out property <string> ha-history-entity;
+    in-out property <string> ha-history-label;
+    in property <image> ha-history-image;
+    in property <bool> ha-history-has-data: false;
+    in property <string> ha-history-status;
+    in property <string> ha-history-summary;
+    callback ha-history-refresh();
+    in-out property <int> sensors-ha-view: 1;
+    in property <[HaSensorRow]> sensors-panel-favorites;
+    in property <[HaSensorRow]> sensors-panel-available;
+    in property <[HaSensorRow]> sensors-panel-all;
+
     in-out property <int> barograph-style: 1;
     in-out property <int> barograph-period: 0;
     in-out property <int> barograph-unit: 0;
@@ -1008,129 +1021,204 @@ export component SettingsWindow inherits Window {
             width: parent.width;
             height: parent.height;
 
-            VerticalLayout {
+            HorizontalLayout {
                 width: parent.width;
                 height: parent.height;
                 padding: 4px;
                 padding-top: BridgeStyle.page-top-padding;
-                spacing: BridgeStyle.vertical-gap;
+                spacing: BridgeStyle.gap;
 
-                BridgeHeader {
-                    height: BridgeStyle.header-height;
-                    Text {
-                        x: 8px;
-                        height: parent.height;
-                        text: "Local Sensors";
-                        vertical-alignment: center;
-                        font-size: 16px;
-                        font-weight: 600;
-                    }
-                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: BridgeStyle.vertical-gap;
 
-                for item in root.firmware-rows: BridgeRow {
-                    height: BridgeStyle.row-height;
-                    HorizontalLayout {
-                        width: parent.width;
-                        height: parent.height;
-                        padding: 6px;
-                        Button {
-                            text: item.uid;
-                            preferred-width: 0px;
-                            horizontal-stretch: 2;
-                            enabled: item.connected;
-                            primary: false;
-                            clicked => { root.barograph-uid = item.uid; }
+                    for item in root.firmware-rows: BridgeRow {
+                        height: BridgeStyle.row-height;
+                        HorizontalLayout {
+                            width: parent.width;
+                            height: parent.height;
+                            padding: 6px;
+                            Button {
+                                text: item.uid;
+                                preferred-width: 0px;
+                                horizontal-stretch: 2;
+                                enabled: item.connected;
+                                primary: false;
+                                clicked => {
+                                    root.barograph-uid = item.uid;
+                                    root.ha-history-entity = "";
+                                }
+                            }
+                            for value[i] in ["BME280", item.bme-address, item.bme-temperature, item.bme-humidity, item.bme-pressure, item.bme-status]: Text {
+                                text: value;
+                                preferred-width: 0px;
+                                horizontal-stretch: 1;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
                         }
-                        for value[i] in ["BME280", item.bme-address, item.bme-temperature, item.bme-humidity, item.bme-pressure, item.bme-status]: Text {
-                            text: value;
-                            preferred-width: 0px;
+                    }
+                    HorizontalLayout {
+                        height: BridgeStyle.row-height;
+                        spacing: BridgeStyle.gap;
+                        BridgeHeader {
                             horizontal-stretch: 1;
+                            Text {
+                                x: 8px;
+                                width: parent.width - 16px;
+                                height: parent.height;
+                                text: root.ha-history-entity == "" ? "Barograph" : root.ha-history-label;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                font-size: 16px;
+                                font-weight: 600;
+                            }
+                        }
+                        if root.ha-history-entity != "": Button {
+                            width: 110px;
+                            text: "Barograph";
+                            clicked => { root.ha-history-entity = ""; }
+                        }
+                        for label[index] in ["Minimal Line", "Gradient Area", "Scientific", "Pressure Trend"]: Button {
+                            width: 150px;
+                            text: label;
+                            primary: root.barograph-style == index;
+                            clicked => {
+                                root.play-key-sound();
+                                root.barograph-style = index;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: BridgeStyle.row-height;
+                        spacing: BridgeStyle.gap;
+                        for label[index] in ["24h", "3d", "7d", "30d"]: Button {
+                            width: 70px;
+                            text: label;
+                            primary: root.barograph-period == index;
+                            clicked => { root.barograph-period = index; }
+                        }
+                        if root.ha-history-entity == "": Button {
+                            width: 70px;
+                            text: "All";
+                            primary: root.barograph-period == 4;
+                            clicked => { root.barograph-period = 4; }
+                        }
+                        if root.ha-history-entity == "": Button {
+                            width: 80px;
+                            text: "hPa";
+                            primary: root.barograph-unit == 0;
+                            clicked => { root.barograph-unit = 0; }
+                        }
+                        if root.ha-history-entity == "": Button {
+                            width: 80px;
+                            text: "mmHg";
+                            primary: root.barograph-unit == 1;
+                            clicked => { root.barograph-unit = 1; }
+                        }
+                        Text {
+                            text: root.ha-history-entity == "" ? root.barograph-summary : root.ha-history-summary;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.ha-history-entity == "" ? root.barograph-status : root.ha-history-status;
+                            vertical-alignment: center;
+                            color: #aaaaaa;
+                            overflow: elide;
+                            max-width: 300px;
+                        }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-width: 1px;
+                        border-color: #404040;
+                        border-radius: 4px;
+                        clip: true;
+                        Image {
+                            visible: root.ha-history-entity == "" ? root.barograph-has-data : root.ha-history-has-data;
+                            x: 4px; y: 4px;
+                            width: parent.width - 8px;
+                            height: parent.height - 8px;
+                            source: root.ha-history-entity == "" ? root.barograph-image : root.ha-history-image;
+                            image-fit: fill;
+                        }
+                        Text {
+                            visible: root.ha-history-entity == "" ? !root.barograph-has-data : !root.ha-history-has-data;
+                            width: parent.width;
+                            height: parent.height;
+                            text: root.ha-history-entity == "" ? root.barograph-status : root.ha-history-status;
                             horizontal-alignment: center;
                             vertical-alignment: center;
+                            color: #808080;
+                            wrap: word-wrap;
                         }
                     }
                 }
-
-                HorizontalLayout {
-                    height: BridgeStyle.row-height;
-                    spacing: BridgeStyle.gap;
-
-                    BridgeHeader {
-                        horizontal-stretch: 1;
-                        Text {
-                            x: 8px;
-                            height: parent.height;
-                            text: "Barograph";
-                            vertical-alignment: center;
-                            font-size: 16px;
-                            font-weight: 600;
+                BridgeDivider { width: 1px; }
+                VerticalLayout {
+                    preferred-width: 520px;
+                    min-width: 380px;
+                    max-width: 520px;
+                    horizontal-stretch: 0;
+                    spacing: BridgeStyle.vertical-gap;
+                    HorizontalLayout {
+                        height: BridgeStyle.row-height;
+                        Rectangle { horizontal-stretch: 1; }
+                        Button {
+                            width: 88px;
+                            text: "Add";
+                            clicked => {
+                                root.ha-section = 3;
+                                root.active-page = 1;
+                            }
                         }
                     }
-
-                    for label[index] in ["Minimal Line", "Gradient Area", "Scientific", "Pressure Trend"]: Button {
-                        width: 150px;
-                        text: label;
-                        primary: root.barograph-style == index;
-                        clicked => {
-                            root.play-key-sound();
-                            root.barograph-style = index;
+                    ListView {
+                        vertical-stretch: 1;
+                        for item in root.sensors-panel-favorites: Rectangle {
+                            height: BridgeStyle.row-height + BridgeStyle.vertical-gap;
+                            HorizontalLayout {
+                                width: parent.width;
+                                height: BridgeStyle.row-height;
+                                spacing: BridgeStyle.gap;
+                                Button {
+                                    text: item.label;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    horizontal-stretch: 1;
+                                    primary: root.ha-history-entity == item.entity && root.ha-history-server == item.server;
+                                    clicked => {
+                                        root.ha-history-server = item.server;
+                                        root.ha-history-label = item.label;
+                                        if root.barograph-period == 4 { root.barograph-period = 0; }
+                                        root.ha-history-entity = item.entity;
+                                        root.ha-history-refresh();
+                                    }
+                                }
+                                Text {
+                                    width: 130px;
+                                    text: item.value;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    font-weight: 600;
+                                    color: item.available ? #33d17a : #999999;
+                                    overflow: elide;
+                                }
+                                Button {
+                                    width: 88px;
+                                    text: "Remove";
+                                    clicked => {
+                                        if root.ha-history-entity == item.entity && root.ha-history-server == item.server {
+                                            root.ha-history-entity = "";
+                                        }
+                                        root.ha-select-sensor(item.server, item.entity, false);
+                                    }
+                                }
+                            }
                         }
-                    }
-                }
-
-                HorizontalLayout {
-                    height: BridgeStyle.row-height;
-                    spacing: BridgeStyle.gap;
-                    for label[index] in ["24h", "3d", "7d", "30d", "All"]: Button {
-                        width: 70px;
-                        text: label;
-                        primary: root.barograph-period == index;
-                        clicked => { root.barograph-period = index; }
-                    }
-                    for label[index] in ["hPa", "mmHg"]: Button {
-                        width: 80px;
-                        text: label;
-                        primary: root.barograph-unit == index;
-                        clicked => { root.barograph-unit = index; }
-                    }
-                    Button {
-                        width: 90px;
-                        text: "Refresh";
-                        clicked => { root.barograph-refresh(); }
-                    }
-                    Text {
-                        text: root.barograph-summary;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                    }
-                    Text {
-                        text: root.barograph-status;
-                        vertical-alignment: center;
-                        color: #aaaaaa;
-                    }
-                }
-                Rectangle {
-                    vertical-stretch: 1;
-                    border-width: 1px;
-                    border-color: #404040;
-                    border-radius: 4px;
-                    clip: true;
-                    Image {
-                        visible: root.barograph-has-data;
-                        x: 4px; y: 4px;
-                        width: parent.width - 8px;
-                        height: parent.height - 8px;
-                        source: root.barograph-image;
-                        image-fit: fill;
-                    }
-                    Text {
-                        visible: !root.barograph-has-data;
-                        width: parent.width;
-                        height: parent.height;
-                        text: root.barograph-status;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        color: #808080;
                     }
                 }
             }
