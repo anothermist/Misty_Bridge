@@ -9,6 +9,7 @@ mod ir_transceiver;
 mod macros;
 mod neuronet;
 mod neuronet_chat;
+mod bash_terminal;
 mod public_ip;
 mod pc;
 mod scripts;
@@ -156,6 +157,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     home_assistant::attach(&settings, runtime.handle().clone(), ha);
 
     let _minimize_timer = general.attach(&settings, &tray)?;
+    let _bash_session = bash_terminal::attach(&settings);
     slint::run_event_loop()?;
 
     Ok(())

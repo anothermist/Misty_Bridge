@@ -1,3 +1,4 @@
+import { TerminalView } from "@slint-term/terminal.slint";
 import { MistyTheme, Palette } from "std-widgets.slint";
 import { BridgeStyle, BridgePanel, BridgeRow, BridgeHeader, BridgeCell, BridgeDivider, BridgeValue, BridgeMeter }
     from "bridge-style.slint";
@@ -116,6 +117,9 @@ export struct NeuronetRow {
     kind: string,
     name: string,
     endpoint: string,
+    api-host: string,
+    api-port: string,
+    api-path: string,
 }
 
 export struct TraySavedRow {
@@ -647,7 +651,7 @@ export component SettingsWindow inherits Window {
     in-out property <string> ha-new-url;
     in-out property <string> ha-new-port: "8123";
     in-out property <string> ha-new-token;
-    in property <string> ha-add-message;
+    in-out property <string> ha-add-message;
     in property <[HaServerRow]> ha-extra-rows;
 
     property <int> ha-section: 0;
@@ -683,6 +687,7 @@ export component SettingsWindow inherits Window {
     callback ha-server-edit(string);
     callback ha-server-toggle(string, bool);
     in-out property <string> ha-edit-target;
+    in-out property <bool> ha-adding: false;
 
 
     callback ha-select(int, string);
@@ -839,7 +844,7 @@ export component SettingsWindow inherits Window {
     in-out property <int> neuronet-baud-index: 16;
     in property <[string]> neuronet-baud-options;
     in property <[NeuronetRow]> neuronet-rows;
-    in property <string> neuronet-status;
+    in-out property <string> neuronet-status;
     in property <int> neuronet-status-target: -3;
 
 
@@ -850,6 +855,7 @@ export component SettingsWindow inherits Window {
     in property <string> chat-history;
     in property <string> chat-status;
     in property <bool> chat-busy: false;
+    in-out property <bool> chat-terminal-enabled: true;
 
     callback chat-send();
     callback chat-stop();
@@ -861,6 +867,7 @@ export component SettingsWindow inherits Window {
     callback neuronet-edit(int);
     callback neuronet-toggle(int, bool);
     in-out property <string> neuronet-edit-target;
+    in-out property <bool> neuronet-adding: false;
 
 
 
@@ -932,7 +939,16 @@ export component SettingsWindow inherits Window {
     callback set-uart-log-mirror(bool);
 
     property <bool> console-auto-scroll: true;
-    property <int> console-transport: 0;
+    in-out property <int> console-transport: 0;
+    in property <[image]> bash-bands;
+    in property <string> bash-error;
+    in property <bool> bash-ready: false;
+    in property <float> bash-cell-w: 10;
+    in property <float> bash-cell-h: 22;
+    in-out property <float> bash-view-width: 1800;
+    in-out property <float> bash-view-height: 800;
+    callback bash-start();
+    callback bash-action(string);
     property <bool> console-ready: root.console-transport == 1
         ? root.monitor-connected : root.serial-connected;
 
@@ -985,7 +1001,7 @@ export component SettingsWindow inherits Window {
                 width: parent.width;
                 height: parent.height;
                 alignment: stretch;
-                padding: 24px;
+                padding: 4px;
                 padding-top: BridgeStyle.page-top-padding;
 
                 VerticalLayout {
@@ -1443,9 +1459,10 @@ export component SettingsWindow inherits Window {
             width: parent.width;
             height: parent.height;
             VerticalLayout {
+                visible: root.console-transport != 3;
                 width: parent.width;
                 height: parent.height;
-                padding: 24px;
+                padding: 4px;
                 padding-top: BridgeStyle.page-top-padding;
                 padding-bottom: 4px;
                 spacing: BridgeStyle.gap;
@@ -1572,9 +1589,14 @@ export component SettingsWindow inherits Window {
                         spacing: BridgeStyle.gap;
 
                         ComboBox {
-                            model: ["Controller", "Serial", "UART"];
+                            model: ["Controller", "Serial", "UART", "Bash"];
                             current-index <=> root.console-transport;
                             width: 160px;
+                            selected(value) => {
+                                if root.console-transport == 3 && !root.bash-ready {
+                                    root.bash-start();
+                                }
+                            }
                         }
 
                         console-command := LineEdit {
@@ -1713,6 +1735,74 @@ export component SettingsWindow inherits Window {
 
 
             }
+
+            VerticalLayout {
+                visible: root.console-transport == 3;
+                width: parent.width;
+                height: parent.height;
+                padding: 4px;
+                padding-top: BridgeStyle.page-top-padding;
+                padding-bottom: 4px;
+                spacing: BridgeStyle.gap;
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: #000000;
+                    clip: true;
+                    changed width => { root.bash-view-width = self.width / 1px; }
+                    changed height => { root.bash-view-height = self.height / 1px; }
+                    TerminalView {
+                        width: parent.width;
+                        height: parent.height;
+                        bands: root.bash-bands;
+                        cell-width: root.bash-cell-w * 1px;
+                        line-height: root.bash-cell-h * 1px;
+                    }
+                    Text {
+                        x: 12px;
+                        y: 12px;
+                        text: root.bash-error;
+                        color: #ff5f56;
+                        visible: root.bash-error != "";
+                    }
+                }
+
+                BridgeRow {
+                    height: BridgeStyle.row-height;
+                    HorizontalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        spacing: BridgeStyle.gap;
+                        ComboBox {
+                            model: ["Controller", "Serial", "UART", "Bash"];
+                            current-index <=> root.console-transport;
+                            width: 160px;
+                        }
+                        Button {
+                            text: "Start";
+                            width: 80px;
+                            enabled: !root.bash-ready;
+                            clicked => { root.bash-start(); }
+                        }
+                        for label[i] in ["Paste", "Copy", "Clear", "Ctrl+C", "Ctrl+D", "Esc", "Tab"]: Button {
+                            text: label;
+                            width: 96px;
+                            enabled: root.bash-ready;
+                            clicked => {
+                                root.bash-action(i == 0 ? "paste" : i == 1 ? "copy" :
+                                    i == 2 ? "clear" : i == 3 ? "interrupt" :
+                                    i == 4 ? "eof" : i == 5 ? "escape" : "tab");
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text {
+                            text: root.bash-ready ? "Ready" : "Stopped";
+                            color: root.bash-ready ? #33d17a : #999999;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
         }
 
         Rectangle {
@@ -1723,7 +1813,7 @@ export component SettingsWindow inherits Window {
             VerticalLayout {
                 width: parent.width;
                 height: parent.height;
-                padding: 24px;
+                padding: 4px;
                 padding-top: BridgeStyle.page-top-padding;
                 spacing: BridgeStyle.gap;
 
@@ -1857,7 +1947,7 @@ export component SettingsWindow inherits Window {
                     alignment: stretch;
                 width: parent.width;
                 height: parent.height;
-                padding: 24px;
+                padding: 4px;
                 padding-top: BridgeStyle.page-top-padding;
                 spacing: BridgeStyle.gap;
 
@@ -2012,7 +2102,7 @@ export component SettingsWindow inherits Window {
             VerticalLayout {
                 width: parent.width;
                 height: parent.height;
-                padding: 24px;
+                padding: 4px;
                 padding-top: BridgeStyle.page-top-padding;
                 spacing: BridgeStyle.gap;
 
@@ -3192,7 +3282,7 @@ export component SettingsWindow inherits Window {
                 y: 0px;
                 width: parent.width;
                 height: parent.height;
-                padding: 24px;
+                padding: 4px;
                 padding-top: BridgeStyle.page-top-padding;
                 spacing: BridgeStyle.gap;
 
@@ -3207,6 +3297,17 @@ export component SettingsWindow inherits Window {
                         clicked => {
                             root.play-key-sound();
                             root.ha-section = index;
+                        }
+                    }
+
+                    if root.ha-section == 1: Button {
+                        text: "Add";
+                        width: 88px;
+                        enabled: !root.ha-busy && !root.ha-adding && root.ha-edit-target == "";
+                        clicked => {
+                            root.play-key-sound();
+                            root.ha-adding = false; root.ha-edit-target = ""; root.ha-new-url = ""; root.ha-new-port = "8123"; root.ha-new-token = ""; root.ha-add-message = "";
+                            root.ha-adding = true;
                         }
                     }
 
@@ -3240,37 +3341,6 @@ export component SettingsWindow inherits Window {
 
                         if root.ha-action-message != "": Text { text: root.ha-action-message; }
 
-
-                        if root.ha-rename-open
-                            && root.ha-rename-service != "": HorizontalLayout {
-                            height: BridgeStyle.row-height;
-                            spacing: BridgeStyle.gap;
-
-                            LineEdit {
-                                text <=> root.ha-rename-text;
-                                placeholder-text: "Custom name";
-                                horizontal-stretch: 1;
-                            }
-
-                            Button {
-                                text: "Save";
-                                width: 72px;
-                                clicked => {
-                                    root.ha-rename-favorite(
-                                        root.ha-rename-server,
-                                        root.ha-rename-entity,
-                                        root.ha-rename-service,
-                                        root.ha-rename-text
-                                    );
-                                }
-                            }
-
-                            Button {
-                                text: "Cancel";
-                                width: 72px;
-                                clicked => { root.ha-rename-open = false; }
-                            }
-                        }
 
                         ListView {
                             vertical-stretch: 1;
@@ -3313,14 +3383,13 @@ export component SettingsWindow inherits Window {
                                         min-width: 0px;
                                         preferred-width: 0px;
                                         horizontal-stretch: 1;
-                                        Text {
-                                            x: 4px;
-                                            width: parent.width - 8px;
-                                            height: parent.height;
-                                            text: item.label;
-
-                                            overflow: elide;
-                                            vertical-alignment: center;
+                                        if !(root.ha-rename-open && root.ha-rename-server == item.server && root.ha-rename-entity == item.entity && root.ha-rename-service == item.service): Text {
+                                            x: 4px; width: parent.width - 8px; height: parent.height;
+                                            text: item.label; overflow: elide; vertical-alignment: center;
+                                        }
+                                        if (root.ha-rename-open && root.ha-rename-server == item.server && root.ha-rename-entity == item.entity && root.ha-rename-service == item.service): LineEdit {
+                                            width: parent.width; height: parent.height;
+                                            text <=> root.ha-rename-text;
                                         }
                                     }
 
@@ -3353,24 +3422,31 @@ export component SettingsWindow inherits Window {
 
 
                                     Button {
-                                        text: "Edit";
+                                        text: (root.ha-rename-open && root.ha-rename-server == item.server && root.ha-rename-entity == item.entity && root.ha-rename-service == item.service) ? "Save" : "Edit";
                                         width: 72px;
+                                        enabled: !root.ha-rename-open || (root.ha-rename-open && root.ha-rename-server == item.server && root.ha-rename-entity == item.entity && root.ha-rename-service == item.service);
                                         clicked => {
                                             root.play-key-sound();
-                                            root.ha-rename-server = item.server;
-                                            root.ha-rename-entity = item.entity;
-                                            root.ha-rename-service = item.service;
-                                            root.ha-rename-text = item.label;
-                                            root.ha-rename-open = true;
+                                            if (root.ha-rename-open && root.ha-rename-server == item.server && root.ha-rename-entity == item.entity && root.ha-rename-service == item.service) {
+                                                root.ha-rename-favorite(item.server, item.entity, item.service, root.ha-rename-text);
+                                            } else {
+                                                root.ha-rename-server = item.server;
+                                                root.ha-rename-entity = item.entity;
+                                                root.ha-rename-service = item.service;
+                                                root.ha-rename-text = item.label;
+                                                root.ha-rename-open = true;
+                                            }
                                         }
                                     }
 
                                     Button {
-                                        text: "Remove";
+                                        text: (root.ha-rename-open && root.ha-rename-server == item.server && root.ha-rename-entity == item.entity && root.ha-rename-service == item.service) ? "Cancel" : "Remove";
                                         width: 88px;
+                                        enabled: !root.ha-rename-open || (root.ha-rename-open && root.ha-rename-server == item.server && root.ha-rename-entity == item.entity && root.ha-rename-service == item.service);
                                         clicked => {
                                             root.play-key-sound();
-                                            root.ha-select-action(item.server, item.entity, item.service, false);
+                                            if (root.ha-rename-open && root.ha-rename-server == item.server && root.ha-rename-entity == item.entity && root.ha-rename-service == item.service) { root.ha-rename-open = false; }
+                                            else { root.ha-select-action(item.server, item.entity, item.service, false); }
                                         }
                                     }
                                 }
@@ -3404,37 +3480,6 @@ export component SettingsWindow inherits Window {
 
                         if root.ha-sensor-message != "": Text { text: root.ha-sensor-message; }
 
-
-                        if root.ha-rename-open
-                            && root.ha-rename-service == "": HorizontalLayout {
-                            height: BridgeStyle.row-height;
-                            spacing: BridgeStyle.gap;
-
-                            LineEdit {
-                                text <=> root.ha-rename-text;
-                                placeholder-text: "Custom name";
-                                horizontal-stretch: 1;
-                            }
-
-                            Button {
-                                text: "Save";
-                                width: 72px;
-                                clicked => {
-                                    root.ha-rename-favorite(
-                                        root.ha-rename-server,
-                                        root.ha-rename-entity,
-                                        root.ha-rename-service,
-                                        root.ha-rename-text
-                                    );
-                                }
-                            }
-
-                            Button {
-                                text: "Cancel";
-                                width: 72px;
-                                clicked => { root.ha-rename-open = false; }
-                            }
-                        }
 
                         ListView {
                             vertical-stretch: 1;
@@ -3477,14 +3522,13 @@ export component SettingsWindow inherits Window {
                                         min-width: 0px;
                                         preferred-width: 0px;
                                         horizontal-stretch: 1;
-                                        Text {
-                                            x: 4px;
-                                            width: parent.width - 8px;
-                                            height: parent.height;
-                                            text: item.label;
-
-                                            overflow: elide;
-                                            vertical-alignment: center;
+                                        if !(root.ha-rename-open && root.ha-rename-server == item.server && root.ha-rename-entity == item.entity && root.ha-rename-service == ""): Text {
+                                            x: 4px; width: parent.width - 8px; height: parent.height;
+                                            text: item.label; overflow: elide; vertical-alignment: center;
+                                        }
+                                        if (root.ha-rename-open && root.ha-rename-server == item.server && root.ha-rename-entity == item.entity && root.ha-rename-service == ""): LineEdit {
+                                            width: parent.width; height: parent.height;
+                                            text <=> root.ha-rename-text;
                                         }
                                     }
 
@@ -3507,24 +3551,31 @@ export component SettingsWindow inherits Window {
 
 
                                     Button {
-                                        text: "Edit";
+                                        text: (root.ha-rename-open && root.ha-rename-server == item.server && root.ha-rename-entity == item.entity && root.ha-rename-service == "") ? "Save" : "Edit";
                                         width: 72px;
+                                        enabled: !root.ha-rename-open || (root.ha-rename-open && root.ha-rename-server == item.server && root.ha-rename-entity == item.entity && root.ha-rename-service == "");
                                         clicked => {
                                             root.play-key-sound();
-                                            root.ha-rename-server = item.server;
-                                            root.ha-rename-entity = item.entity;
-                                            root.ha-rename-service = "";
-                                            root.ha-rename-text = item.label;
-                                            root.ha-rename-open = true;
+                                            if (root.ha-rename-open && root.ha-rename-server == item.server && root.ha-rename-entity == item.entity && root.ha-rename-service == "") {
+                                                root.ha-rename-favorite(item.server, item.entity, "", root.ha-rename-text);
+                                            } else {
+                                                root.ha-rename-server = item.server;
+                                                root.ha-rename-entity = item.entity;
+                                                root.ha-rename-service = "";
+                                                root.ha-rename-text = item.label;
+                                                root.ha-rename-open = true;
+                                            }
                                         }
                                     }
 
                                     Button {
-                                        text: "Remove";
+                                        text: (root.ha-rename-open && root.ha-rename-server == item.server && root.ha-rename-entity == item.entity && root.ha-rename-service == "") ? "Cancel" : "Remove";
                                         width: 88px;
+                                        enabled: !root.ha-rename-open || (root.ha-rename-open && root.ha-rename-server == item.server && root.ha-rename-entity == item.entity && root.ha-rename-service == "");
                                         clicked => {
                                             root.play-key-sound();
-                                            root.ha-select-sensor(item.server, item.entity, false);
+                                            if (root.ha-rename-open && root.ha-rename-server == item.server && root.ha-rename-entity == item.entity && root.ha-rename-service == "") { root.ha-rename-open = false; }
+                                            else { root.ha-select-sensor(item.server, item.entity, false); }
                                         }
                                     }
                                 }
@@ -3538,14 +3589,14 @@ export component SettingsWindow inherits Window {
                     spacing: BridgeStyle.gap;
                     vertical-stretch: 1;
 
-                ha-add-row := HorizontalLayout {
+                if root.ha-adding && root.ha-edit-target == "": HorizontalLayout {
                     height: BridgeStyle.row-height;
                     spacing: BridgeStyle.gap;
 
                     LineEdit {
                         text <=> root.ha-new-url;
                         placeholder-text: "Server URL";
-                        width: (ha-add-row.width - 430px) / 2 + 228px;
+                        horizontal-stretch: 1; min-width: 0px;
                     }
 
                     LineEdit {
@@ -3563,7 +3614,7 @@ export component SettingsWindow inherits Window {
                     }
 
                     Button {
-                        text: root.ha-edit-target == "" ? "Add" : "Save";
+                        text: "Save";
                         width: 88px;
                         enabled: !root.ha-busy;
                         clicked => {
@@ -3572,13 +3623,12 @@ export component SettingsWindow inherits Window {
                         }
                     }
 
-                    if root.ha-edit-target != "": Button {
+                    Button {
                         text: "Cancel";
                         width: 88px;
                         clicked => {
-                            root.ha-edit-target = "";
-                            root.ha-new-url = "";
-                            root.ha-new-token = "";
+                            root.play-key-sound();
+                            root.ha-adding = false; root.ha-edit-target = ""; root.ha-new-url = ""; root.ha-new-port = "8123"; root.ha-new-token = ""; root.ha-add-message = "";
                         }
                     }
                 }
@@ -3612,27 +3662,39 @@ export component SettingsWindow inherits Window {
                     width: 220px;
                 }
 
-                LineEdit {
-                    text: root.ha-url;
-                    read-only: true;
-                    horizontal-stretch: 1;
+                if !(root.ha-edit-target == root.ha-url): LineEdit {
+                    text: root.ha-url; read-only: true; horizontal-stretch: 1;
+                }
+                if root.ha-edit-target == root.ha-url: LineEdit {
+                    text <=> root.ha-new-url; horizontal-stretch: 1; min-width: 0px;
+                }
+                if root.ha-edit-target == root.ha-url: LineEdit {
+                    text <=> root.ha-new-port; width: 90px; input-type: number;
+                }
+                if root.ha-edit-target == root.ha-url: LineEdit {
+                    text <=> root.ha-new-token; width: 300px; input-type: password;
+                    placeholder-text: "Access token";
                 }
 
                 Button {
-                    text: "Edit";
+                    text: root.ha-edit-target == root.ha-url ? "Save" : "Edit";
                     width: 72px;
+                    enabled: !root.ha-busy && !root.ha-adding && (root.ha-edit-target == "" || root.ha-edit-target == root.ha-url);
                     clicked => {
                         root.play-key-sound();
-                        root.ha-server-edit(root.ha-url);
+                        if root.ha-edit-target == root.ha-url { root.ha-server-add(root.ha-new-url, root.ha-new-token); }
+                        else { root.ha-server-edit(root.ha-url); }
                     }
                 }
 
                 Button {
-                    text: "Remove";
+                    text: root.ha-edit-target == root.ha-url ? "Cancel" : "Remove";
                     width: 88px;
+                    enabled: !root.ha-busy && !root.ha-adding && (root.ha-edit-target == "" || root.ha-edit-target == root.ha-url);
                     clicked => {
                         root.play-key-sound();
-                        root.ha-server-remove(root.ha-url);
+                        if root.ha-edit-target == root.ha-url { root.ha-adding = false; root.ha-edit-target = ""; root.ha-new-url = ""; root.ha-new-port = "8123"; root.ha-new-token = ""; root.ha-add-message = ""; }
+                        else { root.ha-server-remove(root.ha-url); }
                     }
                 }
 
@@ -3643,6 +3705,7 @@ export component SettingsWindow inherits Window {
 
                 Switch {
                     checked: root.ha-active;
+                    enabled: !root.ha-busy && !root.ha-adding && root.ha-edit-target == "";
                     toggled => {
                         root.play-key-sound();
                         root.ha-server-toggle(root.ha-url, self.checked);
@@ -3701,27 +3764,39 @@ export component SettingsWindow inherits Window {
                 width: 220px;
             }
 
-            LineEdit {
-                text: item.url;
-                read-only: true;
-                horizontal-stretch: 1;
+            if !(root.ha-edit-target == item.url): LineEdit {
+                text: item.url; read-only: true; horizontal-stretch: 1;
+            }
+            if root.ha-edit-target == item.url: LineEdit {
+                text <=> root.ha-new-url; horizontal-stretch: 1; min-width: 0px;
+            }
+            if root.ha-edit-target == item.url: LineEdit {
+                text <=> root.ha-new-port; width: 90px; input-type: number;
+            }
+            if root.ha-edit-target == item.url: LineEdit {
+                text <=> root.ha-new-token; width: 300px; input-type: password;
+                placeholder-text: "Access token";
             }
 
             Button {
-                text: "Edit";
+                text: root.ha-edit-target == item.url ? "Save" : "Edit";
                 width: 72px;
+                enabled: !root.ha-busy && !root.ha-adding && (root.ha-edit-target == "" || root.ha-edit-target == item.url);
                 clicked => {
                     root.play-key-sound();
-                    root.ha-server-edit(item.url);
+                    if root.ha-edit-target == item.url { root.ha-server-add(root.ha-new-url, root.ha-new-token); }
+                    else { root.ha-server-edit(item.url); }
                 }
             }
 
             Button {
-                text: "Remove";
+                text: root.ha-edit-target == item.url ? "Cancel" : "Remove";
                 width: 88px;
+                enabled: !root.ha-busy && !root.ha-adding && (root.ha-edit-target == "" || root.ha-edit-target == item.url);
                 clicked => {
                     root.play-key-sound();
-                    root.ha-server-remove(item.url);
+                    if root.ha-edit-target == item.url { root.ha-adding = false; root.ha-edit-target = ""; root.ha-new-url = ""; root.ha-new-port = "8123"; root.ha-new-token = ""; root.ha-add-message = ""; }
+                    else { root.ha-server-remove(item.url); }
                 }
             }
 
@@ -3732,6 +3807,7 @@ export component SettingsWindow inherits Window {
 
             Switch {
                 checked: item.enabled;
+                    enabled: !root.ha-busy && !root.ha-adding && root.ha-edit-target == "";
                 toggled => {
                     root.play-key-sound();
                     root.ha-server-toggle(item.url, self.checked);
@@ -3980,11 +4056,11 @@ export component SettingsWindow inherits Window {
                 y: 0px;
                 width: parent.width;
                 height: parent.height;
-                padding: 24px;
+                padding: 4px;
                 padding-top: BridgeStyle.page-top-padding;
                 spacing: BridgeStyle.gap;
 
-                ai-add-row := HorizontalLayout {
+                if root.neuronet-adding && root.neuronet-edit-target == "": HorizontalLayout {
                     height: BridgeStyle.row-height;
                     spacing: BridgeStyle.gap;
 
@@ -3996,7 +4072,7 @@ export component SettingsWindow inherits Window {
 
                     LineEdit {
                         text <=> root.api-host;
-                        width: (ai-add-row.width - 430px) / 2;
+                        width: 320px;
                     }
 
                     LineEdit {
@@ -4011,7 +4087,7 @@ export component SettingsWindow inherits Window {
                     }
 
                     Button {
-                        text: root.neuronet-edit-target == "" ? "Add" : "Save";
+                        text: "Save";
                 enabled: !root.chat-busy;
                         width: 88px;
                         clicked => {
@@ -4020,12 +4096,12 @@ export component SettingsWindow inherits Window {
                         }
                     }
 
-                    if root.neuronet-edit-target != "": Button {
+                    Button {
                         text: "Cancel";
                         width: 88px;
                         clicked => {
-                            root.neuronet-edit-target = "";
-                            root.api-name = "";
+                            root.play-key-sound();
+                            root.neuronet-adding = false; root.neuronet-edit-target = ""; root.api-name = ""; root.api-host = "127.0.0.1"; root.api-port = "8080"; root.api-path = "/v1/models"; root.neuronet-status = "";
                         }
                     }
                 }
@@ -4063,35 +4139,56 @@ export component SettingsWindow inherits Window {
                     : @image-url("assets/icons/ai-offline.svg");
             }
 
-            LineEdit {
-                text: item.name;
-                read-only: true;
-                width: 220px;
+            if !(root.neuronet-edit-target == item.endpoint): LineEdit {
+                text: item.name; read-only: true; width: 220px;
+            }
+            if root.neuronet-edit-target == item.endpoint: LineEdit {
+                text <=> root.api-name; width: 220px;
             }
 
-            LineEdit {
-                text: item.endpoint;
-                read-only: true;
+            if root.neuronet-edit-target != item.endpoint && item.kind == "API": LineEdit {
+                text: item.api-host; read-only: true; width: 270px;
+            }
+            if root.neuronet-edit-target != item.endpoint && item.kind == "API": LineEdit {
+                text: item.api-port; read-only: true; width: 90px;
+            }
+            if root.neuronet-edit-target != item.endpoint && item.kind == "API": LineEdit {
+                text: item.api-path; read-only: true;
+                horizontal-stretch: 1; min-width: 0px;
+            }
+            if item.kind != "API": LineEdit {
+                text: item.endpoint; read-only: true;
                 horizontal-stretch: 1;
+            }
+            if root.neuronet-edit-target == item.endpoint: LineEdit {
+                text <=> root.api-host; width: 270px;
+            }
+            if root.neuronet-edit-target == item.endpoint: LineEdit {
+                text <=> root.api-port; width: 90px; input-type: number;
+            }
+            if root.neuronet-edit-target == item.endpoint: LineEdit {
+                text <=> root.api-path; horizontal-stretch: 1; min-width: 0px;
             }
 
             Button {
-                text: "Edit";
-                enabled: !root.chat-busy;
+                text: root.neuronet-edit-target == item.endpoint ? "Save" : "Edit";
+                enabled: !root.chat-busy && !root.neuronet-adding && (root.neuronet-edit-target == "" || root.neuronet-edit-target == item.endpoint);
                 width: 72px;
                 clicked => {
                     root.play-key-sound();
-                    root.neuronet-edit(index);
+                    if root.neuronet-edit-target == item.endpoint { root.neuronet-submit(true, true); }
+                    else { root.neuronet-edit(index); }
                 }
             }
 
             Button {
-                text: "Remove";
-                enabled: !root.chat-busy;
+                text: root.neuronet-edit-target == item.endpoint ? "Cancel" : "Remove";
+                enabled: !root.chat-busy && !root.neuronet-adding && (root.neuronet-edit-target == "" || root.neuronet-edit-target == item.endpoint);
                 width: 88px;
                 clicked => {
                     root.play-key-sound();
-                    root.neuronet-row(index, true);
+                    if root.neuronet-edit-target == item.endpoint { root.neuronet-adding = false; root.neuronet-edit-target = ""; root.api-name = ""; root.api-host = "127.0.0.1"; root.api-port = "8080"; root.api-path = "/v1/models"; root.neuronet-status = ""; }
+                    else { root.neuronet-row(index, true); }
                 }
             }
 
@@ -4102,7 +4199,7 @@ export component SettingsWindow inherits Window {
 
             Switch {
                 checked: item.enabled;
-                enabled: !root.chat-busy;
+                enabled: !root.chat-busy && !root.neuronet-adding && root.neuronet-edit-target == "";
                 toggled => {
                     root.play-key-sound();
                     root.neuronet-toggle(index, self.checked);
@@ -4111,6 +4208,7 @@ export component SettingsWindow inherits Window {
 
             Text {
                 text: !(item.enabled) ? "Disabled" :
+                    (root.chat-busy && root.chat-index >= 0 && root.chat-index < root.chat-endpoints.length && item.endpoint == root.chat-endpoints[root.chat-index]) ? "Generating..." :
                     item.status == "Connected" ? "Connected" :
                     item.status == "Checking..." ||
                     item.status == "Connecting..." ? "Checking..." :
@@ -4122,7 +4220,7 @@ export component SettingsWindow inherits Window {
                 horizontal-alignment: right;
                 color: !(item.enabled) ? #888888 :
                     self.text == "Connected" ? #33d17a :
-                    self.text == "Checking..." ? #e5a50a : #ff5f56;
+                    (self.text == "Checking..." || self.text == "Generating...") ? #e5a50a : #ff5f56;
             }
         }
 
@@ -4139,6 +4237,17 @@ export component SettingsWindow inherits Window {
                         width: parent.width;
                         height: parent.height;
                         spacing: BridgeStyle.gap;
+
+                        Button {
+                            text: "Add";
+                            width: 88px;
+                            enabled: !root.chat-busy && !root.neuronet-adding && root.neuronet-edit-target == "";
+                            clicked => {
+                                root.play-key-sound();
+                                root.neuronet-adding = false; root.neuronet-edit-target = ""; root.api-name = ""; root.api-host = "127.0.0.1"; root.api-port = "8080"; root.api-path = "/v1/models"; root.neuronet-status = "";
+                                root.neuronet-adding = true;
+                            }
+                        }
 
                         ComboBox {
                             width: 300px;
@@ -4171,12 +4280,27 @@ export component SettingsWindow inherits Window {
                             }
                         }
 
+                        Text {
+                            text: "Terminal";
+                            vertical-alignment: center;
+                        }
+
+                        Switch {
+                            checked <=> root.chat-terminal-enabled;
+                            enabled: !root.chat-busy;
+                            toggled => { root.play-key-sound(); }
+                        }
+
                         Rectangle { horizontal-stretch: 1; }
 
-                        Text {
-                            text: root.chat-status;
-                            vertical-alignment: center;
-                            color: root.chat-busy ? #e5a50a : Palette.foreground;
+                        Button {
+                            text: "Stop";
+                            width: 110px;
+                            enabled: root.chat-busy;
+                            clicked => {
+                                root.play-key-sound();
+                                root.chat-stop();
+                            }
                         }
                     }
                 }
@@ -4209,7 +4333,7 @@ export component SettingsWindow inherits Window {
                     height: 96px;
                     spacing: BridgeStyle.gap;
 
-                    TextEdit {
+                    chat-editor := TextEdit {
                         text <=> root.chat-input;
                         horizontal-stretch: 1;
                         enabled: !root.chat-busy;
@@ -4225,8 +4349,40 @@ export component SettingsWindow inherits Window {
                     }
 
                     VerticalLayout {
-                        width: 110px;
+                        width: 220px;
                         spacing: BridgeStyle.gap;
+
+                        HorizontalLayout {
+                            width: 220px;
+                            spacing: 8px;
+
+                            Button {
+                                text: "Clear";
+                                width: 68px;
+                                enabled: !root.chat-busy;
+                                clicked => {
+                                    root.chat-input = "";
+                                }
+                            }
+
+                            Button {
+                                text: "Paste";
+                                width: 68px;
+                                enabled: !root.chat-busy;
+                                clicked => {
+                                    chat-editor.paste();
+                                }
+                            }
+
+                            Button {
+                                text: "Copy";
+                                width: 68px;
+                                clicked => {
+                                    chat-editor.select-all();
+                                    chat-editor.copy();
+                                }
+                            }
+                        }
 
                         Button {
                             text: "Send";
@@ -4239,14 +4395,7 @@ export component SettingsWindow inherits Window {
                             }
                         }
 
-                        Button {
-                            text: "Stop";
-                            enabled: root.chat-busy;
-                            clicked => {
-                                root.play-key-sound();
-                                root.chat-stop();
-                            }
-                        }
+
                     }
                 }
 
@@ -4263,7 +4412,7 @@ export component SettingsWindow inherits Window {
                 width: parent.width;
                 height: parent.height;
 
-                padding: 24px;
+                padding: 4px;
                 padding-top: BridgeStyle.page-top-padding;
                 spacing: BridgeStyle.gap;
 
@@ -4651,7 +4800,7 @@ export component SettingsWindow inherits Window {
             height: parent.height;
 
             VerticalLayout {
-                padding: 24px;
+                padding: 4px;
                 padding-top: BridgeStyle.page-top-padding;
                 spacing: BridgeStyle.gap;
                 alignment: start;
@@ -4829,7 +4978,7 @@ export component SettingsWindow inherits Window {
             height: parent.height;
 
             VerticalLayout {
-                padding: 24px;
+                padding: 4px;
                 padding-top: BridgeStyle.page-top-padding;
                 spacing: BridgeStyle.gap;
                 alignment: start;
@@ -5563,7 +5712,7 @@ export component SettingsWindow inherits Window {
             VerticalLayout {
                 width: parent.width;
                 height: parent.height;
-                padding: 24px;
+                padding: 4px;
                 padding-top: BridgeStyle.page-top-padding;
                 padding-bottom: 8px;
                 spacing: BridgeStyle.group-gap;

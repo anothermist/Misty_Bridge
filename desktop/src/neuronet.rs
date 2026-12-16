@@ -74,6 +74,22 @@ fn refresh(w: &SettingsWindow, entries: &[Entry]) {
                 },
                 name: e.name.as_str().into(),
                 endpoint: e.endpoint().into(),
+                api_host: match &e.transport {
+                    Transport::Api { address, .. } =>
+                        address.rsplit_once(':')
+                            .map_or(address.as_str(), |(host, _)| host).into(),
+                    _ => "".into(),
+                },
+                api_port: match &e.transport {
+                    Transport::Api { address, .. } =>
+                        address.rsplit_once(':')
+                            .map_or("", |(_, port)| port).into(),
+                    _ => "".into(),
+                },
+                api_path: match &e.transport {
+                    Transport::Api { path, .. } => path.as_str().into(),
+                    _ => "".into(),
+                },
             })
             .collect::<Vec<_>>(),
     )));
@@ -157,6 +173,7 @@ fn load(path: &std::path::Path) -> Result<Vec<Entry>, Box<dyn std::error::Error>
 
 
 fn clear_form(w: &SettingsWindow) {
+    w.set_neuronet_adding(false);
     w.set_neuronet_edit_target("".into());
     w.set_api_name("".into());
     w.set_api_host("127.0.0.1".into());
@@ -390,6 +407,7 @@ pub fn start_monitor(
     );
 
     runtime.spawn(async move {
+        let mut last_ready = std::collections::HashMap::<String, String>::new();
         let mut tick = tokio::time::interval(
             std::time::Duration::from_secs(10)
         );
@@ -406,9 +424,34 @@ pub fn start_monitor(
 
             let entries = load(&path).unwrap_or_default();
 
-            let results = futures_util::future::join_all(
-                entries.iter().map(|entry| probe(&client, entry))
+            let before = crate::neuronet_chat::active_endpoint();
+
+            let mut results = futures_util::future::join_all(
+                entries.iter().map(|entry| {
+                    let busy = before.as_deref() == Some(entry.endpoint().as_str());
+                    let client = &client;
+                    async move {
+                        if busy { None } else { probe(client, entry).await }
+                    }
+                })
             ).await;
+
+            let after = crate::neuronet_chat::active_endpoint();
+
+            for (entry, result) in entries.iter().zip(results.iter_mut()) {
+                let endpoint = entry.endpoint();
+                let busy = entry.enabled &&
+                    (before.as_deref() == Some(endpoint.as_str()) ||
+                     after.as_deref() == Some(endpoint.as_str()));
+
+                if let Some(name) = result.as_ref() {
+                    last_ready.insert(endpoint, name.clone());
+                } else if busy {
+                    *result = last_ready.get(&endpoint).cloned();
+                } else {
+                    last_ready.remove(&endpoint);
+                }
+            }
 
             let states: Vec<(String, &'static str)> = entries.iter()
                 .zip(results.iter())
@@ -419,6 +462,9 @@ pub fn start_monitor(
                         "Invalid configuration"
                     } else if matches!(&entry.transport, Transport::Serial { .. }) {
                         "Unsupported"
+                    } else if before.as_deref() == Some(entry.endpoint().as_str())
+                        || after.as_deref() == Some(entry.endpoint().as_str()) {
+                        if result.is_some() { "Connected" } else { "Checking..." }
                     } else if result.is_some() {
                         "Connected"
                     } else {

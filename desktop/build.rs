@@ -71,6 +71,9 @@ fn main() {
     let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("ui/styles");
 
     let config = slint_build::CompilerConfiguration::new()
+        .with_library_paths([("slint-term".into(), PathBuf::from(
+            std::env::var_os("DEP_SLINT_TERM_UI_UI").expect("slint-term UI path missing")
+        ))].into())
         .with_style("misty".into())
         .with_include_paths(vec![root.join("misty"), root])
         .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);

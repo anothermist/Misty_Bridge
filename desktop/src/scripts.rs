@@ -124,7 +124,7 @@ pub fn execute(entry: &Entry, report: impl FnOnce(String) + Send + 'static) -> R
         return Err("No command assigned".into());
     }
     if RUNNING
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
             (n < 8).then_some(n + 1)
         })
         .is_err()

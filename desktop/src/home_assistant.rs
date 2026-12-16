@@ -842,6 +842,7 @@ fn extra_enabled() -> bool {
 }
 
 fn clear_ha_form(w: &SettingsWindow) {
+    w.set_ha_adding(false);
     w.set_ha_edit_target("".into());
     w.set_ha_new_url("".into());
     w.set_ha_new_port("8123".into());
