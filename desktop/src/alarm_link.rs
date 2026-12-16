@@ -407,3 +407,46 @@ mod eeprom_format_tests {
         assert!(expected_eeprom_header(1234).is_err());
     }
 }
+
+
+// Read the MB03 pressure ring under the same gate as all EEPROM operations.
+pub(crate) fn pressure_image(uid: &str) -> Result<Vec<u8>, String> {
+    let (id, gate) = {
+        let r = registry().lock().unwrap();
+        let l = r.links.get(uid).filter(|l| !l.sender.is_closed())
+            .ok_or("Controller not connected")?;
+        let info = l.eeprom_info.as_ref().ok_or("Waiting for EEPROM detection")?;
+        if info.2 != 4096 || info.3 != 3 {
+            return Err("Barograph requires MB03 EEPROM".into());
+        }
+        (l.id, l.gate.clone())
+    };
+    let _guard = gate.try_lock().map_err(|_| "EEPROM busy")?;
+    eeprom_ok(uid, id, "ELOCK")?;
+    let result = (|| {
+        let read_page = |address: usize| -> Result<Vec<u8>, String> {
+            let reply = request(uid, id, &format!("EREAD {address:04X}"))?;
+            if reply.len() != 64 || !reply.is_ascii() {
+                return Err("Invalid EEPROM page".into());
+            }
+            (0..64).step_by(2).map(|i| {
+                u8::from_str_radix(&reply[i..i+2],16)
+                    .map_err(|_| "Invalid EEPROM hex".into())
+            }).collect()
+        };
+        if read_page(0)?.as_slice() != expected_eeprom_header(4096)?.as_slice() {
+            return Err("EEPROM layout changed".into());
+        }
+        let mut data = Vec::with_capacity(1024);
+        for address in (0x0C00..0x1000).step_by(32) {
+            data.extend(read_page(address)?);
+        }
+        Ok(data)
+    })();
+    let end = eeprom_ok(uid, id, "EEND");
+    match (result, end) {
+        (Ok(data), Ok(())) => Ok(data),
+        (Err(error), _) => Err(error),
+        (_, Err(error)) => Err(error),
+    }
+}

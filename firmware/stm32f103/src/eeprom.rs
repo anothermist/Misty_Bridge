@@ -51,31 +51,57 @@ fn read(bus: &mut Bus<'_>, chip: u8, mut address: usize, mut data: &mut [u8]) ->
     Some(())
 }
 
-async fn write(bus: &mut Bus<'_>, chip: u8, mut address: usize, mut data: &[u8]) -> Option<()> {
+async fn update(bus: &mut Bus<'_>, chip: u8, mut address: usize, mut data: &[u8]) -> Option<()> {
     if address.checked_add(data.len())? > SIZE {
         return None;
     }
 
     while !data.is_empty() {
         let count = data.len().min(WRITE_PAGE - address % WRITE_PAGE);
-        let mut packet = [0u8; PAGE + 2];
-
-        if SIZE < 4096 {
-            packet[0] = address as u8;
-            packet[1..1 + count].copy_from_slice(&data[..count]);
-            bus.blocking_write(chip | ((address >> 8) as u8), &packet[..count + 1]).ok()?;
-        } else {
-            packet[..2].copy_from_slice(&(address as u16).to_be_bytes());
-            packet[2..2 + count].copy_from_slice(&data[..count]);
-            bus.blocking_write(chip, &packet[..count + 2]).ok()?;
-        }
-        Timer::after_millis(10).await;
-
         let mut verify = [0u8; PAGE];
+
+        // Read before writing to preserve EEPROM endurance.
         read(bus, chip, address, &mut verify[..count])?;
 
         if verify[..count] != data[..count] {
-            return None;
+            // Trim unchanged bytes from both ends.
+            let first = (0..count)
+                .find(|&i| verify[i] != data[i])?;
+            let last = (0..count)
+                .rfind(|&i| verify[i] != data[i])? + 1;
+
+            let target = address + first;
+            let changed = &data[first..last];
+            let len = changed.len();
+
+            let mut packet = [0u8; PAGE + 2];
+
+            if SIZE < 4096 {
+                packet[0] = target as u8;
+                packet[1..1 + len].copy_from_slice(changed);
+                bus.blocking_write(
+                    chip | ((target >> 8) as u8),
+                    &packet[..len + 1],
+                ).ok()?;
+            } else {
+                packet[..2].copy_from_slice(
+                    &(target as u16).to_be_bytes()
+                );
+                packet[2..2 + len].copy_from_slice(changed);
+                bus.blocking_write(
+                    chip,
+                    &packet[..len + 2],
+                ).ok()?;
+            }
+
+            Timer::after_millis(10).await;
+
+            // Verify the complete requested page segment.
+            read(bus, chip, address, &mut verify[..count])?;
+
+            if verify[..count] != data[..count] {
+                return None;
+            }
         }
 
         address += count;
@@ -261,16 +287,16 @@ pub async fn record_pressure(bus: &mut Bus<'_>, hour: u32, pressure_pa: u32) -> 
         Some(old) if old == block => {
             // Exactly one value per RTC hour, even after a reboot.
             if raw[offset] != 0 { return Some(()); }
-            write(bus,chip,address+offset,&[value]).await?;
+            update(bus,chip,address+offset,&[value]).await?;
         }
         _ => {
             // Invalidate the previous header first. Publish the new block only
             // after its payload has been completely cleared and verified.
-            write(bus,chip,address,&[0;4]).await?;
+            update(bus,chip,address,&[0;4]).await?;
             let mut payload = [0u8;28];
             payload[offset-4] = value;
-            write(bus,chip,address+4,&payload).await?;
-            write(bus,chip,address,&pressure_header(block)).await?;
+            update(bus,chip,address+4,&payload).await?;
+            update(bus,chip,address,&pressure_header(block)).await?;
         }
     }
     Some(())
@@ -353,7 +379,7 @@ pub async fn save_calibration(bus: &mut Bus<'_>, points: crate::calibration::Poi
     let checksum = crc32(&record[..28]);
     record[28..32].copy_from_slice(&checksum.to_le_bytes());
 
-    write(bus, chip, CAL_SLOTS[slot], &record).await?;
+    update(bus, chip, CAL_SLOTS[slot], &record).await?;
 
     (calibration_slot(bus, chip, slot) == Some((generation, points))).then_some(())
 }
@@ -416,7 +442,7 @@ pub async fn save_peripherals(bus: &mut Bus<'_>, settings: PeripheralSettings) -
     raw[16..20].copy_from_slice(&settings.touch_hz.to_le_bytes());
     let crc = crc32(&raw[..28]);
     raw[28..32].copy_from_slice(&crc.to_le_bytes());
-    write(bus, chip, PERIPHERAL_SLOTS[slot], &raw).await?;
+    update(bus, chip, PERIPHERAL_SLOTS[slot], &raw).await?;
     (peripheral_slot(bus, chip, slot) == Some((generation, settings))).then_some(())
 }
 
@@ -456,7 +482,7 @@ pub async fn save_color(bus: &mut Bus<'_>, color: u32) -> Option<()> {
     let checksum = crc32(&record[..8]);
     record[8..12].copy_from_slice(&checksum.to_le_bytes());
 
-    write(bus, chip, COLOR_ADDRESS, &record).await?;
+    update(bus, chip, COLOR_ADDRESS, &record).await?;
 
     (load_color(bus) == Some(color)).then_some(())
 }
@@ -604,7 +630,7 @@ pub async fn save_alarm(bus: &mut Bus<'_>, chip: u8, index: usize, alarm: Alarm)
     let checksum = crc32(&raw[..28]);
     raw[28..32].copy_from_slice(&checksum.to_le_bytes());
     let addr = alarm_address(index, 1 - copy);
-    write(bus, chip, addr, &raw).await?;
+    update(bus, chip, addr, &raw).await?;
     let mut verify = [0u8; 32];
     read(bus, chip, addr, &mut verify)?;
     (decode_alarm(&verify) == Some((generation, alarm))).then_some(())
@@ -853,7 +879,7 @@ pub async fn transfer_command(
                     // A failed write may have modified the chip as well.
                     dirty = true;
                     lease.set(Some((Instant::now() + Duration::from_secs(8), chip, dirty)));
-                    write(bus,chip,address,&data).await?;
+                    update(bus,chip,address,&data).await?;
                 }
                 writeln!(frame,"OK").ok()?;
             }

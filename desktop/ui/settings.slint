@@ -937,6 +937,8 @@ export component SettingsWindow inherits Window {
 
     in-out property <bool> uart-log-mirror: false;
     callback set-uart-log-mirror(bool);
+    in-out property <bool> console-verbose: false;
+    callback set-console-verbose(bool);
 
     property <bool> console-auto-scroll: true;
     in-out property <int> console-transport: 0;
@@ -973,25 +975,167 @@ export component SettingsWindow inherits Window {
     callback schedule-test(int);
 
     in-out property <int> active-page: 0;
+    in-out property <int> barograph-style: 1;
+    in-out property <int> barograph-period: 0;
+    in-out property <int> barograph-unit: 0;
+    in-out property <string> barograph-uid;
+    in property <image> barograph-image;
+    in property <bool> barograph-has-data: false;
+    in property <string> barograph-status: "Waiting for controller";
+    in property <string> barograph-summary;
+    callback barograph-refresh();
 
     VerticalLayout {
-        padding: 8px;
+        padding: 2px;
         spacing: BridgeStyle.gap;
         tabs := HorizontalLayout {
             spacing: BridgeStyle.gap;
             height: 40px;
-            for label[index] in ["General", "IR Remote", "RF 315/433", "Scripts", "Macros", "Schedule", "Home Assistant", "Neuronets", "Peripherals", "Console", "Information"]: Button {
+            for label[index] in ["General", "IR Remote", "RF 315/433", "Scripts", "Macros", "Schedule", "Home Assistant", "Neuronets", "Console", "Sensors", "Peripherals", "Information"]: Button {
                 text: label;
                 preferred-width: 120px;
                 min-width: 90px;
                 horizontal-stretch: 1;
-                primary: root.active-page == (index == 0 ? 0 : index < 6 ? index + 1 : index == 6 ? 1 : index == 7 ? 10 : index == 8 ? 7 : index - 1);
-                clicked => { root.play-key-sound(); root.active-page = (index == 0 ? 0 : index < 6 ? index + 1 : index == 6 ? 1 : index == 7 ? 10 : index == 8 ? 7 : index - 1); }
+                primary: root.active-page == (index == 0 ? 0 : index < 6 ? index + 1 : index == 6 ? 1 : index == 7 ? 10 : index == 8 ? 8 : index == 9 ? 11 : index == 10 ? 7 : 9);
+                clicked => { root.play-key-sound(); root.active-page = (index == 0 ? 0 : index < 6 ? index + 1 : index == 6 ? 1 : index == 7 ? 10 : index == 8 ? 8 : index == 9 ? 11 : index == 10 ? 7 : 9); }
             }
         }
         Rectangle {
             vertical-stretch: 1;
             clip: true;
+        Rectangle {
+            visible: root.active-page == 11;
+            width: parent.width;
+            height: parent.height;
+
+            VerticalLayout {
+                width: parent.width;
+                height: parent.height;
+                padding: 4px;
+                padding-top: BridgeStyle.page-top-padding;
+                spacing: BridgeStyle.vertical-gap;
+
+                BridgeHeader {
+                    height: BridgeStyle.header-height;
+                    Text {
+                        x: 8px;
+                        height: parent.height;
+                        text: "Local Sensors";
+                        vertical-alignment: center;
+                        font-size: 16px;
+                        font-weight: 600;
+                    }
+                }
+
+                for item in root.firmware-rows: BridgeRow {
+                    height: BridgeStyle.row-height;
+                    HorizontalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        padding: 6px;
+                        Button {
+                            text: item.uid;
+                            preferred-width: 0px;
+                            horizontal-stretch: 2;
+                            enabled: item.connected;
+                            primary: false;
+                            clicked => { root.barograph-uid = item.uid; }
+                        }
+                        for value[i] in ["BME280", item.bme-address, item.bme-temperature, item.bme-humidity, item.bme-pressure, item.bme-status]: Text {
+                            text: value;
+                            preferred-width: 0px;
+                            horizontal-stretch: 1;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    height: BridgeStyle.row-height;
+                    spacing: BridgeStyle.gap;
+
+                    BridgeHeader {
+                        horizontal-stretch: 1;
+                        Text {
+                            x: 8px;
+                            height: parent.height;
+                            text: "Barograph";
+                            vertical-alignment: center;
+                            font-size: 16px;
+                            font-weight: 600;
+                        }
+                    }
+
+                    for label[index] in ["Minimal Line", "Gradient Area", "Scientific", "Pressure Trend"]: Button {
+                        width: 150px;
+                        text: label;
+                        primary: root.barograph-style == index;
+                        clicked => {
+                            root.play-key-sound();
+                            root.barograph-style = index;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    height: BridgeStyle.row-height;
+                    spacing: BridgeStyle.gap;
+                    for label[index] in ["24h", "3d", "7d", "30d", "All"]: Button {
+                        width: 70px;
+                        text: label;
+                        primary: root.barograph-period == index;
+                        clicked => { root.barograph-period = index; }
+                    }
+                    for label[index] in ["hPa", "mmHg"]: Button {
+                        width: 80px;
+                        text: label;
+                        primary: root.barograph-unit == index;
+                        clicked => { root.barograph-unit = index; }
+                    }
+                    Button {
+                        width: 90px;
+                        text: "Refresh";
+                        clicked => { root.barograph-refresh(); }
+                    }
+                    Text {
+                        text: root.barograph-summary;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: root.barograph-status;
+                        vertical-alignment: center;
+                        color: #aaaaaa;
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-width: 1px;
+                    border-color: #404040;
+                    border-radius: 4px;
+                    clip: true;
+                    Image {
+                        visible: root.barograph-has-data;
+                        x: 4px; y: 4px;
+                        width: parent.width - 8px;
+                        height: parent.height - 8px;
+                        source: root.barograph-image;
+                        image-fit: fill;
+                    }
+                    Text {
+                        visible: !root.barograph-has-data;
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.barograph-status;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        color: #808080;
+                    }
+                }
+            }
+        }
+
         Rectangle {
             visible: root.active-page == 0;
             width: parent.width;
@@ -1679,6 +1823,15 @@ export component SettingsWindow inherits Window {
                                 padding-left: 10px;
                                 padding-right: 10px;
                                 spacing: BridgeStyle.gap;
+                                Button {
+                                    width: 100px;
+                                    text: "Verbose";
+                                    primary: root.console-verbose;
+                                    clicked => {
+                                        root.console-verbose = !root.console-verbose;
+                                        root.set-console-verbose(root.console-verbose);
+                                    }
+                                }
                                 Text {
                                     text: "Mirror log";
                                     vertical-alignment: center;

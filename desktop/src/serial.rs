@@ -41,6 +41,7 @@ enum Command {
     SetControllerEnabled(String, bool),
     FirmwareUpdate(String),
     SetUartLogMirror(bool),
+    SetConsoleVerbose(bool),
     MonitorConnect(String, u32),
     MonitorDisconnect,
     MonitorSend(String),
@@ -113,16 +114,18 @@ fn model(values: Vec<String>) -> ModelRc<SharedString> {
 #[derive(Default)]
 struct ConsoleLog {
     lines: VecDeque<String>,
+    normal: VecDeque<String>,
     pending: VecDeque<String>,
 }
 
 impl ConsoleLog {
-    fn iter(&self) -> impl Iterator<Item = &String> {
-        self.lines.iter()
+    fn iter(&self, verbose: bool) -> impl Iterator<Item = &String> {
+        if verbose { &self.lines } else { &self.normal }.iter()
     }
 
     fn clear(&mut self) {
         self.lines.clear();
+        self.normal.clear();
         self.pending.clear();
     }
 }
@@ -136,7 +139,28 @@ fn append(log: &mut ConsoleLog, line: String) {
 
     let reflected = message.starts_with("RX >") && message.contains("[Bridge Log] ");
 
-    if !reflected && !message.starts_with("UART MIRROR ERROR >") {
+    let service_noise = [
+        "TX > PUBLIC ROW ",
+        "RX > OK PUBLIC",
+        "TX > HA STATUS ",
+        "RX > OK HA STATUS",
+        "TX > AI STATUS ",
+        "RX > OK AI STATUS",
+        "TX > STATS ",
+        "RX > OK STATS",
+        "TX > BUZZER STOP",
+        "RX > OK BUZZER STOP",
+    ].iter().any(|prefix| message.starts_with(*prefix));
+
+    if !reflected && !service_noise {
+        log.normal.push_back(line.clone());
+        while log.normal.len() > LOG_LIMIT {
+            log.normal.pop_front();
+        }
+    }
+
+    if !reflected && !service_noise
+        && !message.starts_with("UART MIRROR ERROR >") {
         log.pending.push_back(line.clone());
 
         while log.pending.len() > LOG_LIMIT {
@@ -803,6 +827,13 @@ pub fn setup(
         std::fs::read_to_string(&mirror_file).is_ok_and(|value| value.trim() == "true");
 
     window.set_uart_log_mirror(mirror_enabled);
+    crate::barograph::setup(&window);
+
+    let mut console_verbose = false;
+    let sender = tx.clone();
+    window.on_set_console_verbose(move |enabled| {
+        let _ = sender.send(Command::SetConsoleVerbose(enabled));
+    });
 
     let sender = tx.clone();
     window.on_set_uart_log_mirror(move |enabled| {
@@ -1495,6 +1526,10 @@ pub fn setup(
                             None
                         }
 
+                        Command::SetConsoleVerbose(enabled) => {
+                            console_verbose = enabled;
+                            None
+                        }
                         Command::SetUartLogMirror(enabled) => {
                             mirror_enabled = enabled;
                             log.pending.clear();
@@ -2235,6 +2270,9 @@ pub fn setup(
                                 }
 
                                 match line.as_str() {
+                                    "RX > OK RTC SET" => {
+                                        session.rtc_poll = None;
+                                    }
                                     "RX > RTC DS3231 READY" => {
                                         session.rtc_status = Some(("Detected", Instant::now()));
                                     }
@@ -2855,7 +2893,7 @@ pub fn setup(
                 ));
             }
 
-            let text = log.iter()
+            let text = log.iter(console_verbose)
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join("\n");

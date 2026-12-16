@@ -14,6 +14,7 @@ mod public_ip;
 mod pc;
 mod scripts;
 mod serial;
+mod barograph;
 mod telemetry;
 mod tray_actions;
 
