@@ -1074,7 +1074,7 @@ export component SettingsWindow inherits Window {
 
                         for label[index] in (root.ha-history-entity == ""
                             ? ["3h", "6h", "12h", "24h", "2d", "3d", "7d", "14d", "20d", "30d", "All"]
-                            : ["15m", "30m", "1h", "3h", "6h", "12h", "24h", "2d", "3d", "7d", "14d", "20d", "30d", "60d", "90d", "180d", "1y"]): Button {
+                            : ["3h", "6h", "12h", "24h", "2d", "3d", "7d", "14d", "20d", "30d", "60d", "90d", "180d", "1y"]): Button {
 
                             property <int> period-id: index == 0 ? 9
                                 : index == 1 ? 5
@@ -1091,12 +1091,12 @@ export component SettingsWindow inherits Window {
                             text: label;
                             primary: root.ha-history-entity == ""
                                 ? root.barograph-period == self.period-id
-                                : root.ha-history-period == index;
+                                : root.ha-history-period == index + 3;
                             clicked => { root.play-key-sound();
                                 if root.ha-history-entity == "" {
                                     root.barograph-period = self.period-id;
                                 } else {
-                                    root.ha-history-period = index;
+                                    root.ha-history-period = index + 3;
                                 }
                             }
                         }
