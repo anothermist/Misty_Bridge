@@ -16,6 +16,7 @@ mod pc;
 mod scripts;
 mod serial;
 mod barograph;
+mod local_bme_history;
 mod telemetry;
 mod tray_actions;
 

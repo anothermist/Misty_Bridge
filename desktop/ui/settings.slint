@@ -49,6 +49,12 @@ export struct HaActionRow {
     available: bool,
 }
 
+export struct SensorChartStats {
+    samples: string,
+    minimum: string,
+    maximum: string,
+}
+
 export struct HaSensorRow {
     server: string,
     entity: string,
@@ -985,7 +991,7 @@ export component SettingsWindow inherits Window {
     in property <image> ha-history-image;
     in property <bool> ha-history-has-data: false;
     in property <string> ha-history-status;
-    in property <string> ha-history-summary;
+    in property <SensorChartStats> ha-history-summary;
     callback ha-history-refresh();
     in-out property <int> sensors-ha-view: 1;
     in property <[HaSensorRow]> sensors-panel-favorites;
@@ -996,6 +1002,7 @@ export component SettingsWindow inherits Window {
     in-out property <int> barograph-period: 0;
     in-out property <int> barograph-unit: 0;
     in-out property <string> barograph-uid;
+    in-out property <int> local-bme-sensor: 0;
     in property <string> local-bme-model: "—";
     in property <string> local-bme-temperature: "—";
     in property <string> local-bme-humidity: "—";
@@ -1003,8 +1010,13 @@ export component SettingsWindow inherits Window {
     in property <image> barograph-image;
     in property <bool> barograph-has-data: false;
     in property <string> barograph-status: "Waiting for controller";
-    in property <string> barograph-summary;
+    in property <SensorChartStats> barograph-summary;
     callback barograph-refresh();
+
+    property <SensorChartStats> sensor-chart-stats:
+        root.ha-history-entity == ""
+        ? root.barograph-summary
+        : root.ha-history-summary;
 
     VerticalLayout {
         padding: 2px;
@@ -1047,24 +1059,15 @@ export component SettingsWindow inherits Window {
                     HorizontalLayout {
                         height: BridgeStyle.row-height;
                         spacing: BridgeStyle.gap;
-                        for label[index] in ["Minimal Line", "Gradient Area", "Scientific", "Pressure Trend"]: Button {
-                            width: (tabs.width - 11 * BridgeStyle.gap) / 12;
+                        for label[index] in ["Minimal Line", "Gradient Area", "Scientific", "Pressure Trend", "Spectrum", "Thermal Gradient", "Pressure Zones"]: Button {
+                            horizontal-stretch: 1;
+                            preferred-width: 0px;
+                            min-width: 0px;
                             text: label;
                             primary: root.barograph-style == index;
                             clicked => {
                                 root.play-key-sound();
                                 root.barograph-style = index;
-                            }
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        Button {
-                            width: 140px;
-                            text: "Barograph";
-                            primary: root.ha-history-entity == "";
-                            clicked => {
-                                root.play-key-sound();
-                                root.ha-rename-open = false;
-                                root.ha-history-entity = "";
                             }
                         }
                     }
@@ -1087,7 +1090,7 @@ export component SettingsWindow inherits Window {
                                 : index == 8 ? 8
                                 : index == 9 ? 3 : 4;
 
-                            width: label == "180d" ? 60px : 48px;
+                            width: 56px;
                             text: label;
                             primary: root.ha-history-entity == ""
                                 ? root.barograph-period == self.period-id
@@ -1101,33 +1104,87 @@ export component SettingsWindow inherits Window {
                             }
                         }
 
-                        Text {
-                            text: root.ha-history-entity == ""
-                                ? root.barograph-summary
-                                : root.ha-history-summary;
-                            vertical-alignment: center;
-                            horizontal-alignment: center;
-                            font-size: 14px;
+                        HorizontalLayout {
+                            height: BridgeStyle.row-height;
                             horizontal-stretch: 1;
                             min-width: 0px;
                             preferred-width: 0px;
-                            overflow: elide;
+                            spacing: 4px;
+                            alignment: center;
+
+                            for label[index] in ["Samples", "Min", "Max"]: stat-cell := BridgeCell {
+                                min-width: 0px;
+                                preferred-width: 112px;
+                                max-width: 144px;
+                                horizontal-stretch: 1;
+                                clip: true;
+
+                                property <string> stat-value:
+                                    index == 0 ? root.sensor-chart-stats.samples
+                                    : index == 1 ? root.sensor-chart-stats.minimum
+                                    : root.sensor-chart-stats.maximum;
+
+                                Text {
+                                    y: 1px;
+                                    width: parent.width;
+                                    height: 13px;
+                                    text: label;
+                                    color: #999999;
+                                    font-size: 11px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    x: 4px;
+                                    y: 14px;
+                                    width: parent.width - 8px;
+                                    height: 21px;
+                                    text: stat-cell.stat-value == ""
+                                        ? "—" : stat-cell.stat-value;
+                                    font-size: 15px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
                         }
 
-                        if root.ha-history-entity == "": Button {
-                            width: 68px;
-                            text: "hPa";
-                            primary: root.barograph-unit == 0;
-                            clicked => { root.play-key-sound(); root.barograph-unit = 0; }
+                        if root.ha-history-entity == ""
+                            && root.local-bme-sensor != 2: Button {
+                            width: 76px;
+                            text: root.local-bme-sensor == 1 ? "°C" : "hPa";
+                            primary: (root.local-bme-sensor == 1
+                                ? root.ha-history-unit
+                                : root.barograph-unit) == 0;
+                            clicked => {
+                                root.play-key-sound();
+                                if root.local-bme-sensor == 1 {
+                                    root.ha-history-unit = 0;
+                                } else {
+                                    root.barograph-unit = 0;
+                                }
+                            }
                         }
-                        if root.ha-history-entity == "": Button {
-                            width: 68px;
-                            text: "mmHg";
-                            primary: root.barograph-unit == 1;
-                            clicked => { root.play-key-sound(); root.barograph-unit = 1; }
+                        if root.ha-history-entity == ""
+                            && root.local-bme-sensor != 2: Button {
+                            width: 76px;
+                            text: root.local-bme-sensor == 1 ? "°F" : "mmHg";
+                            primary: (root.local-bme-sensor == 1
+                                ? root.ha-history-unit
+                                : root.barograph-unit) == 1;
+                            clicked => {
+                                root.play-key-sound();
+                                if root.local-bme-sensor == 1 {
+                                    root.ha-history-unit = 1;
+                                } else {
+                                    root.barograph-unit = 1;
+                                }
+                            }
                         }
                         if root.ha-history-entity != "" && root.ha-history-unit-kind != 0: Button {
-                            width: 68px;
+                            width: 76px;
                             text: root.ha-history-unit-kind == 1 ? "°C" : "hPa";
                             primary: (root.ha-history-unit-kind == 1
                                 ? root.ha-history-unit
@@ -1141,7 +1198,7 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         if root.ha-history-entity != "" && root.ha-history-unit-kind != 0: Button {
-                            width: 68px;
+                            width: 76px;
                             text: root.ha-history-unit-kind == 1 ? "°F" : "mmHg";
                             primary: (root.ha-history-unit-kind == 1
                                 ? root.ha-history-unit
@@ -1193,7 +1250,7 @@ export component SettingsWindow inherits Window {
                         spacing: BridgeStyle.gap;
 
                         Button {
-                            width: 88px;
+                            width: (550px - 4 * BridgeStyle.gap) / 5;
                             text: "Add";
                             clicked => {
                                 root.play-key-sound();
@@ -1202,41 +1259,116 @@ export component SettingsWindow inherits Window {
                             }
                         }
 
-                        BridgeSensorValue {
-                            width: 114px;
+                        Rectangle {
+                            width: (550px - 4 * BridgeStyle.gap) / 5;
+                            height: BridgeStyle.row-height;
                             clip: true;
-                            value: root.sensor-display-value(
-                                root.local-bme-temperature,
-                                root.ha-history-unit,
-                                root.barograph-unit
-                            );
-                            value-color: #ff9f43;
+                            property <bool> selected:
+                                root.ha-history-entity == ""
+                                && root.local-bme-sensor == 1;
+
+                            Button {
+                                width: parent.width;
+                                height: parent.height;
+                                text: "";
+                                primary: parent.selected;
+                                clicked => {
+                                    root.play-key-sound();
+                                    root.ha-rename-open = false;
+                                    root.local-bme-sensor = 1;
+                                    root.ha-history-entity = "";
+                                }
+                            }
+
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: root.sensor-display-value(
+                                    root.local-bme-temperature,
+                                    root.ha-history-unit,
+                                    root.barograph-unit
+                                );
+                                color: parent.selected ? #151515 : #ff9f43;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                font-size: 15px;
+                            }
                         }
 
-                        BridgeSensorValue {
-                            width: 114px;
+                        Rectangle {
+                            width: (550px - 4 * BridgeStyle.gap) / 5;
+                            height: BridgeStyle.row-height;
                             clip: true;
-                            value: root.sensor-display-value(
-                                root.local-bme-humidity,
-                                root.ha-history-unit,
-                                root.barograph-unit
-                            );
-                            value-color: #5294e2;
+                            property <bool> selected:
+                                root.ha-history-entity == ""
+                                && root.local-bme-sensor == 2;
+
+                            Button {
+                                width: parent.width;
+                                height: parent.height;
+                                text: "";
+                                primary: parent.selected;
+                                clicked => {
+                                    root.play-key-sound();
+                                    root.ha-rename-open = false;
+                                    root.local-bme-sensor = 2;
+                                    root.ha-history-entity = "";
+                                }
+                            }
+
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: root.sensor-display-value(
+                                    root.local-bme-humidity,
+                                    root.ha-history-unit,
+                                    root.barograph-unit
+                                );
+                                color: parent.selected ? #151515 : #5294e2;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                font-size: 15px;
+                            }
                         }
 
-                        BridgeSensorValue {
-                            width: 114px;
+                        Rectangle {
+                            width: (550px - 4 * BridgeStyle.gap) / 5;
+                            height: BridgeStyle.row-height;
                             clip: true;
-                            value: root.sensor-display-value(
-                                root.local-bme-pressure,
-                                root.ha-history-unit,
-                                root.barograph-unit
-                            );
-                            value-color: #33d17a;
+                            property <bool> selected:
+                                root.ha-history-entity == ""
+                                && root.local-bme-sensor == 0;
+
+                            Button {
+                                width: parent.width;
+                                height: parent.height;
+                                text: "";
+                                primary: parent.selected;
+                                clicked => {
+                                    root.play-key-sound();
+                                    root.ha-rename-open = false;
+                                    root.local-bme-sensor = 0;
+                                    root.ha-history-entity = "";
+                                }
+                            }
+
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: root.sensor-display-value(
+                                    root.local-bme-pressure,
+                                    root.ha-history-unit,
+                                    root.barograph-unit
+                                );
+                                color: parent.selected ? #151515 : #33d17a;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                font-size: 15px;
+                            }
                         }
 
                         Text {
-                            width: 88px;
+                            width: (550px - 4 * BridgeStyle.gap) / 5;
                             text: root.local-bme-model;
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -5961,7 +6093,7 @@ export component SettingsWindow inherits Window {
 
                         BridgeSensorValue {
                             width: 150px;
-                            value: item.bme-temperature;
+                            value: root.sensor-display-value(item.bme-temperature, 0, 0);
                             value-color: #ff9f43;
                         }
 

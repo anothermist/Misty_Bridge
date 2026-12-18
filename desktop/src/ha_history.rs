@@ -58,7 +58,7 @@ fn unit_kind(unit: &str) -> i32 {
 }
 
 fn chart_in_unit(h: &History, style: i32, unit: i32)
-    -> Option<(String, String)>
+    -> Option<(String, crate::SensorChartStats)>
 {
     let (target, scale, offset) = match h.unit.as_str() {
         "°C" if unit == 1 => ("°F", 1.8, 32.0),
@@ -98,7 +98,7 @@ fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
 
-fn chart(h: &History, style: i32) -> Option<(String, String)> {
+fn chart(h: &History, style: i32) -> Option<(String, crate::SensorChartStats)> {
     let values: Vec<f64> = h.points.iter().filter_map(|p| p.1).collect();
     if values.is_empty() { return None; }
     let min = values.iter().copied().fold(f64::INFINITY, f64::min);
@@ -108,6 +108,11 @@ fn chart(h: &History, style: i32) -> Option<(String, String)> {
     let power = 10f64.powf(desired.log10().floor());
     let step = [1.0, 2.0, 5.0, 10.0].into_iter().map(|n| n * power)
         .find(|n| *n >= desired).unwrap_or(10.0 * power);
+    let step = if unit_kind(&h.unit) == 1 {
+        step.max(0.1)
+    } else {
+        step
+    };
     let (low, high, ticks) = if h.binary { (-0.12, 1.12, 1usize) } else {
         let low = ((min - step * 0.2) / step).floor() * step;
         let high = (((max + step * 0.2) / step).ceil() * step).max(low + 2.0 * step);
@@ -118,6 +123,17 @@ fn chart(h: &History, style: i32) -> Option<(String, String)> {
     let x = |t:i64| left+(t-h.start) as f64/(h.end-h.start).max(1) as f64*(right-left);
     let y = |v:f64| bottom-(v-low)/(high-low)*(bottom-top);
     let mut svg = String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="660" viewBox="0 0 1600 660"><defs><linearGradient id="area" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e59aef" stop-opacity=".40"/><stop offset="100%" stop-color="#e59aef" stop-opacity=".02"/></linearGradient></defs><g font-family="sans-serif" font-size="16" fill="#aaaaaa">"##);
+    let pressure_scale = match h.unit.as_str() {
+        "hPa" | "mbar" => Some(1.0),
+        "mmHg" => Some(0.750061683),
+        "Pa" => Some(100.0),
+        "kPa" => Some(0.1),
+        _ => None,
+    };
+    crate::barograph::chart_palette(
+        &mut svg, style, (left,right,top,bottom),
+        low, high, pressure_scale);
+    let ink = crate::barograph::chart_ink(style);
     let _ = write!(svg, r#"<text x="12" y="20">{}</text>"#, escape(&h.unit));
     if style == 2 {
         for i in 0..=48 {
@@ -182,27 +198,43 @@ fn chart(h: &History, style: i32) -> Option<(String, String)> {
             h.points.iter().find(|p| p.0 > last.0 && p.1.is_none()).map_or(h.end, |p| p.0)
         } else { last.0 };
         if h.binary { let _ = write!(path,"H{:.2} ",x(last_t)); }
-        if style == 1 && (run.len()>1 || h.binary) {
-            let _ = write!(svg,r#"<path d="{path} L{} {bottom} L{} {bottom} Z" fill="url(#area)"/>"#,x(last_t),x(run[0].0));
+        if run.len()>1 || h.binary {
+            crate::barograph::chart_area(
+                &mut svg, style, &path,
+                x(run[0].0), x(last_t), bottom);
         }
         if style == 3 {
             for pair in run.windows(2) {
                 let a=pair[0]; let b=pair[1]; let av=a.1.unwrap(); let bv=b.1.unwrap();
                 let color = if bv>av { "#55c990" } else if bv<av { "#e37575" } else { ACCENT };
                 if h.binary {
-                    let _=write!(svg,r#"<path d="M{} {} H{}" fill="none" stroke="{ACCENT}" stroke-width="2"/><path d="M{} {} V{}" fill="none" stroke="{color}" stroke-width="2"/>"#,x(a.0),y(av),x(b.0),x(b.0),y(av),y(bv));
+                    let _=write!(svg,r#"<path d="M{} {} H{}" fill="none" stroke="{ink}" stroke-width="2"/><path d="M{} {} V{}" fill="none" stroke="{color}" stroke-width="2"/>"#,x(a.0),y(av),x(b.0),x(b.0),y(av),y(bv));
                 } else {
                     let _=write!(svg,r#"<path d="M{} {} L{} {}" fill="none" stroke="{color}" stroke-width="2.5" stroke-linecap="round"/>"#,x(a.0),y(av),x(b.0),y(bv));
                 }
             }
-            if h.binary { let _=write!(svg,r#"<path d="M{} {} H{}" stroke="{ACCENT}" stroke-width="2"/>"#,x(last.0),y(last.1.unwrap()),x(last_t)); }
-        } else { let _=write!(svg,r#"<path d="{path}" fill="none" stroke="{ACCENT}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>"#); }
+            if h.binary { let _=write!(svg,r#"<path d="M{} {} H{}" stroke="{ink}" stroke-width="2"/>"#,x(last.0),y(last.1.unwrap()),x(last_t)); }
+        } else { let _=write!(svg,r#"<path d="{path}" fill="none" stroke="{ink}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>"#); }
         if style == 2 || run.len()==1 {
-            for &(t,v) in run { let _=write!(svg,r#"<circle cx="{}" cy="{}" r="3" fill="{ACCENT}"/>"#,x(t),y(v.unwrap())); }
+            for &(t,v) in run { let _=write!(svg,r#"<circle cx="{}" cy="{}" r="3" fill="{ink}"/>"#,x(t),y(v.unwrap())); }
         }
     }
     svg.push_str("</g></svg>");
-    let summary = if h.binary { format!("{} recorded states",values.len()) } else { format!("{} samples  |  Min {:.3}  |  Max {:.3} {}",values.len(),min,max,h.unit) };
+    let digits = if unit_kind(&h.unit) == 1 { 1 } else { 3 };
+
+    let format_value = |value: f64| -> slint::SharedString {
+        if h.binary {
+            return if value == 0.0 { "Off" } else { "On" }.into();
+        }
+
+        format!("{value:.digits$} {}", h.unit).trim().into()
+    };
+
+    let summary = crate::SensorChartStats {
+        samples: values.len().to_string().into(),
+        minimum: format_value(min),
+        maximum: format_value(max),
+    };
     Some((svg,summary))
 }
 
@@ -242,7 +274,7 @@ fn tick(w:&SettingsWindow,s:&mut State, runtime:&Handle, manager:&Arc<Manager>) 
     if s.key.as_ref()!=Some(&key) {
         s.cancel(); s.key=Some(key); s.history=None; s.attempted=None; s.style=None;
         w.set_ha_history_unit_kind(0);
-        w.set_ha_history_has_data(false); w.set_ha_history_summary("".into());
+        w.set_ha_history_has_data(false); w.set_ha_history_summary(Default::default());
         w.set_ha_history_status("Loading history...".into());
     }
     let result=s.pending.as_mut().and_then(|(_,rx)|match rx.try_recv(){
@@ -285,10 +317,10 @@ fn tick(w:&SettingsWindow,s:&mut State, runtime:&Handle, manager:&Arc<Manager>) 
         if let Some(history)=s.history.as_ref() {
             match chart_in_unit(history,style.0,style.1) {
                 Some((svg,summary))=>match slint::Image::load_from_svg_data(svg.as_bytes()) {
-                    Ok(image)=>{w.set_ha_history_image(image); w.set_ha_history_has_data(true); w.set_ha_history_summary(summary.into());}
+                    Ok(image)=>{w.set_ha_history_image(image); w.set_ha_history_has_data(true); w.set_ha_history_summary(summary);}
                     Err(_)=>{w.set_ha_history_has_data(false); w.set_ha_history_status("Chart rendering failed".into());}
                 },
-                None=>{w.set_ha_history_has_data(false); w.set_ha_history_summary("".into()); w.set_ha_history_status("No numeric or binary history in selected period".into());}
+                None=>{w.set_ha_history_has_data(false); w.set_ha_history_summary(Default::default()); w.set_ha_history_status("No numeric or binary history in selected period".into());}
             }
         }
     }
@@ -308,7 +340,7 @@ pub(crate) fn setup(w:&SettingsWindow, runtime:Handle, manager:Arc<Manager>) {
         if let Some(w)=weak.upgrade() {
             let key=(w.get_ha_history_server().to_string(),w.get_ha_history_entity().to_string(),w.get_ha_history_period().clamp(0,16));
             if s.key.as_ref()!=Some(&key) {
-                w.set_ha_history_has_data(false); w.set_ha_history_summary("".into()); w.set_ha_history_status("Loading history...".into());
+                w.set_ha_history_has_data(false); w.set_ha_history_summary(Default::default()); w.set_ha_history_status("Loading history...".into());
             }
         }
     });
@@ -323,7 +355,7 @@ mod tests {
         let start=1704067200;
         let h=decode(&json!([[{"entity_id":"sensor.test","state":"23.25","last_changed":"2024-01-01T00:00:00Z","attributes":{"unit_of_measurement":"°C"}},{"state":"unavailable","last_changed":"2024-01-01T01:00:00Z"},{"state":"24.5","last_changed":"2024-01-01T02:00:00Z"}]]),"sensor.test","",start,start+86400).unwrap();
         assert_eq!(h.points,vec![(start,Some(23.25)),(start+3600,None),(start+7200,Some(24.5))]);
-        for style in 0..4 {let (svg,_)=chart(&h,style).unwrap(); assert_eq!(svg.matches("<circle ").count(),2);}
+        for style in 0..7 {let (svg,_)=chart(&h,style).unwrap(); assert_eq!(svg.matches("<circle ").count(),2);}
     }
     #[test]
     fn binary_and_empty_history() {
@@ -332,4 +364,24 @@ mod tests {
         assert!(h.binary); assert!(chart(&h,1).unwrap().0.contains(">On</text>"));
         let h=decode(&json!([]),"sensor.test","",start,start+86400).unwrap(); assert!(chart(&h,0).is_none());
     }
+}
+
+
+pub(crate) fn local_chart(
+    points: Vec<(i64, Option<f64>)>,
+    start: i64,
+    end: i64,
+    unit: &str,
+    style: i32,
+    temperature_unit: i32,
+) -> Option<(String, crate::SensorChartStats)> {
+    chart_in_unit(
+        &History {
+            start, end, points,
+            unit: unit.to_owned(),
+            binary: false,
+        },
+        style,
+        temperature_unit,
+    )
 }

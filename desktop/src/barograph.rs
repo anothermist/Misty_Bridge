@@ -47,7 +47,125 @@ fn label(hour: i64, format: &str) -> String {
 fn unit_value(p: f64, unit: i32) -> f64 {
     if unit == 1 { p * 0.750061683 } else { p }
 }
-fn chart(points: &[Point], style: i32, period: i32, unit: i32, now: i64) -> Option<(String, String)> {
+
+pub(crate) fn chart_palette(
+    svg: &mut String,
+    style: i32,
+    bounds: (f64, f64, f64, f64),
+    low: f64,
+    high: f64,
+    pressure_scale: Option<f64>,
+) {
+    let (left, right, top, bottom) = bounds;
+    let y = |v: f64| bottom - (v-low)/(high-low)*(bottom-top);
+
+    if style == 4 || style == 5 {
+        let start = pressure_scale.map_or(high, |s| 1020.0*s);
+        let end = pressure_scale.map_or(low, |s| 980.0*s);
+
+        let _ = write!(svg, r##"
+<defs>
+<linearGradient id="spectrum" gradientUnits="userSpaceOnUse"
+ x1="0" x2="0" y1="{}" y2="{}">
+ <stop offset="0%" stop-color="#52df94"/>
+ <stop offset="37.5%" stop-color="#23bdde"/>
+ <stop offset="62.5%" stop-color="#666cff"/>
+ <stop offset="100%" stop-color="#b846e8"/>
+</linearGradient>
+<linearGradient id="thermal" gradientUnits="userSpaceOnUse"
+ x1="{left}" x2="{right}" y1="0" y2="0">
+ <stop offset="0%" stop-color="#ffca4b"/>
+ <stop offset="30%" stop-color="#ff8b42"/>
+ <stop offset="60%" stop-color="#f44e82"/>
+ <stop offset="100%" stop-color="#8956fa"/>
+</linearGradient>
+<linearGradient id="fade" gradientUnits="userSpaceOnUse"
+ x1="0" x2="0" y1="{top}" y2="{bottom}">
+ <stop offset="0%" stop-color="#ffffff"/>
+ <stop offset="100%" stop-color="#000000"/>
+</linearGradient>
+<mask id="area-fade" maskUnits="userSpaceOnUse"
+ x="{left}" y="{top}" width="{}" height="{}">
+ <rect x="{left}" y="{top}" width="{}" height="{}"
+ fill="url(#fade)"/>
+</mask>
+</defs>
+"##, y(start), y(end), right-left, bottom-top,
+     right-left, bottom-top);
+    }
+
+    if style == 6 {
+        let thresholds = match pressure_scale {
+            Some(s) => [990.0*s, 1000.0*s, 1010.0*s, 1020.0*s],
+            None => [
+                low+(high-low)*0.2,
+                low+(high-low)*0.4,
+                low+(high-low)*0.6,
+                low+(high-low)*0.8,
+            ],
+        };
+
+        let limits = [
+            low,
+            thresholds[0].clamp(low, high),
+            thresholds[1].clamp(low, high),
+            thresholds[2].clamp(low, high),
+            thresholds[3].clamp(low, high),
+            high,
+        ];
+
+        let colors = [
+            "#612b67",
+            "#343c80",
+            "#205d80",
+            "#19695f",
+            "#286c45",
+        ];
+
+        for i in 0..5 {
+            let yy = y(limits[i+1]);
+            let height = y(limits[i])-yy;
+            if height > 0.0 {
+                let _ = write!(svg,
+                    r#"<rect x="{left}" y="{yy}" width="{}" height="{height}" fill="{}" fill-opacity="0.35"/>"#,
+                    right-left, colors[i]);
+            }
+        }
+    }
+}
+
+pub(crate) fn chart_ink(style: i32) -> &'static str {
+    match style {
+        4 => "url(#spectrum)",
+        5 => "url(#thermal)",
+        6 => "#eeeeff",
+        _ => ACCENT,
+    }
+}
+
+pub(crate) fn chart_area(
+    svg: &mut String,
+    style: i32,
+    path: &str,
+    first: f64,
+    last: f64,
+    bottom: f64,
+) {
+    match style {
+        1 => {
+            let _ = write!(svg,
+                r#"<path d="{path} L{last} {bottom} L{first} {bottom} Z" fill="url(#area)"/>"#);
+        }
+        4 | 5 => {
+            let ink = chart_ink(style);
+            let _ = write!(svg,
+                r#"<path d="{path} L{last} {bottom} L{first} {bottom} Z" fill="{ink}" fill-opacity="0.65" mask="url(#area-fade)"/>"#);
+        }
+        _ => {}
+    }
+}
+
+fn chart(points: &[Point], style: i32, period: i32, unit: i32, now: i64) -> Option<(String, crate::SensorChartStats)> {
     let span = match period { 1 => 72, 2 => 168, 3 => 720, 4 => 896, 5 => 6, 6 => 12, 7 => 336, 8 => 480, 9 => 3, 10 => 48, _ => 24 };
     let mut start = now - span + 1;
     if period == 4 {
@@ -67,6 +185,9 @@ fn chart(points: &[Point], style: i32, period: i32, unit: i32, now: i64) -> Opti
     let x = |h: i64| left + (h - start) as f64 / (now - start).max(1) as f64 * (right-left);
     let y = |p: u16| bottom - (f64::from(p)-low)/(high-low)*(bottom-top);
     let mut svg = String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="660" viewBox="0 0 1600 660"><defs><linearGradient id="area" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e59aef" stop-opacity=".40"/><stop offset="100%" stop-color="#e59aef" stop-opacity=".02"/></linearGradient></defs><g font-family="sans-serif" font-size="16" fill="#aaaaaa">"##);
+    chart_palette(&mut svg, style,
+        (left, right, top, bottom), low, high, Some(1.0));
+    let ink = chart_ink(style);
     let suffix = if unit == 1 { "mmHg" } else { "hPa" };
     let _ = write!(svg, r#"<text x="12" y="20">{suffix}</text>"#);
     let ticks = ((high-low)/step).round() as usize;
@@ -98,8 +219,9 @@ fn chart(points: &[Point], style: i32, period: i32, unit: i32, now: i64) -> Opti
         for (i, &(h,p)) in run.iter().enumerate() {
             let _ = write!(path, "{} {:.2} {:.2} ", if i==0 { 'M' } else { 'L' }, x(h), y(p));
         }
-        if style == 1 && run.len() > 1 {
-            let _ = write!(svg, r#"<path d="{path} L{} {bottom} L{} {bottom} Z" fill="url(#area)"/>"#, x(run.last().unwrap().0), x(run[0].0));
+        if run.len() > 1 {
+            chart_area(&mut svg, style, &path,
+                x(run[0].0), x(run.last().unwrap().0), bottom);
         }
         if style == 3 {
             for pair in run.windows(2) {
@@ -112,16 +234,20 @@ fn chart(points: &[Point], style: i32, period: i32, unit: i32, now: i64) -> Opti
                 let _ = write!(svg, r#"<path d="M{} {} L{} {}" fill="none" stroke="{color}" stroke-width="2.5" stroke-linecap="round"/>"#, x(a.0), y(a.1), x(b.0), y(b.1));
             }
         } else {
-            let _ = write!(svg, r#"<path d="{path}" fill="none" stroke="{ACCENT}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>"#);
+            let _ = write!(svg, r#"<path d="{path}" fill="none" stroke="{ink}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>"#);
         }
         if style == 2 || run.len() == 1 {
             for &(h,p) in run {
-                let _ = write!(svg, r#"<circle cx="{}" cy="{}" r="3" fill="{ACCENT}"/>"#, x(h), y(p));
+                let _ = write!(svg, r#"<circle cx="{}" cy="{}" r="3" fill="{ink}"/>"#, x(h), y(p));
             }
         }
     }
     svg.push_str("</g></svg>");
-    let summary = format!("{} samples  |  Min {:.1}  |  Max {:.1} {suffix}", points.len(), unit_value(min,unit), unit_value(max,unit));
+    let summary = crate::SensorChartStats {
+        samples: points.len().to_string().into(),
+        minimum: format!("{:.1} {suffix}", unit_value(min,unit)).into(),
+        maximum: format!("{:.1} {suffix}", unit_value(max,unit)).into(),
+    };
     Some((svg, summary))
 }
 
@@ -162,15 +288,20 @@ fn tick(w: &SettingsWindow, s: &mut State) {
         w.set_local_bme_pressure("—".into());
     }
 
+    if w.get_local_bme_sensor() != 0 {
+        s.render_key = None;
+        return;
+    }
+
     if uid != s.uid {
         *s = State { uid: uid.clone(), ..State::default() };
         w.set_barograph_has_data(false);
-        w.set_barograph_summary("".into());
+        w.set_barograph_summary(Default::default());
     }
     if uid.is_empty() || !rows.iter().any(|r| r.connected && r.uid.as_str() == uid.as_str()) {
         *s = State { uid, ..State::default() };
         w.set_barograph_has_data(false);
-        w.set_barograph_summary("".into());
+        w.set_barograph_summary(Default::default());
         w.set_barograph_status("Controller not connected".into());
         return;
     }
@@ -215,7 +346,7 @@ fn tick(w: &SettingsWindow, s: &mut State) {
                 Ok(image) => {
                     w.set_barograph_image(image);
                     w.set_barograph_has_data(true);
-                    w.set_barograph_summary(summary.into());
+                    w.set_barograph_summary(summary);
                 }
                 Err(_) => {
                     w.set_barograph_has_data(false);
@@ -224,7 +355,7 @@ fn tick(w: &SettingsWindow, s: &mut State) {
             },
             None => {
                 w.set_barograph_has_data(false);
-                w.set_barograph_summary("No samples in selected period".into());
+                w.set_barograph_summary(Default::default());
             }
         }
     }
@@ -254,9 +385,11 @@ fn display_sensor_value(
 
     match unit {
         "°C" if temperature_unit == 1 =>
-            format!("{:.2} °F", number * 1.8 + 32.0),
+            format!("{:.1} °F", number * 1.8 + 32.0),
         "°F" if temperature_unit == 0 =>
-            format!("{:.2} °C", (number - 32.0) / 1.8),
+            format!("{:.1} °C", (number - 32.0) / 1.8),
+        "°C" => format!("{number:.1} °C"),
+        "°F" => format!("{number:.1} °F"),
         "hPa" | "mbar" | "mmHg" | "Pa" | "kPa" => {
             let hpa = match unit {
                 "mmHg" => number / 0.750061683,
@@ -301,13 +434,14 @@ pub(crate) fn setup(window: &SettingsWindow) {
     let state = Rc::new(RefCell::new(State::default()));
     let style_path = crate::general::config_dir().join("barograph-style");
     if let Some(style) = std::fs::read_to_string(&style_path).ok()
-        .and_then(|v| v.trim().parse::<i32>().ok()).filter(|v| (0..=3).contains(v)) {
+        .and_then(|v| v.trim().parse::<i32>().ok()).filter(|v| (0..=6).contains(v)) {
         window.set_barograph_style(style);
     }
     let saved_style = std::cell::Cell::new(window.get_barograph_style());
     let weak = window.as_weak();
     let timer = Timer::default();
     let state_tick = state.clone();
+    let mut local_history = crate::local_bme_history::Recorder::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(350), move || {
         if let Some(w) = weak.upgrade() {
             let style = w.get_barograph_style();
@@ -333,7 +467,9 @@ pub(crate) fn setup(window: &SettingsWindow) {
                 }
             }
 
+            local_history.record(&w);
             tick(&w, &mut state_tick.borrow_mut());
+            local_history.render(&w);
         }
     });
     // The callback owns the timer for the window lifetime; the timer holds only a weak window.
