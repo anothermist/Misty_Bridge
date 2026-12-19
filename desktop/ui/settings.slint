@@ -1059,15 +1059,21 @@ export component SettingsWindow inherits Window {
                     HorizontalLayout {
                         height: BridgeStyle.row-height;
                         spacing: BridgeStyle.gap;
-                        for label[index] in ["Minimal Line", "Gradient Area", "Scientific", "Pressure Trend", "Spectrum", "Thermal Gradient", "Pressure Zones"]: Button {
+                        for label[index] in ["Scientific", "Color Gradient", "Minimal", "Mono Gradient", "Spectrum", "Zones", "Trend"]: Button {
+                            property <int> style-id: index == 0 ? 2
+                                : index == 1 ? 5
+                                : index == 2 ? 0
+                                : index == 3 ? 1
+                                : index == 4 ? 4
+                                : index == 5 ? 6 : 3;
                             horizontal-stretch: 1;
                             preferred-width: 0px;
                             min-width: 0px;
                             text: label;
-                            primary: root.barograph-style == index;
+                            primary: root.barograph-style == self.style-id;
                             clicked => {
                                 root.play-key-sound();
-                                root.barograph-style = index;
+                                root.barograph-style = self.style-id;
                             }
                         }
                     }

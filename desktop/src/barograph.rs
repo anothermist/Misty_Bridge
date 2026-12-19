@@ -55,11 +55,17 @@ pub(crate) fn chart_palette(
     low: f64,
     high: f64,
     pressure_scale: Option<f64>,
+    reverse_thermal: bool,
 ) {
     let (left, right, top, bottom) = bounds;
     let y = |v: f64| bottom - (v-low)/(high-low)*(bottom-top);
 
     if style == 4 || style == 5 {
+        let (thermal_top, thermal_bottom) = if reverse_thermal {
+            (bottom, top)
+        } else {
+            (top, bottom)
+        };
         let start = pressure_scale.map_or(high, |s| 1020.0*s);
         let end = pressure_scale.map_or(low, |s| 980.0*s);
 
@@ -73,11 +79,12 @@ pub(crate) fn chart_palette(
  <stop offset="100%" stop-color="#b846e8"/>
 </linearGradient>
 <linearGradient id="thermal" gradientUnits="userSpaceOnUse"
- x1="{left}" x2="{right}" y1="0" y2="0">
- <stop offset="0%" stop-color="#ffca4b"/>
- <stop offset="30%" stop-color="#ff8b42"/>
- <stop offset="60%" stop-color="#f44e82"/>
- <stop offset="100%" stop-color="#8956fa"/>
+ x1="0" x2="0" y1="{thermal_top}" y2="{thermal_bottom}">
+ <stop offset="0%" stop-color="#ff5148"/>
+ <stop offset="28%" stop-color="#ffad42"/>
+ <stop offset="55%" stop-color="#f45baf"/>
+ <stop offset="78%" stop-color="#8956fa"/>
+ <stop offset="100%" stop-color="#4267ff"/>
 </linearGradient>
 <linearGradient id="fade" gradientUnits="userSpaceOnUse"
  x1="0" x2="0" y1="{top}" y2="{bottom}">
@@ -186,7 +193,7 @@ fn chart(points: &[Point], style: i32, period: i32, unit: i32, now: i64) -> Opti
     let y = |p: u16| bottom - (f64::from(p)-low)/(high-low)*(bottom-top);
     let mut svg = String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="660" viewBox="0 0 1600 660"><defs><linearGradient id="area" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e59aef" stop-opacity=".40"/><stop offset="100%" stop-color="#e59aef" stop-opacity=".02"/></linearGradient></defs><g font-family="sans-serif" font-size="16" fill="#aaaaaa">"##);
     chart_palette(&mut svg, style,
-        (left, right, top, bottom), low, high, Some(1.0));
+        (left, right, top, bottom), low, high, Some(1.0), false);
     let ink = chart_ink(style);
     let suffix = if unit == 1 { "mmHg" } else { "hPa" };
     let _ = write!(svg, r#"<text x="12" y="20">{suffix}</text>"#);

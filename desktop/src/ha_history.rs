@@ -13,12 +13,14 @@ pub(crate) struct History {
     points: Vec<(i64, Option<f64>)>,
     unit: String,
     binary: bool,
+    humidity: bool,
 }
 
 pub(crate) fn decode(data: &Value, entity: &str, fallback_unit: &str, start: i64, end: i64) -> Result<History,String> {
     let groups = data.as_array().ok_or("Invalid history response")?;
     let mut unit = fallback_unit.to_owned();
     let binary = entity.starts_with("binary_sensor.");
+    let mut humidity = entity.to_ascii_lowercase().contains("humidity");
     let mut points = Vec::new();
     for group in groups {
         let rows = group.as_array().ok_or("Invalid history records")?;
@@ -31,6 +33,13 @@ pub(crate) fn decode(data: &Value, entity: &str, fallback_unit: &str, start: i64
             if let Some(u) = row.get("attributes").and_then(|a| a.get("unit_of_measurement")).and_then(Value::as_str) {
                 if !u.is_empty() { unit = u.to_owned(); }
             }
+            if row.get("attributes")
+                .and_then(|a| a.get("device_class"))
+                .and_then(Value::as_str) == Some("humidity")
+            {
+                humidity = true;
+            }
+
             let value = row.get("state").and_then(Value::as_str).and_then(|s| {
                 if binary { match s { "on" => Some(1.0), "off" => Some(0.0), _ => None } }
                 else { s.parse::<f64>().ok().filter(|v| v.is_finite() && v.abs() < 1e15) }
@@ -46,7 +55,7 @@ pub(crate) fn decode(data: &Value, entity: &str, fallback_unit: &str, start: i64
         if points.first().is_none_or(|p| p.0 > start) { points.insert(0, (start, value)); }
     }
     if binary { unit.clear(); }
-    Ok(History { start, end, points, unit, binary })
+    Ok(History { start, end, points, unit, binary, humidity })
 }
 
 fn unit_kind(unit: &str) -> i32 {
@@ -89,6 +98,7 @@ fn chart_in_unit(h: &History, style: i32, unit: i32)
             .collect(),
         unit: target.to_owned(),
         binary: h.binary,
+        humidity: h.humidity,
     };
 
     chart(&converted, style)
@@ -132,7 +142,7 @@ fn chart(h: &History, style: i32) -> Option<(String, crate::SensorChartStats)> {
     };
     crate::barograph::chart_palette(
         &mut svg, style, (left,right,top,bottom),
-        low, high, pressure_scale);
+        low, high, pressure_scale, h.humidity);
     let ink = crate::barograph::chart_ink(style);
     let _ = write!(svg, r#"<text x="12" y="20">{}</text>"#, escape(&h.unit));
     if style == 2 {
@@ -380,6 +390,7 @@ pub(crate) fn local_chart(
             start, end, points,
             unit: unit.to_owned(),
             binary: false,
+            humidity: unit == "%",
         },
         style,
         temperature_unit,

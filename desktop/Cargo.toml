@@ -1,6 +1,6 @@
 [package]
 name = "desktop"
-version = "0.0.415"
+version = "0.0.418"
 edition = "2024"
 license = "GPL-3.0-only"
 
