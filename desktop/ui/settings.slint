@@ -859,6 +859,14 @@ export component SettingsWindow inherits Window {
     in-out property <int> chat-index: 0;
     in-out property <string> chat-input;
     in property <string> chat-history;
+    in-out property <bool> commands-open: false;
+    in-out property <string> hidden-log;
+    pure callback endpoint-help(string) -> string;
+    pure callback visible-log(string, string) -> string;
+    private property <string> shown-log: root.visible-log(root.chat-history, root.hidden-log);
+    pure callback help-lines(string) -> [string];
+    pure callback help-field(string, bool) -> string;
+    private property <string> help-page: "Chat commands\n\n/help    Show this page locally\nEnter    Send message\nShift+Enter    Insert a line break\nClear    Hide messages and clear the draft. Local chat history is retained.\nRestore    Show hidden messages.\n\n" + (root.chat-index >= 0 && root.chat-index < root.chat-endpoints.length ? root.endpoint-help(root.chat-endpoints[root.chat-index]) : "Select a connection.");
     in property <string> chat-status;
     in property <bool> chat-busy: false;
     in-out property <bool> chat-terminal-enabled: true;
@@ -866,6 +874,9 @@ export component SettingsWindow inherits Window {
     callback chat-send();
     callback chat-stop();
     callback chat-reset();
+    callback chat-options();
+    in-out property <bool> connections-open: false;
+    in-out property <bool> chat-notifications: false;
 
     callback neuronet-submit(bool, bool);
 
@@ -4573,6 +4584,106 @@ export component SettingsWindow inherits Window {
                 padding-top: BridgeStyle.page-top-padding;
                 spacing: BridgeStyle.gap;
 
+                BridgeHeader {
+                    height: BridgeStyle.row-height;
+
+                    HorizontalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        spacing: BridgeStyle.gap;
+
+                        Button {
+                            text: root.connections-open ? "Done" : "Connections";
+                            width: 128px;
+                            enabled: !root.chat-busy && !root.neuronet-adding && root.neuronet-edit-target == "";
+                            clicked => {
+                                root.play-key-sound();
+                                root.connections-open = !root.connections-open;
+                            }
+                        }
+
+                        if root.connections-open || root.neuronet-rows.length == 0: Button {
+                            text: "Add";
+                            width: 88px;
+                            enabled: !root.chat-busy && !root.neuronet-adding && root.neuronet-edit-target == "";
+                            clicked => {
+                                root.play-key-sound();
+                                root.neuronet-adding = false; root.neuronet-edit-target = ""; root.api-name = ""; root.api-host = "127.0.0.1"; root.api-port = "8080"; root.api-path = "/v1/models"; root.neuronet-status = "";
+                                root.connections-open = true; root.neuronet-adding = true;
+                            }
+                        }
+
+                        ComboBox {
+                            width: 300px;
+                            model: root.chat-targets;
+                            current-index <=> root.chat-index;
+                            enabled: !root.chat-busy && root.chat-targets.length > 0;
+                            selected(value) => {
+                                root.play-key-sound();
+                                root.chat-reset();
+                            }
+                        }
+
+                        Button {
+                            text: root.commands-open ? "Back" : "Commands";
+                            width: 114px;
+                            clicked => { root.play-key-sound(); root.commands-open = !root.commands-open; }
+                        }
+                        if root.hidden-log != "": Button {
+                            text: "Restore";
+                            width: 88px;
+                            clicked => { root.hidden-log = ""; root.commands-open = false; }
+                        }
+                        Text { text: "Notifications"; vertical-alignment: center; }
+                        Switch {
+                            checked <=> root.chat-notifications;
+                            toggled => { root.play-key-sound(); root.chat-options(); }
+                        }
+                        if root.connections-open: Button {
+                            text: "New session";
+                            width: 134px;
+                            enabled: !root.chat-busy && root.chat-targets.length > 0;
+                            clicked => {
+                                root.play-key-sound();
+                                root.chat-reset();
+                            }
+                        }
+
+                        Text {
+                            text: root.chat-status == "Ready" || root.chat-status == "Generating..." ? "" : root.chat-status;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "Terminal";
+                            vertical-alignment: center;
+                        }
+
+                        Switch {
+                            checked <=> root.chat-terminal-enabled;
+                            enabled: !root.chat-busy;
+                            toggled => { root.play-key-sound(); }
+                        }
+
+                        Rectangle {
+                            width: 144px;
+                            for row in root.neuronet-rows: Text {
+                                width: parent.width;
+                                height: parent.height;
+                                visible: root.chat-index >= 0 && root.chat-index < root.chat-endpoints.length
+                                    && row.endpoint == root.chat-endpoints[root.chat-index];
+                                text: root.chat-busy ? "Generating..." : row.status;
+                                color: self.text == "Connected" ? #33d17a :
+                                    self.text == "Disconnected" ? #ff5f56 : #e5a50a;
+                                vertical-alignment: center;
+                                horizontal-alignment: right;
+                            }
+                        }
+                    }
+                }
+
                 if root.neuronet-adding && root.neuronet-edit-target == "": HorizontalLayout {
                     height: BridgeStyle.row-height;
                     spacing: BridgeStyle.gap;
@@ -4624,7 +4735,7 @@ export component SettingsWindow inherits Window {
                     color: #ff5f56;
                 }
 
-                ListView {
+                if root.connections-open && root.neuronet-rows.length > 0: ListView {
                     height: min(4, root.neuronet-rows.length)
                         * (BridgeStyle.row-height + BridgeStyle.vertical-gap);
                     vertical-stretch: 0;
@@ -4741,104 +4852,90 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-
-
-                BridgeHeader {
-                    height: BridgeStyle.row-height;
-
-                    HorizontalLayout {
-                        width: parent.width;
-                        height: parent.height;
-                        spacing: BridgeStyle.gap;
-
-                        Button {
-                            text: "Add";
-                            width: 88px;
-                            enabled: !root.chat-busy && !root.neuronet-adding && root.neuronet-edit-target == "";
-                            clicked => {
-                                root.play-key-sound();
-                                root.neuronet-adding = false; root.neuronet-edit-target = ""; root.api-name = ""; root.api-host = "127.0.0.1"; root.api-port = "8080"; root.api-path = "/v1/models"; root.neuronet-status = "";
-                                root.neuronet-adding = true;
-                            }
-                        }
-
-                        ComboBox {
-                            width: 300px;
-                            model: root.chat-targets;
-                            current-index <=> root.chat-index;
-                            enabled: !root.chat-busy;
-                            selected(value) => {
-                                root.play-key-sound();
-                                root.chat-reset();
-                            }
-                        }
-
-                        Button {
-                            text: "New chat";
-                            width: 110px;
-                            enabled: !root.chat-busy;
-                            clicked => {
-                                root.play-key-sound();
-                                root.chat-reset();
-                            }
-                        }
-
-                        Button {
-                            text: "Copy";
-                            width: 72px;
-                            clicked => {
-                                root.play-key-sound();
-                                chat-log.select-all();
-                                chat-log.copy();
-                            }
-                        }
-
-                        Text {
-                            text: "Terminal";
-                            vertical-alignment: center;
-                        }
-
-                        Switch {
-                            checked <=> root.chat-terminal-enabled;
-                            enabled: !root.chat-busy;
-                            toggled => { root.play-key-sound(); }
-                        }
-
-                        Rectangle { horizontal-stretch: 1; }
-
-                        Button {
-                            text: "Stop";
-                            width: 110px;
-                            enabled: root.chat-busy;
-                            clicked => {
-                                root.play-key-sound();
-                                root.chat-stop();
-                            }
-                        }
-                    }
-                }
-
                 chat-scroll-timer := Timer {
                     interval: 50ms;
                     running: false;
                     triggered => {
                         self.running = false;
-                        chat-log.content-y = min(0px,
+                        chat-log.content-y = root.commands-open ? 0px : min(0px,
                             chat-log.visible-height - chat-log.content-height);
                     }
                 }
 
-                chat-log := TextEdit {
-                    text: root.chat-history;
-                    read-only: true;
+                Rectangle {
                     vertical-stretch: 1;
+                    background: #101010;
+                    border-color: #414141;
+                    border-width: 1px;
+                    border-radius: 4px;
+                    clip: true;
+                    chat-log := TextEdit {
+                        text: root.commands-open ? root.help-page : root.shown-log;
+                        read-only: true;
+                        width: parent.width;
+                        height: parent.height;
+                        visible: !root.commands-open;
 
-                    changed text => {
-                        chat-scroll-timer.running = true;
+                        changed text => {
+                            chat-scroll-timer.running = true;
+                        }
+
+                        changed content-height => {
+                            chat-scroll-timer.running = true;
+                        }
                     }
 
-                    changed content-height => {
-                        chat-scroll-timer.running = true;
+                    if root.commands-open: ListView {
+                        x: 10px;
+                        y: 6px;
+                        width: parent.width - 20px;
+                        height: parent.height - 12px;
+                        for item[idx] in root.help-lines(root.help-page): Rectangle {
+                            private property <string> label-text: root.help-field(item, false);
+                            private property <string> details: root.help-field(item, true);
+                            private property <bool> heading: self.details == "";
+                            private property <bool> insertable: !self.heading && idx > 5 && !root.chat-busy && root.chat-input == "";
+                            height: self.heading ? 42px : 35px;
+                            background: row-hit.has-hover && self.insertable ? #302335 :
+                                self.heading ? #211a24 : #101010;
+                            border-radius: 3px;
+                            Text {
+                                x: 14px;
+                                width: parent.heading ? parent.width - 28px : 326px;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                text: parent.label-text;
+                                color: parent.heading ? #eb99ff : #f4f4f4;
+                                font-weight: parent.heading ? 700 : 500;
+                                overflow: elide;
+                            }
+                            Rectangle {
+                                visible: !parent.heading;
+                                x: 353px;
+                                y: 6px;
+                                width: 1px;
+                                height: parent.height - 12px;
+                                background: #393939;
+                            }
+                            Text {
+                                x: 374px;
+                                width: parent.width - 388px;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                text: idx == 0 ? "Click a command to insert it into an empty draft. Review it before sending." : parent.details;
+                                color: #c5c5c5;
+                                overflow: elide;
+                            }
+                            row-hit := TouchArea {
+                                enabled: parent.insertable;
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.play-key-sound();
+                                    root.chat-input = parent.label-text;
+                                    root.commands-open = false;
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -4874,7 +4971,10 @@ export component SettingsWindow inherits Window {
                                 width: 68px;
                                 enabled: !root.chat-busy;
                                 clicked => {
+                                    root.play-key-sound();
                                     root.chat-input = "";
+                                    root.commands-open = false;
+                                    root.hidden-log = root.chat-history;
                                 }
                             }
 
@@ -4890,21 +4990,21 @@ export component SettingsWindow inherits Window {
                             Button {
                                 text: "Copy";
                                 width: 68px;
+                                enabled: root.commands-open || root.shown-log != "";
                                 clicked => {
-                                    chat-editor.select-all();
-                                    chat-editor.copy();
+                                    root.play-key-sound();
+                                    chat-log.select-all();
+                                    chat-log.copy();
                                 }
                             }
                         }
 
                         Button {
-                            text: "Send";
-                            enabled: !root.chat-busy
-                                && root.chat-targets.length > 0
-                                && root.chat-input != "";
+                            text: root.chat-busy ? "Cancel" : "Send";
+                            enabled: root.chat-busy || (root.chat-targets.length > 0 && root.chat-input != "");
                             clicked => {
                                 root.play-key-sound();
-                                root.chat-send();
+                                if root.chat-busy { root.chat-stop(); } else { root.chat-send(); }
                             }
                         }
 

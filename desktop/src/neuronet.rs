@@ -483,22 +483,14 @@ pub fn start_monitor(
                 };
 
                 let model = w.get_neuronet_rows();
-                let mut rows = model.iter().collect::<Vec<_>>();
-                let mut updated = false;
-
-                for row in &mut rows {
+                for i in 0..model.row_count() {
+                    let Some(mut row) = model.row_data(i) else { continue };
                     if let Some((_, status)) = states.iter()
                         .find(|(endpoint, _)| endpoint == row.endpoint.as_str())
                         && row.status.as_str() != *status {
-                            row.status = (*status).into();
-                            updated = true;
-                        }
-                }
-
-                if updated {
-                    w.set_neuronet_rows(
-                        ModelRc::new(VecModel::from(rows))
-                    );
+                        row.status = (*status).into();
+                        model.set_row_data(i, row);
+                    }
                 }
             });
 

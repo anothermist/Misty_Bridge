@@ -347,7 +347,7 @@ async fn generate(
             let value: Value = serde_json::from_str(data)
                 .map_err(|e| e.to_string())?;
 
-            if let Some(error) = value["error"]["message"].as_str() {
+            if let Some(error) = value["error"]["message"].as_str().or_else(|| value["error"].as_str()) {
                 return Err(error.to_owned());
             }
 
@@ -364,6 +364,28 @@ async fn generate(
     Err("Connection closed before completion".into())
 }
 
+fn help_fields(line: &str) -> (&str, &str) {
+    let line = line.trim();
+    if let Some((a,b)) = line.split_once('\t').or_else(|| line.split_once("  ")) {
+        return (a.trim(), b.trim());
+    }
+    (line, "")
+}
+
+fn visible_log<'a>(log: &'a str, hidden: &str) -> &'a str {
+    if hidden.is_empty() { return log; }
+    if let Some(rest) = log.strip_prefix(hidden) {
+        return rest.trim_start_matches('\n');
+    }
+    // The local display buffer may have dropped older messages.
+    for (n, _) in hidden.match_indices("\n\nYou\n") {
+        if let Some(rest) = log.strip_prefix(&hidden[n+2..]) {
+            return rest.trim_start_matches('\n');
+        }
+    }
+    log
+}
+
 pub fn attach(
     w: &SettingsWindow,
     runtime: Handle,
@@ -375,6 +397,44 @@ pub fn attach(
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
 
+    let cfg = crate::general::config_dir();
+    let profile = std::fs::read(cfg.join("chat-profile.json")).ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .unwrap_or(Value::Null);
+    w.on_endpoint_help(move |endpoint| {
+        profile["endpoints"].get(endpoint.as_str())
+            .and_then(Value::as_str)
+            .unwrap_or("Server commands depend on the selected connection.")
+            .into()
+    });
+    w.on_help_lines(|page| {
+        let rows: Vec<SharedString> = page.as_str().lines()
+            .filter(|line| !line.trim().is_empty()).map(SharedString::from).collect();
+        ModelRc::new(VecModel::from(rows))
+    });
+    w.on_help_field(|line, right| {
+        let (a,b) = help_fields(line.as_str());
+        SharedString::from(if right { b } else { a })
+    });
+    w.on_visible_log(|text,hidden| visible_log(text.as_str(),hidden.as_str()).into());
+    let path = cfg.join("chat-options.json");
+    if let Ok(bytes) = std::fs::read(&path)
+        && let Ok(options) = serde_json::from_slice::<Value>(&bytes)
+        && let Some(notify) = options.get("notifications")
+            .or_else(|| options.get(0)).and_then(Value::as_bool)
+    {
+        w.set_chat_notifications(notify);
+    }
+    let weak = w.as_weak();
+    w.on_chat_options(move || {
+        if let Some(w) = weak.upgrade() {
+            let opts = json!({"notifications": w.get_chat_notifications()});
+            if let Err(e) = std::fs::write(&path, opts.to_string()) {
+                w.set_chat_status(format!("Options save failed: {e}").into());
+            }
+        }
+    });
+
     let session = Rc::new(RefCell::new(Session::default()));
 
     let weak = w.as_weak();
@@ -384,6 +444,8 @@ pub fn attach(
         let Some(w) = weak.upgrade() else { return; };
         if w.get_chat_busy() { return; }
 
+        w.set_hidden_log("".into());
+        w.set_commands_open(false);
         *state.borrow_mut() = Session::default();
 
         w.set_chat_history("".into());
@@ -421,6 +483,12 @@ pub fn attach(
 
         let prompt = w.get_chat_input().trim().to_owned();
         if prompt.is_empty() { return; }
+        if prompt == "/help" {
+            w.set_chat_input("".into());
+            w.set_commands_open(true);
+            return;
+        }
+        w.set_commands_open(false);
 
         let name = w.get_chat_targets()
             .row_data(w.get_chat_index() as usize)
@@ -432,6 +500,7 @@ pub fn attach(
             current.history.clear();
             current.endpoint = Some(endpoint.clone());
             w.set_chat_history("".into());
+            w.set_hidden_log("".into());
         }
 
         current.stopped = false;
@@ -451,6 +520,8 @@ pub fn attach(
         }
 
         let previous = w.get_chat_history();
+        let previous = previous.as_str();
+        let previous = &previous[previous.ceil_char_boundary(previous.len().saturating_sub(65536))..];
         let base = format!(
             "{}{}You\n{}\n\n{}\n",
             previous,
@@ -589,11 +660,21 @@ pub fn attach(
                     "content": answer
                 }));
                 state.history.extend(terminal_history);
+                let excess = state.history.len().saturating_sub(128);
+                state.history.drain(..excess);
             }
 
             if let Some(w) = weak.upgrade() {
                 w.set_chat_busy(false);
 
+                if w.get_chat_notifications() && !stopped && !command_cancelled
+                    && matches!(&result, Some(Ok(()))) && !answer.is_empty()
+                {
+                    std::thread::spawn(|| {
+                        let _ = std::process::Command::new("notify-send")
+                            .args(["--app-name=Misty Bridge", "Misty Bridge", "Reply ready"]).status();
+                    });
+                }
                 let status = if stopped {
                     "Stopped".to_owned()
                 } else if command_cancelled {
