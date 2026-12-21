@@ -2725,7 +2725,7 @@ pub fn setup(
     for session in sessions.values_mut() {
         if session.connected
             && session.firmware.installed.as_ref()
-                .is_some_and(|v| v >= &semver::Version::new(0, 0, 39))
+                .is_some_and(|v| v >= &semver::Version::new(0, 0, 4))
             && session.display_profile.is_none()
             && session.display_poll.is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
             && session.sender.try_send("DISPLAY INFO".into()).is_ok()

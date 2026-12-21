@@ -1,0 +1,108 @@
+import { Button, Switch } from "std-widgets.slint";
+
+export struct CameraBox {
+    left: float, top: float, span: float, extent: float, caption: string,
+}
+
+export component CameraView inherits Rectangle {
+    in property <image> frame;
+    in property <[CameraBox]> boxes;
+    in property <bool> detection;
+    callback expand();
+    callback activity();
+    background: #000;
+    clip: true;
+    private property <float> ratio: max(1, root.frame.width) / max(1, root.frame.height);
+    content := Rectangle {
+        width: min(root.width, root.height * root.ratio);
+        height: min(root.height, root.width / root.ratio);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        clip: true;
+        Image { width: parent.width; height: parent.height; source: root.frame; image-fit: contain; }
+        for item in root.boxes: Rectangle {
+            visible: root.detection;
+            x: item.left * content.width;
+            y: item.top * content.height;
+            width: item.span * content.width;
+            height: item.extent * content.height;
+            border-color: #ef92ff;
+            border-width: 2px;
+            Rectangle {
+                background: #ef92ff;
+                height: 26px;
+                width: min(content.width, 190px);
+                x: min(0px, content.width - parent.x - self.width);
+                y: parent.y >= 26px ? -26px : 0px;
+                Text {
+                    text: item.caption;
+                    color: #150d18;
+                    font-size: 16px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+    TouchArea {
+        moved => { root.activity(); }
+        double-clicked => { root.expand(); }
+    }
+}
+
+export component CameraScreen inherits Window {
+    title: "Camera";
+    background: #000;
+    in property <image> frame;
+    in property <[CameraBox]> boxes;
+    in-out property <bool> detection;
+    in property <bool> overlay-available;
+    in-out property <bool> full-mode;
+    in-out property <bool> controls;
+    callback change-mode(bool);
+    callback back();
+    callback activity();
+    callback set-overlay(bool);
+    forward-focus: keys;
+    keys := FocusScope {
+        width: parent.width; height: parent.height;
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.back(); return accept; }
+            return reject;
+        }
+        CameraView {
+            width: parent.width; height: parent.height;
+            frame: root.frame; boxes: root.boxes; detection: root.detection;
+            activity => { root.activity(); }
+            expand => { root.change-mode(!root.full-mode); }
+        }
+        Rectangle {
+            visible: root.controls;
+            width: 398px; height: 48px;
+            x: parent.width - self.width - 12px; y: 12px;
+            background: #111111eb;
+            border-radius: 6px;
+            TouchArea { moved => { root.activity(); } }
+            HorizontalLayout {
+                padding: 6px; spacing: 8px;
+                Text { text: "Detection"; color: white; opacity: root.overlay-available ? 1 : 0.45; vertical-alignment: center; }
+                Switch {
+                    enabled: root.overlay-available;
+                    checked: root.overlay-available && root.detection;
+                    toggled => { root.set-overlay(self.checked); root.activity(); keys.focus(); }
+                }
+                Button {
+                    width: 126px;
+                    text: root.full-mode ? "Maximize" : "Fullscreen";
+                    clicked => { root.change-mode(!root.full-mode); keys.focus(); }
+                }
+                Button {
+                    width: 86px; text: "Back";
+                    clicked => { root.back(); }
+                }
+            }
+        }
+    }
+}

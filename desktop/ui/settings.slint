@@ -1,3 +1,4 @@
+import { CameraView, CameraBox } from "camera-view.slint";
 import { TerminalView } from "@slint-term/terminal.slint";
 import { MistyTheme, Palette } from "std-widgets.slint";
 import { BridgeStyle, BridgePanel, BridgeRow, BridgeHeader, BridgeCell, BridgeDivider, BridgeValue, BridgeMeter, BridgeSensorValue, BridgeUserMemory }
@@ -991,6 +992,32 @@ export component SettingsWindow inherits Window {
     callback schedule-remove(int);
     callback schedule-test(int);
 
+    in-out property <string> cam-name;
+    in-out property <string> cam-label;
+    in-out property <string> cam-url;
+    in-out property <string> cam-rate;
+    in-out property <string> cam-edit-name;
+    in-out property <string> cam-edit-label;
+    in-out property <string> cam-edit-url;
+    in-out property <string> cam-edit-rate;
+    in-out property <string> cam-status;
+    in-out property <bool> cam-running;
+    in-out property <bool> cam-edit;
+    in-out property <bool> cam-new;
+    in-out property <int> cam-index;
+    in-out property <int> cam-sub;
+    in-out property <int> cam-action;
+    in-out property <image> cam-image;
+    in-out property <[CameraBox]> cam-boxes;
+    in-out property <bool> cam-detection: true;
+    in-out property <bool> cam-available: false;
+    in property <string> cam-fps;
+    in property <int> cam-level;
+    callback cam-open(bool);
+    callback cam-wake();
+    changed active-page => { if root.active-page == 12 { root.cam-wake(); } }
+    in-out property <[string]> cam-names;
+    in-out property <[string]> cam-profiles;
     in-out property <int> active-page: 0;
     in-out property <int> ha-history-period: 6;
     in-out property <int> ha-history-unit: 0;
@@ -1035,18 +1062,103 @@ export component SettingsWindow inherits Window {
         tabs := HorizontalLayout {
             spacing: BridgeStyle.gap;
             height: 40px;
-            for label[index] in ["General", "IR Remote", "RF 315/433", "Scripts", "Macros", "Schedule", "Home Assistant", "Neuronets", "Console", "Sensors", "Peripherals", "Information"]: Button {
+            for label[index] in ["General", "IR Remote", "RF 315/433", "Scripts", "Macros", "Schedule", "Home Assistant", "Neuronets", "Console", "Sensors", "Cameras", "Peripherals", "Information"]: Button {
                 text: label;
                 preferred-width: 120px;
                 min-width: 90px;
                 horizontal-stretch: 1;
-                primary: root.active-page == (index == 0 ? 0 : index < 6 ? index + 1 : index == 6 ? 1 : index == 7 ? 10 : index == 8 ? 8 : index == 9 ? 11 : index == 10 ? 7 : 9);
-                clicked => { root.play-key-sound(); root.active-page = (index == 0 ? 0 : index < 6 ? index + 1 : index == 6 ? 1 : index == 7 ? 10 : index == 8 ? 8 : index == 9 ? 11 : index == 10 ? 7 : 9); }
+                primary: root.active-page == (index == 0 ? 0 : index < 6 ? index + 1 : index == 6 ? 1 : index == 7 ? 10 : index == 8 ? 8 : index == 9 ? 11 : index == 10 ? 12 : index == 11 ? 7 : 9);
+                clicked => { root.play-key-sound(); root.active-page = (index == 0 ? 0 : index < 6 ? index + 1 : index == 6 ? 1 : index == 7 ? 10 : index == 8 ? 8 : index == 9 ? 11 : index == 10 ? 12 : index == 11 ? 7 : 9); }
             }
         }
         Rectangle {
             vertical-stretch: 1;
             clip: true;
+        if root.active-page == 12: VerticalLayout {
+            spacing: BridgeStyle.gap;
+            HorizontalLayout {
+                height: 40px;
+                spacing: BridgeStyle.gap;
+                Text { text: "Camera"; vertical-alignment: center; }
+                ComboBox { width: 180px; model: root.cam-names; current-index <=> root.cam-index;
+                    enabled: !root.cam-edit && root.cam-names.length > 0;
+                    selected(value) => { root.cam-action = 1; }
+                }
+                Text { text: "Profile"; vertical-alignment: center; }
+                ComboBox { width: 180px; model: root.cam-profiles; current-index <=> root.cam-sub;
+                    enabled: !root.cam-edit && root.cam-profiles.length > 0;
+                    selected(value) => { root.cam-action = 2; }
+                }
+                Button { text: root.cam-running ? "Disconnect" : "Connect";
+                    enabled: !root.cam-edit && root.cam-url != "";
+                    clicked => { root.cam-action = root.cam-running ? 6 : 5; }
+                }
+                Text {
+                    text: root.cam-status; vertical-alignment: center; overflow: elide;
+                    width: root.cam-fps == "" ? 310px : 182px;
+                }
+                Text {
+                    width: 108px; text: root.cam-fps; font-weight: 700;
+                    vertical-alignment: center;
+                    color: root.cam-level == 3 ? #33d17a : root.cam-level == 2 ? #ffad42 :
+                        root.cam-level == 1 ? #ff5656 : #aaaaaa;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text { text: "Detection"; opacity: root.cam-available ? 1 : 0.45; vertical-alignment: center; }
+                Switch {
+                    enabled: root.cam-available;
+                    checked: root.cam-available && root.cam-detection;
+                    toggled => { root.cam-detection = self.checked; }
+                }
+                Button { text: "Maximize"; enabled: root.cam-running;
+                    clicked => { root.cam-open(false); }
+                }
+                Button { text: "Fullscreen"; enabled: root.cam-running;
+                    clicked => { root.cam-open(true); }
+                }
+                Button { text: "Add Profile"; enabled: !root.cam-edit;
+                    clicked => {
+                        root.cam-new = true; root.cam-edit = true;
+                        root.cam-edit-name = root.cam-name; root.cam-edit-label = "";
+                        root.cam-edit-url = ""; root.cam-edit-rate = "5"; root.cam-action = 6;
+                    }
+                }
+                Button { text: "Edit"; enabled: !root.cam-edit && root.cam-url != "";
+                    clicked => {
+                        root.cam-new = false; root.cam-edit = true;
+                        root.cam-edit-name = root.cam-name; root.cam-edit-label = root.cam-label;
+                        root.cam-edit-url = root.cam-url; root.cam-edit-rate = root.cam-rate; root.cam-action = 6;
+                    }
+                }
+                Button { text: "Remove"; enabled: !root.cam-edit && root.cam-url != "";
+                    clicked => { root.cam-action = 4; }
+                }
+            }
+            if root.cam-edit: HorizontalLayout {
+                height: 40px;
+                spacing: BridgeStyle.gap;
+                LineEdit { width: 230px; placeholder-text: "Camera"; text <=> root.cam-edit-name; }
+                LineEdit { width: 200px; placeholder-text: "Profile"; text <=> root.cam-edit-label; }
+                LineEdit { horizontal-stretch: 1; placeholder-text: "HTTP(S) stream URL"; text <=> root.cam-edit-url; }
+                Text { text: "Snapshot FPS"; vertical-alignment: center; }
+                LineEdit { width: 70px; text <=> root.cam-edit-rate; }
+                Button { text: "Save"; primary: true; clicked => { root.cam-action = 3; } }
+                Button { text: "Cancel"; clicked => { root.cam-edit = false; root.cam-action = 6; } }
+            }
+            Rectangle {
+                background: #000;
+                vertical-stretch: 1;
+                CameraView {
+                    width: parent.width; height: parent.height;
+                    frame: root.cam-image; boxes: root.cam-boxes; detection: root.cam-detection;
+                    expand => { if root.cam-running { root.cam-open(false); } }
+                }
+                if !root.cam-running: Text {
+                    text: root.cam-names.length == 0 ? "Add a camera profile to start" : "Disconnected";
+                    color: #aaa; horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+        }
         Rectangle {
             visible: root.active-page == 11;
             width: parent.width;

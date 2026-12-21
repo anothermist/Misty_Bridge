@@ -1,4 +1,5 @@
 mod actions;
+mod cameras;
 mod firmware_check;
 mod firmware_update;
 mod general;
@@ -45,6 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings = SettingsWindow::new()?;
     let ai_changed = Arc::new(tokio::sync::Notify::new());
     neuronet::attach(&settings, ai_changed.clone())?;
+    let _camera_timer = cameras::attach(&settings, runtime.handle().clone());
     neuronet_chat::attach(&settings, runtime.handle().clone())?;
     let ai = neuronet::start_monitor(
         runtime.handle(),

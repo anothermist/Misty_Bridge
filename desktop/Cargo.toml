@@ -1,10 +1,11 @@
 [package]
 name = "desktop"
-version = "0.0.426"
+version = "0.0.5"
 edition = "2024"
 license = "GPL-3.0-only"
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 rfd = "0.15.4"
 semver = "1"
 dirs = "7.0.0"
@@ -25,3 +26,16 @@ slint-build = "=1.19.1"
 
 [patch.crates-io]
 sctk-adwaita = { path = "vendor/sctk-adwaita" }
+
+[profile.dev]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+incremental = false
+debug = 1
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+incremental = false

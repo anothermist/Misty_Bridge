@@ -1137,11 +1137,12 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.0.426"
+version = "0.0.5"
 dependencies = [
  "chrono",
  "dirs",
  "futures-util",
+ "image",
  "portable-pty",
  "reqwest",
  "rfd",
