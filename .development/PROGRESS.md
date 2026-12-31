@@ -41,3 +41,6 @@ Verified all 16 RF inputs, press and release labels and desktop names with pytho
 
 ## Package staging and release gates
 Local DEB and Arch staging passed for an AArch64 ELF fixture and the x86_64 desktop test harness. Compared extracted usr trees, executables, metadata, MD5, MTREE gzip stream and SHA-256. Rejected ARM microcontroller ELF, staging into dist, staging in Actions and a mismatched tag. Parsed YAML and all ten shell blocks, ran bash -n on packaging scripts. Verified actual BIN, ELF, factory HEX and SHA256SUMS-firmware. Final application builds pending. No remote workflow or install.
+
+## Independent action and script previews
+All 47 tests passed in the combined desktop run. Five binding and script tests passed again separately. Saved values and file contents were checked across RF1 D0 and RF2 D0, opposite groups, direct actions, disabled previews and invalid script drafts. No Home Assistant actions or scripts invoked by preview tests. Reviewed diff.

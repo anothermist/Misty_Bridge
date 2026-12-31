@@ -1751,47 +1751,23 @@ pub fn setup(
                                     });
                                     if !confirmed { return Err("Confirm this IR code three times".into()); }
                                 }
-                                if test && is_ir {
-                                    let request = if let Some(group) = GROUP_LABELS.iter()
-                                        .position(|value| *value == target.as_str())
-                                    {
-                                        let action = Action::from_label(&label)
-                                            .filter(|a| !matches!(
-                                                a, Action::Pc(_) | Action::Direct | Action::Disabled
-                                            ))
-                                            .ok_or("Invalid group action")?;
-
-                                        HomeRequest::Group(action, group == 1)
-                                    } else {
-                                        HomeRequest::Direct(
-                                            ha.resolve_direct(&target, &label)?
-                                        )
-                                    };
-
-                                    return action_tx.try_send(request)
-                                        .map_err(|e| e.to_string());
-                                }
-
-                                if target == "Unassigned" && label == "Disabled" {
-                                    let rf2 = bindings.group_rf2(&uid, &input);
-                                    bindings.set_group(
-                                        &uid, &input, Action::Disabled, &note, rf2
-                                    ).map_err(|e| e.to_string())
-                                } else if let Some(group) = GROUP_LABELS.iter().position(|label| *label == target.as_str()) {
+                                let request = if target == "Unassigned" && label == "Disabled" {
+                                    HomeRequest::Group(Action::Disabled, bindings.group_rf2(&uid, &input))
+                                } else if let Some(group) = GROUP_LABELS.iter().position(|value| *value == target.as_str()) {
                                     let action = Action::from_label(&label)
                                         .filter(|a| !matches!(a, Action::Pc(_) | Action::Direct))
-                                        .ok_or_else(|| "Invalid group action".to_owned())?;
-                                    bindings.set_group(&uid, &input, action, &note, group == 1)
-                                        .map_err(|e| e.to_string())
+                                        .ok_or("Invalid group action")?;
+                                    HomeRequest::Group(action, group == 1)
                                 } else {
-                                    let binding = ha.resolve_direct(&target, &label)?;
-                                    bindings.set_direct(&uid, &input, binding, &note).map_err(|e| e.to_string())
+                                    HomeRequest::Direct(ha.resolve_direct(&target, &label)?)
+                                };
+                                if let Some(draft) = bindings.edit_home(&uid, &input, &note, request, test)? {
+                                    let description = format!("[{uid}] ACTION TEST > {input} / {label}");
+                                    action_tx.try_send(draft).map_err(|e| e.to_string())?;
+                                    append(&mut log, description);
                                 }
+                                Ok(())
                             })();
-                            if test && result.is_ok() && !input.starts_with("IR1 NEC ") {
-                                let action = bindings.get(&uid, &input);
-                                if action != Action::Disabled { dispatch(action, bindings.direct(&uid, &input), bindings.group_rf2(&uid, &input), &uid, sessions.get(&uid), DispatchContext { action_tx: &action_tx, modes: &mut key_modes, general: &general, log: &mut log }); }
-                            }
                             action_status = result.err().unwrap_or_default();
                             None
                         }
@@ -2097,10 +2073,8 @@ pub fn setup(
                                     && !ir_verify.get(&uid).is_some_and(|(code, count)| *count == 3 && actions::ir_key(code).as_deref() == Some(input.as_str())) {
                                     return Err("Confirm this IR code three times".into());
                                 }
-                                scripts.set(&uid, &input, &note, &command)?;
-                                if test {
-                                    let entry = scripts.get(&uid, &input).ok_or("No command assigned")?;
-                                    run_script(entry, &uid, &mut log, &script_reports)?;
+                                if let Some(entry) = scripts.edit(&uid, &input, &note, &command, test)? {
+                                    run_script(&entry, &uid, &mut log, &script_reports)?;
                                 }
                                 Ok(())
                             })();

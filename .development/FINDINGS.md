@@ -27,3 +27,5 @@ High H11 fixed. An unreadable exclusion list was silently treated as empty. Auto
 High H12 mitigated. Drop queued HID presses and pending IR repeats after observed DTR loss, attempt the matching HID release, discard disconnected UART fragments and revoke EEPROM access under the I2C lock. A replacement session cannot continue the previous lease. Medium M7 fixed. A 32-bit connection timer could trigger RF startup muting again after about 49.7 days. Keep a monotonic connection timestamp.
 
 High H13 fixed. Manual dispatch at a tag could enter the publish job. Only a matching tag push can now publish, and artifact manifests are checked first. Medium M8 fixed. The Linux builder ignored CARGO_TARGET_DIR and could package a stale binary. Derive architecture from the ELF, reject missing native dependencies and compare both package trees. Local --stage-binary accepts a trusted build in an explicit non-release directory.
+
+High H14 fixed. Testing RF actions or scripts previously wrote drafts to disk before execution, even on failure. Resolve once and dispatch the validated draft only on Test. Save and remove are explicit.
