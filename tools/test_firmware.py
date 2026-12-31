@@ -16,7 +16,8 @@ BOOT = ROOT / "firmware/bootloader/stm32f103/misty-bridge-bootloader-128.bin"
 
 def check(elf, work):
     boots = checked_images()
-    for wrong in (boots[1], boots[2][:-1], bytes(8) + boots[2][8:],
+    wrong_id = boots[2].replace(bytes.fromhex("091242db"), bytes.fromhex("091243db"))
+    for wrong in (wrong_id, boots[1], boots[2][:-1], bytes(8) + boots[2][8:],
                   boots[2] + b"Misty Bridge STM32F103 DFU v1\0"):
         try:
             validate(wrong, 2)
@@ -94,7 +95,7 @@ def check(elf, work):
     run("bash", FLASH, "--export", link, elf, reject=True)
     if bad.read_bytes() != elf.read_bytes():
         raise ValueError("Export damaged its source")
-    print("Validated export, factory round trip and 23 invalid cases without OpenOCD")
+    print("Validated export, factory round trip and 24 invalid cases without OpenOCD")
 
 
 if __name__ == "__main__":

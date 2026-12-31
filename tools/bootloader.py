@@ -21,6 +21,9 @@ def validate(data, version):
     if not (0x20000000 < stack <= 0x20005000 and stack % 8 == 0
             and reset & 1 and 0x08000008 <= reset < 0x08000000 + len(data)):
         raise ValueError("Invalid bootloader vectors")
+    # bLength, bDescriptorType, bcdUSB, class, subclass, protocol, EP0, VID, PID.
+    if not re.search(rb"\x12\x01.{6}\x09\x12\x42\xdb.{6}", data, re.DOTALL):
+        raise ValueError("Missing USB device descriptor for 1209:db42")
     markers = [v for v in VARIANTS if f"Misty Bridge STM32F103 DFU v{v}\0".encode() in data]
     if PRODUCT not in data or markers != [version]:
         raise ValueError(f"Expected only the Misty Bridge DFU v{version} interface")

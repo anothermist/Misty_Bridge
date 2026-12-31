@@ -80,3 +80,6 @@ Cross-compiled and linked the real AArch64 desktop in the dev profile. Local DEB
 
 ## Absolute factory image addresses
 Reproduced a false positive by shifting a valid factory image 8192 bytes and converting it back to the identical BIN. Verified the generated entry point, every section VMA and LMA, contiguous extent, all 23 rejection cases, the new factory build and the unchanged SHA256SUMS-firmware. Checked Bash syntax and diff. The earlier combined offline run passed 49 desktop tests, 14 firmware host tests, the package fixtures and the archive import on a dirty simulated checkout.
+
+## USB identity and Flash capacity consistency
+Three source-level hardware tests passed. Reconstructed the application UID from little-endian SWD guard words and checked the DFU capacity, slot, VID, PID and udev rules. Both distributed and both locally rebuilt bootloaders passed USB descriptor checks. The complete offline suite passed 49 desktop and 14 MCU host tests, eight EEPROM tests, 24 invalid firmware cases, installer and release simulations. Reviewed diff. No electrical or USB behavior is inferred from these checks.
