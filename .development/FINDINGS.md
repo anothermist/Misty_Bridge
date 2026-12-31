@@ -31,3 +31,5 @@ High H13 fixed. Manual dispatch at a tag could enter the publish job. Only a mat
 High H14 fixed. Testing RF actions or scripts previously wrote drafts to disk before execution, even on failure. Resolve once and dispatch the validated draft only on Test. Save and remove are explicit.
 
 High H15 fixed. Mutable JSON indexing on non-object X-Detection headers could terminate the reader task. Deserialize a typed header and restart a stopped reader when visible. Medium M9 mitigated. A trickle of bytes could bypass the read timeout. Apply a 15-second assembly deadline and decode only the latest complete MJPEG frame per network read.
+
+High H16 fixed. A correct vector value and image size did not guarantee executable reset code. Check allocated sections, virtual and load ranges, entry point, static RAM high-water mark and actual exported length using a single input snapshot. Refuse same-file and symbolic-link export targets.

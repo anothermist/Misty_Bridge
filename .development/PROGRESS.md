@@ -47,3 +47,6 @@ All 47 tests passed in the combined desktop run. Five binding and script tests p
 
 ## Camera error recovery and decoding
 47 desktop tests passed in the combined run, including three camera tests repeated independently. Tested invalid detection metadata, marker splits, burst coalescing, incomplete tails, JPEG snapshots and the 16 MiB cap. Checked diff. No live camera.
+
+## ELF integrity and source preservation
+Reproduced acceptance of a missing .text, non-code .text, out-of-bounds .bss and a stack pointer in static RAM. The revised offline export test passed 14 negative cases, factory round trip and original manifest comparison. Firmware build, 14 host tests, all three archived release hashes, Bash syntax and diff passed. Earlier release ELFs are linked at 0x08000000 and remain unsuitable for the offset DFU slot.

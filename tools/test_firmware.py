@@ -36,7 +36,7 @@ def check(elf, work):
     bad, vector = work / "bad.elf", work / "vector"
     run("arm-none-eabi-objcopy", "--dump-section", f".vector_table={vector}", elf, bad)
     initial = vector.read_bytes()
-    for offset, value in [(0, 0), (0, 0x20005004), (0, 0x20006000),
+    for offset, value in [(0, 0), (0, 0x20000020), (0, 0x20005004), (0, 0x20006000),
                           (4, 0x08002008), (4, 0x08000001), (4, 0x08002009)]:
         data = bytearray(initial)
         struct.pack_into("<I", data, offset, value)
@@ -45,7 +45,19 @@ def check(elf, work):
         run("bash", FLASH, "--check", bad, reject=True)
     run("arm-none-eabi-objcopy", "--remove-section", ".vector_table", elf, bad)
     run("bash", FLASH, "--check", bad, reject=True)
-    print("Validated export, factory round trip and 8 invalid cases without OpenOCD")
+    for arg in ("--remove-section=.text", "--change-section-vma=.bss=0x20006000",
+                "--set-section-flags=.text=alloc,load,readonly,data,contents"):
+        run("arm-none-eabi-objcopy", arg, elf, bad)
+        run("bash", FLASH, "--check", bad, reject=True)
+    # Never point a negative export test at the original build artifact.
+    bad.write_bytes(elf.read_bytes())
+    run("bash", FLASH, "--export", bad, bad, reject=True)
+    link = work / "link"
+    link.symlink_to(bad)
+    run("bash", FLASH, "--export", link, elf, reject=True)
+    if bad.read_bytes() != elf.read_bytes():
+        raise ValueError("Export damaged its source")
+    print("Validated export, factory round trip and 14 invalid cases without OpenOCD")
 
 
 if __name__ == "__main__":
