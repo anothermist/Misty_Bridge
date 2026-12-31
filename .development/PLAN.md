@@ -23,3 +23,5 @@ Retain desktop 0.0.5, firmware 0.0.4, existing launch modes, x86_64 and aarch64,
 - [x] USB and UART session framing
 
 - [x] Desktop transport recovery
+
+- [x] EEPROM session, lease and recovery

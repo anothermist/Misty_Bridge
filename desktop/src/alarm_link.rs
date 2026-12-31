@@ -230,7 +230,8 @@ pub(crate) fn probe_eeprom(uid: &str) {
         } else { false };
         drop(_guard);
         if initialize {
-            match eeprom_transfer_inner(&uid, EepromOperation::Initialize, Some(id), |_| {}) {
+            let Some(selected) = selection(&uid).filter(|s| s.id == id) else { return; };
+            match eeprom_transfer_inner(&uid, EepromOperation::Initialize, selected, |_| {}) {
                 Ok(message) => {
                     eprintln!("EEPROM {uid}: {message}");
                     if let Some(l) = registry().lock().unwrap().links.get_mut(&uid).filter(|l| l.id == id) {
@@ -284,6 +285,34 @@ fn blank_eeprom(data: &[u8]) -> bool {
     !data.is_empty() && (data.iter().all(|&b| b == 0xff) || data.iter().all(|&b| b == 0))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Selection {
+    id: u64,
+    address: String,
+    pub size: usize,
+}
+
+pub(crate) fn selection(uid: &str) -> Option<Selection> {
+    let r = registry().lock().unwrap();
+    let link = r.links.get(uid).filter(|l| !l.sender.is_closed())?;
+    let (address, _, size, _, _) = link.eeprom_info.as_ref()?;
+    Some(Selection { id: link.id, address: address.clone(), size: *size })
+}
+
+fn save_backup(path: &std::path::Path, before: &[u8]) -> std::io::Result<()> {
+    // Page zero is invalidated before a restore and committed last.
+    // A retry must not rotate out the last complete image.
+    if before.starts_with(&[0; 32]) {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() && meta.len() == before.len() as u64 => return Ok(()),
+            Ok(_) => return Err(std::io::Error::other("Existing backup has unexpected size or type")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    crate::general::atomic_write(path, before, 0o600)
+}
+
 #[derive(Clone, Copy)]
 enum EepromOperation<'a> {
     Download(&'a std::path::Path),
@@ -292,20 +321,23 @@ enum EepromOperation<'a> {
     Initialize,
 }
 
-pub(crate) fn eeprom_transfer(uid: &str, path: &std::path::Path, upload: bool, report: impl Fn(String)) -> Result<String,String> {
-    eeprom_transfer_inner(uid, if upload { EepromOperation::Upload(path) } else { EepromOperation::Download(path) }, None, report)
+pub(crate) fn eeprom_transfer(uid: &str, selected: Selection, path: &std::path::Path, upload: bool, report: impl Fn(String)) -> Result<String,String> {
+    eeprom_transfer_inner(uid, if upload { EepromOperation::Upload(path) } else { EepromOperation::Download(path) }, selected, report)
 }
 
-pub(crate) fn eeprom_format(uid: &str, report: impl Fn(String)) -> Result<String,String> {
-    eeprom_transfer_inner(uid, EepromOperation::Format, None, report)
+pub(crate) fn eeprom_format(uid: &str, selected: Selection, report: impl Fn(String)) -> Result<String,String> {
+    eeprom_transfer_inner(uid, EepromOperation::Format, selected, report)
 }
 
-fn eeprom_transfer_inner(uid: &str, operation: EepromOperation<'_>, expected_id: Option<u64>, report: impl Fn(String)) -> Result<String,String> {
-    let (_,_,size,_,_) = eeprom_info(uid).ok_or("EEPROM not detected")?;
+fn eeprom_transfer_inner(uid: &str, operation: EepromOperation<'_>, selected: Selection, report: impl Fn(String)) -> Result<String,String> {
+    use std::io::Read;
+    let size = selected.size;
     let header = expected_eeprom_header(size)?;
     let input = match operation {
         EepromOperation::Upload(path) => {
-            let data = std::fs::read(path).map_err(|e| e.to_string())?;
+            let mut data = Vec::with_capacity(size + 1);
+            std::fs::File::open(path).map_err(|e| e.to_string())?
+                .take(size as u64 + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
             if data.len() != size { return Err(format!("EEPROM image must contain exactly {size} bytes")); }
             if data[..32] != header { return Err("EEPROM format mismatch; migrate the image with tools/eeprom.py first".into()); }
             Some(data)
@@ -322,13 +354,15 @@ fn eeprom_transfer_inner(uid: &str, operation: EepromOperation<'_>, expected_id:
         let l = r.links.get(uid).ok_or("Controller not connected")?;
         (l.id,l.gate.clone())
     };
-    if expected_id.is_some_and(|expected| expected != id) { return Err("Controller connection changed".into()); }
     let _guard = gate.lock().map_err(|_| "EEPROM lock error")?;
+    if id != selected.id || selection(uid).as_ref() != Some(&selected) {
+        return Err("Controller or EEPROM changed. Confirm the operation again.".into());
+    }
     if !matches!(operation, EepromOperation::Download(_)) {
         // Old firmware cannot validate the new geometry. Never write MB03 through it.
         let info = request(uid,id,"EINFO")?;
         let fields: Vec<_> = info.split_whitespace().collect();
-        if !matches!(fields.len(), 4 | 11) || fields[2].parse::<usize>().ok() != Some(size)
+        if !matches!(fields.len(), 4 | 11) || fields[0] != selected.address || fields[2].parse::<usize>().ok() != Some(size)
             || !matches!(fields[3], "0" | "2" | "3") {
             return Err("Update controller firmware before writing EEPROM".into());
         }
@@ -344,12 +378,13 @@ fn eeprom_transfer_inner(uid: &str, operation: EepromOperation<'_>, expected_id:
         }
         if let Some(data) = input {
             let backup = crate::general::config_dir().join(format!("eeprom-{uid}.bak.bin"));
-            // Do not write to the controller unless the complete backup is on disk.
+            if data == before {
+                return Ok("EEPROM already matches the requested image".into());
+            }
             if !matches!(operation, EepromOperation::Initialize) {
-                crate::general::atomic_write(&backup,&before,0o600).map_err(|e| format!("Backup failed: {e}"))?;
+                save_backup(&backup, &before).map_err(|e| format!("Backup failed: {e}"))?;
             }
             let write_result = (|| {
-                if data == before { return Ok::<(),String>(()); }
                 // A partially restored image must never be treated as initialized.
                 eeprom_ok(uid,id,&format!("EWRITE 0000 {}","00".repeat(32)))?;
                 for (i,page) in data.chunks_exact(32).enumerate().skip(1) {
@@ -403,6 +438,53 @@ fn eeprom_transfer_inner(uid: &str, operation: EepromOperation<'_>, expected_id:
 #[cfg(test)]
 mod eeprom_format_tests {
     use super::*;
+    #[test]
+    fn interrupted_retry_preserves_the_last_complete_backup() {
+        let root = std::env::temp_dir().join(format!("misty-eeprom-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("backup.bin");
+        let mut original = vec![42;4096];
+        original[..32].copy_from_slice(&expected_eeprom_header(4096).unwrap());
+        save_backup(&path, &original).unwrap();
+        let mut partial = vec![1;4096];
+        partial[..32].fill(0);
+        save_backup(&path, &partial).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(),original);
+        assert!(save_backup(&path, &partial[..1024]).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn dfu_and_eeprom_are_mutually_exclusive() {
+        let uid = "DFU-GATE-TEST";
+        let (tx,mut rx) = tokio::sync::mpsc::channel(2);
+        opened(uid,101,tx);
+        let gate = registry().lock().unwrap().links[uid].gate.clone();
+        let guard = gate.lock().unwrap();
+        assert!(request_bootloader(uid,101).is_err());
+        assert!(rx.try_recv().is_err());
+        drop(guard);
+        assert!(request_bootloader(uid,100).is_err());
+        request_bootloader(uid,101).unwrap();
+        assert_eq!(rx.try_recv().unwrap(),"BOOTLOADER");
+        assert!(request(uid,101,"ELOCK").is_err());
+        closed(uid,101);
+    }
+
+    #[test]
+    fn stale_dialog_never_sends_a_write() {
+        let uid = "EEPROM-DIALOG-TEST";
+        let (tx,mut rx) = tokio::sync::mpsc::channel(2);
+        opened(uid,202,tx);
+        registry().lock().unwrap().links.get_mut(uid).unwrap().eeprom_info =
+            Some(("0x50".into(),0,4096,3,None));
+        let mut stale = selection(uid).unwrap();
+        stale.id = 201;
+        assert!(eeprom_format(uid,stale,|_| {}).unwrap_err().contains("changed"));
+        assert!(rx.try_recv().is_err());
+        closed(uid,202);
+    }
+
     #[test]
     fn eeprom_blank_and_map() {
         assert!(blank_eeprom(&[0xff;4096]));

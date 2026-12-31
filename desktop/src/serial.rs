@@ -902,10 +902,11 @@ pub fn setup(
         let Some(w) = eeprom_weak.upgrade() else { return; };
         if w.get_eeprom_busy() { return; }
         let uid = uid.to_string();
-        let Some((_,_,size,_,_)) = alarm_link::eeprom_info(&uid) else {
+        let Some(selected) = alarm_link::selection(&uid) else {
             w.set_eeprom_status("EEPROM not detected".into());
             return;
         };
+        let size = selected.size;
         let dialog = rfd::FileDialog::new().add_filter("EEPROM binary", &["bin"]);
         let path = if upload { dialog.pick_file() } else {
             dialog.set_file_name(format!("Misty-Bridge-{uid}-EEPROM.bin")).save_file()
@@ -919,7 +920,7 @@ pub fn setup(
         w.set_eeprom_status("Preparing EEPROM transfer...".into());
         let weak = w.as_weak();
         std::thread::spawn(move || {
-            let result = alarm_link::eeprom_transfer(&uid,&path,upload,|message| {
+            let result = alarm_link::eeprom_transfer(&uid,selected,&path,upload,|message| {
                 let _ = weak.upgrade_in_event_loop(move |w| w.set_eeprom_status(message.into()));
             });
             let _ = weak.upgrade_in_event_loop(move |w| {
@@ -952,10 +953,11 @@ pub fn setup(
         let Some(w) = eeprom_weak.upgrade() else { return; };
         if w.get_eeprom_busy() { return; }
         let uid = uid.to_string();
-        let Some((_,_,size,_,_)) = alarm_link::eeprom_info(&uid) else {
+        let Some(selected) = alarm_link::selection(&uid) else {
             w.set_eeprom_status("EEPROM not detected".into());
             return;
         };
+        let size = selected.size;
         if rfd::MessageDialog::new()
             .set_title("Format EEPROM")
             .set_level(rfd::MessageLevel::Warning)
@@ -966,7 +968,7 @@ pub fn setup(
         w.set_eeprom_status("Preparing EEPROM format...".into());
         let weak = w.as_weak();
         std::thread::spawn(move || {
-            let result = alarm_link::eeprom_format(&uid, |message| {
+            let result = alarm_link::eeprom_format(&uid, selected, |message| {
                 let _ = weak.upgrade_in_event_loop(move |w| w.set_eeprom_status(message.into()));
             });
             let _ = weak.upgrade_in_event_loop(move |w| {

@@ -788,12 +788,12 @@ async fn main(_spawner: Spawner) {
                                     let result = {
                                         let mut bus = i2c.lock().await;
                                         let result = eeprom::transfer_command(&mut bus, command, &eeprom_lease, calibration.get() == 3).await;
-                                        if eeprom::transfer_op(command) == Some("EEND")
+                                        if result.as_ref().is_some_and(|r| r.release)
                                             && let Some((_, _, dirty)) = eeprom_lease.get() {
                                                 if dirty { reload_eeprom(&mut bus); }
                                                 eeprom_lease.set(None);
                                             }
-                                        result
+                                        result.map(|r| r.frame)
                                     };
                                     if let Some(frame) = result {
                                         reply(frame).await;
@@ -801,7 +801,7 @@ async fn main(_spawner: Spawner) {
                                     }
                                     b"ERR EEPROM\n"
                                 }
-                                command if eeprom_lease.get().is_some() && (command.starts_with(b"ALARM ") || command.starts_with(b"EEPROM WRITE ") || command.starts_with(b"DISPLAY COLOR SET ") || command == b"TOUCH CAL START") => b"ERR EEPROM BUSY\n",
+                                command if eeprom_lease.get().is_some() && (matches!(command, b"BOOTLOADER" | b"RESET") || command.starts_with(b"ALARM ") || command.starts_with(b"EEPROM WRITE ") || command.starts_with(b"DISPLAY COLOR SET ") || command == b"TOUCH CAL START") => b"ERR EEPROM BUSY\n",
                                 b"BOOTLOADER INFO" => match bootloader::version() {
                                     2 => b"BOOTLOADER MISTY V2\n",
                                     1 => b"BOOTLOADER MISTY V1\n",

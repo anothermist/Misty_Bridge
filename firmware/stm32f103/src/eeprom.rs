@@ -210,16 +210,14 @@ fn layout_header() -> [u8; 32] {
     raw[28..32].copy_from_slice(&checksum.to_le_bytes());
     raw
 }
-fn map_version(bus: &mut Bus<'_>, chip: u8) -> u8 {
+fn map_version(bus: &mut Bus<'_>, chip: u8) -> Option<u8> {
     let mut raw = [0u8; 32];
-    if read(bus, chip, 0, &mut raw).is_none() {
-        return 0;
-    }
+    read(bus, chip, 0, &mut raw)?;
 
     let expected = layout_header();
 
     if raw == expected {
-        return if SIZE == 4096 { 3 } else { 2 };
+        return Some(if SIZE == 4096 { 3 } else { 2 });
     }
 
     if SIZE == 4096 {
@@ -231,11 +229,11 @@ fn map_version(bus: &mut Bus<'_>, chip: u8) -> u8 {
         old[28..32].copy_from_slice(&crc.to_le_bytes());
 
         if raw == old {
-            return 2;
+            return Some(2);
         }
     }
 
-    0
+    Some(0)
 }
 
 fn layout_valid(bus: &mut Bus<'_>, chip: u8) -> bool {
@@ -776,11 +774,16 @@ pub fn transfer_op(command: &[u8]) -> Option<&str> {
     matches!(op, "EINFO" | "ELOCK" | "EREAD" | "EWRITE" | "EEND").then_some(op)
 }
 
+pub struct TransferReply {
+    pub frame: ([u8; 137], usize),
+    pub release: bool,
+}
+
 pub async fn transfer_command(
     bus: &mut Bus<'_>, command: &[u8],
     lease: &core::cell::Cell<Option<(embassy_time::Instant, u8, bool)>>,
     calibration_busy: bool,
-) -> Option<([u8; 137], usize)> {
+) -> Option<TransferReply> {
     use embassy_time::{Duration, Instant};
     let mut f = core::str::from_utf8(command).ok()?.split_whitespace();
     f.next()?; f.next()?;
@@ -791,7 +794,7 @@ pub async fn transfer_command(
     let prefix = frame.len;
     let result = async {
         if op == "EEND" {
-            if f.next().is_some() { return None; }
+            if f.next().is_some() || lease.get().is_none() { return None; }
             // Caller reloads all cached records before releasing the lease.
             writeln!(frame, "OK").ok()?;
             return Some(());
@@ -799,8 +802,8 @@ pub async fn transfer_command(
         if op == "EINFO" {
             if f.next().is_some() { return None; }
             let chip = detect(bus)?;
-            let map = map_version(bus, chip);
-                let initialized = layout_valid(bus, chip);
+            let map = map_version(bus, chip)?;
+            let initialized = map == if SIZE == 4096 { 3 } else { 2 };
                 // System, Display, Reserved, RF, Schedules, IR, Barograph.
                 let mut used = [0usize; 7];
                 if initialized {
@@ -892,5 +895,5 @@ pub async fn transfer_command(
         frame.len = prefix;
         writeln!(frame,"ERR").ok()?;
     }
-    Some((frame.data,frame.len))
+    Some(TransferReply { frame: (frame.data,frame.len), release: result.is_some() && op == "EEND" })
 }

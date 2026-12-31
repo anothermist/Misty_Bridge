@@ -20,3 +20,6 @@ Ten isolated identity and updater tests passed with the real embedded applicatio
 
 ## Desktop transport recovery
 14 isolated host tests passed for identity, update guards, transport framing and backoff. A new Linux pseudo-terminal integration test is pending the full Slint build. Reviewed diff. No hardware touched.
+
+## EEPROM session, lease and recovery
+18 isolated desktop tests passed including replug, DFU exclusion and interrupted backup. Firmware host tests and release passed. 97,808 bytes in Flash and 15,448 static RAM. Export, factory round trip, eight negative cases and diff checks passed. Full desktop tests in progress.
