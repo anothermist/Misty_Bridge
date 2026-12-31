@@ -6,25 +6,46 @@ version=$(sed -nE 's/^version = "([^\"]+)"$/\1/p' desktop/Cargo.toml | head -n1)
 if [[ ${GITHUB_REF_TYPE:-} == tag && ${GITHUB_REF_NAME:-} != "v$version" ]]; then
     echo "Release tag must be v$version" >&2; exit 1
 fi
-case "$(uname -m)" in
-    x86_64) arch=x86_64; deb_arch=amd64 ;;
-    aarch64) arch=aarch64; deb_arch=arm64 ;;
-    *) exit 1 ;;
+if (( $# == 0 )); then
+    # Native release builds always compile the locked sources and bundle assets.
+    case "$(uname -m)" in x86_64|aarch64) ;; *) exit 1 ;; esac
+    export SLINT_EMBED_RESOURCES=true
+    target_dir=${CARGO_TARGET_DIR:-desktop/target}
+    cargo build --manifest-path desktop/Cargo.toml --release --locked --target-dir "$target_dir" -j 2
+    binary="$target_dir/release/desktop"
+    libraries=$(LC_ALL=C ldd "$binary")
+    printf '%s\n' "$libraries"
+    if [[ $libraries == *"not found"* ]]; then
+        echo "Missing runtime libraries" >&2
+        exit 1
+    fi
+    out="$PWD/dist"
+elif (( $# == 3 )) && [[ "$1" == --stage-binary && -z ${GITHUB_ACTIONS:-} ]]; then
+    # Local cross-build verification. Keep test packages out of release artifacts.
+    binary=$(realpath -e "$2")
+    out=$(realpath -m "$3")
+    [[ "$out" != "$PWD/dist" && "$out" != "$PWD/dist/"* ]]
+else
+    echo "Usage: bash packaging/build-linux.sh [--stage-binary ELF OUTPUT_DIR]" >&2
+    exit 1
+fi
+machine=$(LC_ALL=C readelf -h "$binary" | awk -F': *' '/Machine:/ {print $2}')
+case "$machine" in
+    'Advanced Micro Devices X86-64') arch=x86_64; deb_arch=amd64 ;;
+    AArch64) arch=aarch64; deb_arch=arm64 ;;
+    *) echo "Unsupported executable architecture" >&2; exit 1 ;;
 esac
-
-# Build natively against Debian 13's glibc. Bundle UI assets in the binary.
-export SLINT_EMBED_RESOURCES=true
-cargo build --manifest-path desktop/Cargo.toml --release --locked -j 2
-binary=desktop/target/release/desktop
-ldd "$binary"
-
-out="$PWD/dist"
+strip_tool=strip
+if [[ "$arch" != "$(uname -m)" ]]; then
+    [[ $# == 3 ]] || { echo "Unexpected native architecture" >&2; exit 1; }
+    strip_tool="$arch-linux-gnu-strip"
+fi
 mkdir -p "$out"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 stage="$tmp/stage"
 install -Dm755 "$binary" "$stage/usr/bin/misty-bridge"
-strip "$stage/usr/bin/misty-bridge"
+"$strip_tool" "$stage/usr/bin/misty-bridge"
 install -Dm755 packaging/install.sh "$stage/usr/bin/misty-bridge-update"
 install -Dm644 packaging/misty-bridge.desktop "$stage/usr/share/applications/net.mistyhome.Bridge.desktop"
 install -Dm644 desktop/ui/assets/icons/purple.svg "$stage/usr/share/icons/hicolor/scalable/apps/net.mistyhome.Bridge.svg"
@@ -124,3 +145,5 @@ EOF
 )
 bsdtar -tf "$out/misty-bridge-${archver}-${arch}.pkg.tar.zst"
 (cd "$out"; sha256sum -- "misty-bridge_${debver//~/.}_${deb_arch}.deb" "misty-bridge-${archver}-${arch}.pkg.tar.zst" > "SHA256SUMS-$arch")
+
+bash packaging/check-linux.sh "$out" "$arch"

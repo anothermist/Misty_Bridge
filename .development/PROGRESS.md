@@ -38,3 +38,6 @@ Verified all 16 RF inputs, press and release labels and desktop names with pytho
 
 ## Disconnect handling and long-running RF
 14 host tests passed including HID press and release packets, the full RF pin test, locked Thumb release build, factory round trip, eight rejection cases and diff checks. 97,824 B in Flash, 15,536 B static RAM. Timing and worst-case stack still require a board.
+
+## Package staging and release gates
+Local DEB and Arch staging passed for an AArch64 ELF fixture and the x86_64 desktop test harness. Compared extracted usr trees, executables, metadata, MD5, MTREE gzip stream and SHA-256. Rejected ARM microcontroller ELF, staging into dist, staging in Actions and a mismatched tag. Parsed YAML and all ten shell blocks, ran bash -n on packaging scripts. Verified actual BIN, ELF, factory HEX and SHA256SUMS-firmware. Final application builds pending. No remote workflow or install.
