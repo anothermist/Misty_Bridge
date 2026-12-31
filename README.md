@@ -87,6 +87,22 @@ The release contains DEB and Arch packages for both architectures, the v2
 bootloader BIN, the application ELF, factory HEX and a combined SHA256SUMS.
 The desktop package updater leaves the controller firmware unchanged.
 
+To verify a local build of 0.0.5, collect the seven assets and the three
+per-job manifests (`SHA256SUMS-x86_64`, `SHA256SUMS-aarch64`,
+`SHA256SUMS-firmware`) in `dist/`. The combined `SHA256SUMS` is optional.
+Use a clean directory and trusted build outputs from this checkout. The
+check requires `dpkg-deb`, `bsdtar`, `readelf` and ARM binutils.
+
+```sh
+# Run on (DESKTOP)
+bash packaging/check-distribution.sh dist v0.0.5
+```
+
+This compares the extracted files in both package formats, checks the
+embedded firmware against the application ELF for both architectures and
+reconstructs the factory payload. It works on a temporary snapshot.
+It does not establish publisher authenticity or replace board testing.
+
 ## License
 
 Misty Bridge is licensed under GPL-3.0-only.

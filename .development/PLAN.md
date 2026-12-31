@@ -44,3 +44,5 @@ Retain desktop 0.0.5, firmware 0.0.4, existing launch modes, x86_64 and aarch64,
 - [x] Severity and qualification review
 
 - [x] Native release and combined package checks
+
+- [x] Offline distribution consistency check

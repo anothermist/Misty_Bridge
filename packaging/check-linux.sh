@@ -2,6 +2,9 @@
 # Verify the two locally built packages without installing either one.
 set -euo pipefail
 export LC_ALL=C
+repo=$(cd "$(dirname -- "$0")/.." && pwd)
+app=""
+if [[ -n ${3:-} ]]; then app=$(realpath -e -- "$3"); fi
 cd "$1"
 arch=$2
 case "$arch" in
@@ -55,4 +58,21 @@ for tree in deb arch; do
     actual=$(readelf -h "$root/bin/misty-bridge" | awk -F': *' '/Machine:/ {print $2}')
     [[ $actual == "$machine" ]]
 done
+if [[ -n "$app" ]]; then
+    root="$work/deb/usr"
+    cmp "$repo/packaging/70-misty-bridge.rules" "$root/lib/udev/rules.d/70-misty-bridge.rules"
+    cmp "$repo/packaging/install.sh" "$root/bin/misty-bridge-update"
+    cmp "$repo/packaging/misty-bridge.desktop" "$root/share/applications/net.mistyhome.Bridge.desktop"
+    python3 - "$root/bin/misty-bridge" "$app" <<'PYIMAGE'
+import mmap
+from pathlib import Path
+import sys
+
+binary, app = map(Path, sys.argv[1:])
+with binary.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+    image = app.read_bytes()
+    if not image or data.find(image) == -1:
+        sys.exit('Desktop package does not contain the standalone firmware')
+PYIMAGE
+fi
 echo "Matching DEB and Arch payloads for $arch"

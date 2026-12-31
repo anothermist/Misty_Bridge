@@ -108,3 +108,5 @@ The entries describe this branch relative to 841b361. Fixed and addressed refer 
 See H10, M14, M15 and L4 for open work and H3, H12, H17 and M9 for partial mitigations. Historical stage results live in PROGRESS.md.
 
 The same application bytes were present at different offsets in the two CPU architectures. These checks establish local artifact consistency only. Native AArch64 runtime behavior, a real display, an active tray and physical devices remain untested.
+
+Per-file checksums do not prove agreement across separately built assets. The optional local distribution check compares firmware bytes, absolute HEX placement, package contents, launcher, udev rules and the installer against the checkout without executing any packaged program.

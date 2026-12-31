@@ -89,3 +89,6 @@ Checked all 44 issue IDs and severity totals against the individual entries. 36 
 
 ## Native release and combined package checks
 The locked offline x86_64 Linux release build with the unchanged optimized fat LTO profile passed. Checked runtime dependency resolution and native startup after stripping. DEB and Arch payloads matched. Verified all seven staging assets against per-job manifests and the aggregate SHA256SUMS with a cross-compiled dev AArch64 binary. Extracted executables contained the same 97,824 firmware bytes as the standalone ELF export. Verified desktop entries, udev rules and installer scripts. No install or publication. The AArch64 release build is now running separately.
+
+## Offline distribution consistency check
+The new packaging/check-distribution.sh passed with and without the aggregate manifest using the real x86_64 release and AArch64 dev packages. All staging inputs remained unchanged. Rejected stale SHA256SUMS, a v1 substitution with updated checksums, a displaced or modified factory payload and a wrong embedded image. Bash syntax and diff checks passed. The separate locked AArch64 release build is still running.
