@@ -116,3 +116,11 @@ Per-file checksums do not prove agreement across separately built assets. The op
 Recovery requires the pinned dependencies or a populated Cargo registry. The bundle includes all committed Git sources, including bootloader sources and reference data. No build cache, credentials or local user edits are part of the handoff.
 
 Release-profile checks supersede the earlier AArch64 dev staging result. The offline comparison passed again after the x86_64 packages were restaged. No device or remote deployment took place.
+
+
+## Release 0.0.6 — 2026-12-31
+
+Firmware version now distinguishes the reviewed build from 0.0.4.
+Desktop derives its required firmware version from the MCU manifest.
+Existing 0.0.4 devices should report Update required.
+Bootloader unchanged. Hardware regression testing remains pending.

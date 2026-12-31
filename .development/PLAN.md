@@ -50,3 +50,9 @@ Retain desktop 0.0.5, firmware 0.0.4, existing launch modes, x86_64 and aarch64,
 - [x] Independent archive recovery
 
 - [x] Verified release profiles for x86_64 and AArch64
+
+
+## Release 0.0.6 — 2026-12-31
+
+Prepare v0.0.6 publication and verify both Linux architectures.
+Complete physical RF, IR, scheduling and long-duration tests.

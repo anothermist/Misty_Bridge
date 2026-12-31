@@ -128,3 +128,15 @@ Recovered deb9aad from the private ZIP and Git bundle into an empty temporary di
 
 ## Verified release profiles for x86_64 and AArch64
 Both default fat-LTO release builds and four Linux packages passed. AArch64 was cross-compiled and its extracted executable tested under QEMU. All seven artifact checksums passed, including the reference v2 BIN, release ELF and factory HEX. Both extracted desktop binaries contain the exact exported application. The verification ran again after restoring 74c799f and restaging x86_64 from the saved executable. See PROGRESS.md for SHA-256 and test counts. No uncommitted source changes. The last implementation commit is deb9aad. The remaining work requires access to DESK, native hardware or the reference toolchain.
+
+
+## Release 0.0.6 — 2026-12-31
+
+Merged engineering review at a1a8e35.
+Desktop 0.0.6 and STM32 firmware 0.0.5 built successfully.
+Passed 49 desktop tests, 14 MCU host tests, 8 EEPROM tests,
+3 hardware source checks and 24 invalid firmware cases.
+Installer and release checks passed.
+Firmware export 97616 bytes. Static SRAM 15536 bytes.
+Previous reviewed 0.0.4 firmware was manually updated on hardware.
+Physical verification of 0.0.5 remains pending.

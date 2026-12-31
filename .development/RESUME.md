@@ -34,3 +34,16 @@ cat .development/RESUME.md .development/PLAN.md
 ```
 
 Only rerun checks relevant to changed components. For full verification run `bash scripts/check.sh` from the checkout with the dependencies listed in README.md. Keep the source version numbers unchanged. Do not push, tag, publish, install or program a board automatically.
+
+
+## Release 0.0.6 — 2026-12-31
+
+Last verified integration commit a1a8e35.
+Release preparation changes cover both Cargo manifests and lockfiles
+and all four development checkpoint documents.
+Local software checks and optimized builds passed.
+Resolve the release commit with git rev-parse 'v0.0.6^{commit}'.
+Next verify remote publication, CI jobs and SHA256SUMS.
+Then manually verify firmware 0.0.5, RF1/RF2, IR and reconnection.
+See FINDINGS.md for remaining hardware risks.
+No automatic flashing. Do not recreate an existing release tag.
