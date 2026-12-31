@@ -17,3 +17,6 @@ Ten isolated identity and updater tests passed with the real embedded applicatio
 
 ## USB and UART session framing
 13 firmware host tests passed. Locked release build, image checks, factory round trip and diff passed. Baseline 841b361 rebuilt separately at 95,168 B and 17,000 B static RAM. Current 97,672 B and 15,448 B. Verify actual DTR changes, ZLP behavior and stalled host recovery on the bench.
+
+## Desktop transport recovery
+14 isolated host tests passed for identity, update guards, transport framing and backoff. A new Linux pseudo-terminal integration test is pending the full Slint build. Reviewed diff. No hardware touched.

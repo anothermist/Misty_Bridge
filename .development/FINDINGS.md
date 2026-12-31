@@ -11,3 +11,5 @@ Critical C1 fixed. Enumeration cannot start a job. Slint Update or Recover requi
 High H3 mitigated. A 52-row burst of 464 bytes per row at 4.5 MHz consumes at least 42.9 ms of wire time against a 5 ms RF sampling gap. Yield every 120 bytes while retaining chip select. Medium M2 fixed. NEC needs only 67 intervals and every accepted duration fits in eight bits. Saturate outliers to avoid wraparound.
 
 High H4 fixed. TOUCH XY used a literal backslash-n, joining subsequent frames. Closing a CDC terminal could leave a partial command or queued reply for a new session. Discard stale replies after queue waits and reset on observed DTR loss. A single writer enforces a 500 ms limit. Desktop already asserts DTR. External terminal users must also assert it. Release the I2C lock before queueing a display color reply.
+
+High H5 fixed. A truncated PRESS event must never fire on EOF. Discard partial, invalid UTF-8 and oversized lines and resume at the next complete line. Medium M3 fixed. Lost UART acknowledgments no longer grow tracking state without limit or cause a mirror feedback loop. Probe retries back off to 30 s after repeated loss.

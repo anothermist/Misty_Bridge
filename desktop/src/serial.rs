@@ -22,7 +22,10 @@ use tokio::{
     time::{interval, timeout},
 };
 use tokio_serial::{SerialPort, SerialPortBuilderExt, SerialPortType};
-use tokio_util::codec::{FramedRead, LinesCodec};
+use tokio_util::codec::FramedRead;
+
+#[path = "transport.rs"]
+mod transport;
 
 const VID: u16 = 0xc0de;
 const PID: u16 = 0xcafe;
@@ -81,7 +84,7 @@ struct Session {
     rtc_poll: Option<Instant>,
     display_poll: Option<Instant>,
     memory_report: Option<[u32; 4]>,
-    memory_requested: bool,
+    memory_requested: Option<Instant>,
     rtc_sync_sent: bool,
     bme_poll: Option<Instant>,
     bme_data: Option<(String, i32, u32, u32)>,
@@ -171,6 +174,7 @@ fn append(log: &mut ConsoleLog, line: String) {
     }
 
     if !reflected && !service_noise
+        && !matches!(message, "RX > OK UART TX" | "RX > ERR UART TX")
         && !message.starts_with("UART MIRROR ERROR >") {
         log.pending.push_back(line.clone());
 
@@ -384,9 +388,9 @@ async fn run_port(
         let _ = port.write_data_terminal_ready(true);
     }
 
-    let mut uart_responses = VecDeque::<bool>::new();
+    let mut uart_responses = transport::Replies::default();
     let (reader, mut writer) = io::split(port);
-    let mut reader = FramedRead::new(reader, LinesCodec::new_with_max_length(1024));
+    let mut reader = FramedRead::new(reader, transport::Lines::default());
 
     if events.send((key.into(), id, Event::Opened)).await.is_err() {
         return "Manager stopped".into();
@@ -400,7 +404,7 @@ async fn run_port(
                         if controller && alarm_link::response(key, id, &line) { continue; }
                         if controller
                             && matches!(line.as_str(), "OK UART TX" | "ERR UART TX")
-                            && uart_responses.pop_front() == Some(true)
+                            && uart_responses.mirrored()
                         {
                             if line == "OK UART TX" {
                                 continue;
@@ -434,7 +438,7 @@ async fn run_port(
                         if controller && command.starts_with("UART TX ")
                             && command.len() <= 128
                         {
-                            uart_responses.push_back(mirrored);
+                            uart_responses.record(mirrored);
                         }
 
                         if mirrored || (controller && command.starts_with("ALARM RPC ")) {
@@ -1369,7 +1373,7 @@ pub fn setup(
         rtc_poll: None,
         display_poll: None,
     memory_report: None,
-    memory_requested: false,
+    memory_requested: None,
     rtc_sync_sent: false,
                                 bme_poll: None,
                                 bme_data: None,
@@ -2258,7 +2262,7 @@ pub fn setup(
         session.rtc_poll = None;
         session.display_poll = None;
     session.memory_report = None;
-    session.memory_requested = false;
+    session.memory_requested = None;
     session.rtc_sync_sent = false;
                                 session.firmware = crate::firmware_check::Check::new();
                             }
@@ -2684,12 +2688,13 @@ pub fn setup(
 
             for session in sessions.values_mut() {
         if session.connected
-            && !session.memory_requested
+            && session.memory_report.is_none()
+            && session.memory_requested.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
             && session.firmware.installed.as_ref()
                 .is_some_and(|v| v >= &semver::Version::new(0, 0, 3))
             && session.sender.try_send("MEM INFO".into()).is_ok()
         {
-            session.memory_requested = true;
+            session.memory_requested = Some(Instant::now());
         }
     }
 
@@ -2697,6 +2702,8 @@ pub fn setup(
         if session.connected
             && session.firmware.installed.is_some()
             && (session.calibration_poll.is_none()
+                || (session.calibration_status == "Not reported"
+                    && session.calibration_poll.is_some_and(|t| t.elapsed() >= Duration::from_secs(30)))
                 || (session.calibration_status == "Running"
                     && session.calibration_poll.is_some_and(
                         |t| t.elapsed() >= Duration::from_secs(2))))
@@ -3591,4 +3598,56 @@ pub fn setup(
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn ambiguous_uid_does_not_displace_an_independent_controller() {
+        let mut found = Controllers::default();
+        for (uid, path) in [("A","p1"),("B","p2"),("A","p3"),("A","p4")] {
+            found.add(uid.into(), path.into());
+        }
+        assert!(found.ambiguous.contains("A"));
+        assert_eq!(found.ports.len(),1);
+        assert_eq!(found.ports["B"],"p2");
+    }
+
+    #[test]
+    fn no_uart_feedback_after_tracking_is_lost() {
+        let mut log = ConsoleLog::default();
+        for text in ["[uid] RX > OK UART TX","[uid] RX > ERR UART TX","[uid] RX > UART RX [Bridge Log] echo"] {
+            append(&mut log,text.into());
+        }
+        assert!(log.pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn pseudo_terminal_recovers_and_disconnects() {
+        timeout(Duration::from_secs(10), async {
+            for id in [1,2] {
+                let pair = portable_pty::native_pty_system().openpty(Default::default()).unwrap();
+                let path = pair.master.tty_name().unwrap();
+                let mut output = pair.master.take_writer().unwrap();
+                let (commands, rx) = mpsc::channel(4);
+                let (events, mut lines) = mpsc::channel(8);
+                let task = tokio::spawn(async move {
+                    run_port(path.to_str().unwrap(),"test",id,115200,false,rx,&events).await
+                });
+                assert!(matches!(lines.recv().await,Some((_,_,Event::Opened))));
+                output.write_all(&[b'x';1100]).unwrap();
+                output.write_all(b"\n\xff\nclean\r\n").unwrap();
+                assert!(matches!(lines.recv().await,Some((_,n,Event::Line(line))) if n==id && line=="RX > clean"));
+                commands.send("PING".into()).await.unwrap();
+                assert!(matches!(lines.recv().await,Some((_,_,Event::Line(line))) if line=="TX > PING"));
+                drop(output);
+                drop(pair);
+                let result = task.await.unwrap();
+                assert!(result=="Disconnected" || result.starts_with("Read error"));
+            }
+        }).await.unwrap();
+    }
 }
