@@ -19,3 +19,5 @@ High H6 fixed. Replug while the file chooser is open previously allowed a restor
 High H8 fixed. A 4 KiB MB image with a damaged signature could enter the legacy converter and discard alarm data in the output. Refuse unknown MB versions and recognizable modern headers with corrupt magic. Medium M5 fixed. CSV export no longer includes samples after 2099 in the final partial block.
 
 High H9 fixed. A valid digest could previously accompany a package with unexpected identity, architecture or a mismatched release path. Check unique names, exact URLs, HTTPS redirects and package headers. The manifest still depends on trust in the release publisher.
+
+High H10 open. The bundled DAPBoot validate_application checks a stack mask. Power loss after page zero can leave a partial application that passes this check. Host-side validation cannot protect an interrupted erase. Use the recovery plan in hardware/STM32F103.md. A change to the boot protocol requires a separately qualified bootloader and a spare board. Low L1 addressed. RF assignments are now checked against both the desktop and documentation.

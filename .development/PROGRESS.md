@@ -29,3 +29,6 @@ Reproduced seven failures on the previous utility. All five test methods now pas
 
 ## Installer checks
 Bash syntax and 28 simulated installer scenarios passed across DEB and Arch for x86_64 and aarch64. Stubs intercepted downloads, package queries and sudo. No installation. Reviewed diff. Desktop storage edits still await full tests.
+
+## Hardware map and DAPBoot source review
+Verified all 16 RF inputs, press and release labels and desktop names with python3 tools/test_hardware.py. Both bootloader variants built from the bundled tarball and patches with GCC 14.2.1, Binutils 2.44 and Newlib 4.5. Each BIN is 6,824 bytes. Their hashes differ from the supplied reference set built with GCC 16.2.0. Kept the original verified release files. Diff checked. No board tests.

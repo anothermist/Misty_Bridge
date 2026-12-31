@@ -29,3 +29,5 @@ Retain desktop 0.0.5, firmware 0.0.4, existing launch modes, x86_64 and aarch64,
 - [x] Offline EEPROM migration
 
 - [x] Installer checks
+
+- [x] Hardware map and DAPBoot source review
