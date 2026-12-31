@@ -1,0 +1,13 @@
+# Engineering plan
+
+Retain desktop 0.0.5, firmware 0.0.4, existing launch modes, x86_64 and aarch64, DEB, Arch, BIN, ELF, HEX and SHA256SUMS. No automatic flashing, release, version bump or force push.
+
+1. Critical failures, manual DFU and image safety.
+2. USB and UART recovery, Embassy timing, RF independence and SRAM.
+3. EEPROM recovery, atomic storage, RF previews and Slint.
+4. Automated tests, build outputs, packaging and release safeguards.
+5. Separate hardware qualification.
+
+## Verified stages
+
+- [x] Recovered baseline
