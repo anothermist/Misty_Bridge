@@ -29,3 +29,5 @@ High H12 mitigated. Drop queued HID presses and pending IR repeats after observe
 High H13 fixed. Manual dispatch at a tag could enter the publish job. Only a matching tag push can now publish, and artifact manifests are checked first. Medium M8 fixed. The Linux builder ignored CARGO_TARGET_DIR and could package a stale binary. Derive architecture from the ELF, reject missing native dependencies and compare both package trees. Local --stage-binary accepts a trusted build in an explicit non-release directory.
 
 High H14 fixed. Testing RF actions or scripts previously wrote drafts to disk before execution, even on failure. Resolve once and dispatch the validated draft only on Test. Save and remove are explicit.
+
+High H15 fixed. Mutable JSON indexing on non-object X-Detection headers could terminate the reader task. Deserialize a typed header and restart a stopped reader when visible. Medium M9 mitigated. A trickle of bytes could bypass the read timeout. Apply a 15-second assembly deadline and decode only the latest complete MJPEG frame per network read.

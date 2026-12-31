@@ -44,3 +44,6 @@ Local DEB and Arch staging passed for an AArch64 ELF fixture and the x86_64 desk
 
 ## Independent action and script previews
 All 47 tests passed in the combined desktop run. Five binding and script tests passed again separately. Saved values and file contents were checked across RF1 D0 and RF2 D0, opposite groups, direct actions, disabled previews and invalid script drafts. No Home Assistant actions or scripts invoked by preview tests. Reviewed diff.
+
+## Camera error recovery and decoding
+47 desktop tests passed in the combined run, including three camera tests repeated independently. Tested invalid detection metadata, marker splits, burst coalescing, incomplete tails, JPEG snapshots and the 16 MiB cap. Checked diff. No live camera.
