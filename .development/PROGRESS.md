@@ -35,3 +35,6 @@ Verified all 16 RF inputs, press and release labels and desktop names with pytho
 
 ## Atomic storage and controller exclusions
 19 isolated tests passed. The desktop and Slint test objects compiled. Initial Cargo link lacked libudev.so in the extracted SDK. Restored SDK links to system libraries and relinked these objects with cc. All 41 tests passed, including two pseudo-terminal sessions, malformed frames, concurrent writers and exclusion settings. Full Cargo rerun planned. Diff checked.
+
+## Disconnect handling and long-running RF
+14 host tests passed including HID press and release packets, the full RF pin test, locked Thumb release build, factory round trip, eight rejection cases and diff checks. 97,824 B in Flash, 15,536 B static RAM. Timing and worst-case stack still require a board.

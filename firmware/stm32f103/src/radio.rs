@@ -19,7 +19,8 @@ pub async fn monitor(
     let mut connected_at = None;
 
     loop {
-        let now = Instant::now().as_millis() as u32;
+        let sample = Instant::now();
+        let now = sample.as_millis() as u32;
 
         if !control.dtr() {
             if connected_at.take().is_some() {
@@ -31,9 +32,9 @@ pub async fn monitor(
             continue;
         }
 
-        let started = *connected_at.get_or_insert(now);
+        let started = *connected_at.get_or_insert(sample);
 
-        if now.wrapping_sub(started) < STARTUP_MS {
+        if sample - started < Duration::from_millis(u64::from(STARTUP_MS)) {
             filters = [Filter::new(now); 16];
             active.set(0);
 

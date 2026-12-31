@@ -413,6 +413,7 @@ async fn main(_spawner: Spawner) {
                 events.clear();
                 data_events.clear();
                 ir_events.clear();
+                hid_events.clear();
                 disconnect.signal(());
             }
         }
@@ -433,9 +434,12 @@ async fn main(_spawner: Spawner) {
                 }
             };
 
+            if !control.dtr() {
+                parser = wire::Line::default();
+                continue;
+            }
             for &byte in &chunk[..count] {
                 let Some((bytes, overflow)) = parser.push(&mut line, session_epoch.get(), byte) else { continue };
-                if !control.dtr() { continue; }
                 if overflow {
                     let _ = events.try_send(b"ERR UART LINE TOO LONG\n");
                 } else if core::str::from_utf8(bytes).is_err() {
@@ -486,6 +490,9 @@ async fn main(_spawner: Spawner) {
     let hid_task = async {
         loop {
             let report = hid_events.receive().await;
+            if !control.dtr() { continue; }
+            let epoch = session_epoch.get();
+            // Always attempt release, even if CDC closes after the press.
             let (press, release, len) = report.packets();
 
             let pressed = embassy_time::with_timeout(
@@ -508,7 +515,9 @@ async fn main(_spawner: Spawner) {
                 b"ERR HID WRITE\n"
             };
 
-            let _ = events.try_send(result);
+            if control.dtr() && epoch == session_epoch.get() {
+                let _ = events.try_send(result);
+            }
         }
     };
 
@@ -543,6 +552,7 @@ async fn main(_spawner: Spawner) {
     });
 
     let eeprom_lease = Cell::new(None::<(Instant, u8, bool)>);
+    let lease_epoch = Cell::new(0u32);
     let reload_eeprom = |bus: &mut _| {
         alarm_revision.set(alarm_revision.get().wrapping_add(1));
         calibration_data.set(eeprom::load_calibration(bus));
@@ -550,6 +560,16 @@ async fn main(_spawner: Spawner) {
         peripheral_config.set(eeprom::load_peripherals(bus));
         calibration.set(if calibration_data.get().is_none() && peripheral_config.get().display && peripheral_config.get().touch { 1 } else { 0 });
         display_color.set(eeprom::load_color(bus).unwrap_or(0xFF00FF));
+    };
+    // Only revoke a lease while holding the bus. A page write may still be
+    // completing when DTR falls. Reload dirty caches exactly once on exit.
+    let expire_lease = |bus: &mut _| {
+        if let Some((until, _, dirty)) = eeprom_lease.get()
+            && (lease_epoch.get() != session_epoch.get() || Instant::now() >= until)
+        {
+            if dirty { reload_eeprom(bus); }
+            eeprom_lease.set(None);
+        }
     };
     let bme_task = async {
         let minute_key = |dt: rtc::DateTime| (dt.year, dt.month, dt.day, dt.hour, dt.minute);
@@ -573,15 +593,11 @@ async fn main(_spawner: Spawner) {
         loop {
             if eeprom_lease.get().is_some() {
                 let mut bus = i2c.lock().await;
-                if let Some((until, _, dirty)) = eeprom_lease.get() {
-                    if Instant::now() >= until {
-                        if dirty { reload_eeprom(&mut bus); }
-                        eeprom_lease.set(None);
-                    } else {
-                        drop(bus);
-                        Timer::after_millis(100).await;
-                        continue;
-                    }
+                expire_lease(&mut bus);
+                if eeprom_lease.get().is_some() {
+                    drop(bus);
+                    Timer::after_millis(100).await;
+                    continue;
                 }
             }
             if calibration.get() == 3
@@ -787,6 +803,10 @@ async fn main(_spawner: Spawner) {
                                 command if eeprom::transfer_op(command).is_some() => {
                                     let result = {
                                         let mut bus = i2c.lock().await;
+                                        if epoch != session_epoch.get() || !control.dtr() { break; }
+                                        expire_lease(&mut bus);
+                                        // A new lock can be acquired only while the lease is vacant.
+                                        if eeprom_lease.get().is_none() { lease_epoch.set(epoch); }
                                         let result = eeprom::transfer_command(&mut bus, command, &eeprom_lease, calibration.get() == 3).await;
                                         if result.as_ref().is_some_and(|r| r.release)
                                             && let Some((_, _, dirty)) = eeprom_lease.get() {
@@ -1142,6 +1162,7 @@ async fn main(_spawner: Spawner) {
                                         if burst {
                                             for repeat in 1..=3 {
                                                 Timer::at(started + Duration::from_millis(108 * repeat)).await;
+                                                if epoch != session_epoch.get() || !control.dtr() { break; }
 
                                                 ir_pwm.ch1().set_duty_cycle_percent(33);
                                                 Timer::after_micros(9000).await;
