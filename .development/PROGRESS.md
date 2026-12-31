@@ -5,3 +5,6 @@ Isolated checkout of anothermist/Misty_Bridge main 841b36107c6797f0834675c33ff10
 
 ## RTC response and sensor cadence
 The new weekday test reproduced the two-byte versus three-byte panic on the old frame implementation. All seven host tests now pass. Thumb release build and export passed at 95,368 B and 17,000 B static RAM. Reviewed diff. Invalid BCD and 12-hour time are covered.
+
+## Offline firmware image validation
+Bash syntax, release ELF, factory HEX round trip, both checked-in bootloader hashes and 8 rejection cases passed with an OpenOCD trap and optimized Python. Diff reviewed. Original bootloader artifacts preserved.

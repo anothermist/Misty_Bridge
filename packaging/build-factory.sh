@@ -18,6 +18,7 @@ bash firmware/stm32f103/flash.sh \
 
 python3 - "$boot" "$work" <<'PY'
 from pathlib import Path
+import struct
 import sys
 
 boot, work = map(Path, sys.argv[1:])
@@ -25,8 +26,12 @@ boot, work = map(Path, sys.argv[1:])
 b = (boot / "misty-bridge-bootloader-128.bin").read_bytes()
 a = (work / "application.bin").read_bytes()
 
-assert 8 <= len(b) <= 8192
-assert 8 <= len(a) <= 122880
+if not 8 <= len(b) <= 8192 or not 8 <= len(a) <= 122880:
+    sys.exit("Invalid factory image size")
+stack, reset = struct.unpack_from("<II", b)
+if not (0x20000000 < stack <= 0x20005000 and stack % 8 == 0
+        and reset & 1 and 0x08000008 <= reset < 0x08000000 + len(b)):
+    sys.exit("Invalid bootloader vectors")
 
 (work / "factory.bin").write_bytes(
     b.ljust(8192, b"\xff") + a
