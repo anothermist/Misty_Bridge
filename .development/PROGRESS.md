@@ -74,3 +74,6 @@ Seven regression cases failed on the previous converter. All eight test methods 
 
 ## Installer revision and tag consistency
 Eight mismatches were accepted by the previous installer in offline runs. Bash syntax, diff and all 48 revised scenarios passed for both architectures and package formats. Covered historical revision 1, revision 2, stable and prerelease naming, metadata mismatches and an already newer installation. No actual downloads, package installs or elevated commands in the tests. Native launcher tests remain separate work.
+
+## AArch64 application, packages and isolated startup
+Cross-compiled and linked the real AArch64 desktop in the dev profile. Local DEB and Arch payloads, metadata, executable architecture, checksums, launcher and MTREE digests matched. Ran the application under QEMU 10.0.13 before and after stripping and extraction. Disabled autostart, icon and launcher creation and duplicate normal, --show and --autostart launches passed with an isolated profile. Rejected renamed packages and an incomplete MTREE even with valid package checksums. Reviewed diff and Bash syntax. Real windows and tray unavailable because D-Bus and Xvfb could not open local sockets. Native x86_64 release linking remains in progress.

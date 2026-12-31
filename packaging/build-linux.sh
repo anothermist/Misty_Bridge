@@ -46,6 +46,10 @@ trap 'rm -rf -- "$tmp"' EXIT
 stage="$tmp/stage"
 install -Dm755 "$binary" "$stage/usr/bin/misty-bridge"
 "$strip_tool" "$stage/usr/bin/misty-bridge"
+if (( $# == 0 )); then
+    # Only run the native executable built from this checkout.
+    python3 -B tools/test_launch.py "$stage/usr/bin/misty-bridge"
+fi
 install -Dm755 packaging/install.sh "$stage/usr/bin/misty-bridge-update"
 install -Dm644 packaging/misty-bridge.desktop "$stage/usr/share/applications/net.mistyhome.Bridge.desktop"
 install -Dm644 desktop/ui/assets/icons/purple.svg "$stage/usr/share/icons/hicolor/scalable/apps/net.mistyhome.Bridge.svg"

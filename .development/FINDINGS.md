@@ -49,3 +49,5 @@ Low L2 fixed. The default Cargo runner under firmware/stm32f103 programs hardwar
 High H21 fixed. Zero the first page of a 4 KiB dump with alarm data at 0x0400. It used to convert to a valid empty MB03 image. Reject headerless modern records, mixed layouts and nonblank unknown data with no valid legacy records. Medium M11 fixed. Repeating an MB02 conversion without a layout change used to discard damaged or stale pressure pages. Preserve the original bytes.
 
 High H22 fixed. A correct digest and release URL were insufficient when a package was renamed or its internal version differed. Derive the expected package version and revision from the tag and filename and compare it with the package header before any installation.
+
+Medium M12 fixed. A gzip integrity check on .MTREE accepted a missing executable entry. Compare its complete SHA-256 listing against all packaged files and verify package versions against filenames. Low L3 addressed. Exercise launcher behavior and duplicate instance notifications in a temporary profile as part of the native package build.
