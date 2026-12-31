@@ -86,3 +86,6 @@ Three source-level hardware tests passed. Reconstructed the application UID from
 
 ## Severity and qualification review
 Checked all 44 issue IDs and severity totals against the individual entries. 36 fixed or addressed, 4 mitigated and 4 open. H10 is the outstanding High issue. The locked software checks passed on Rust 1.101.0, including the 1880 × 980 Slint software-renderer test. Git integrity, the full diff and two imports preserving staged, unstaged and untracked test changes passed. The native release is still building.
+
+## Native release and combined package checks
+The locked offline x86_64 Linux release build with the unchanged optimized fat LTO profile passed. Checked runtime dependency resolution and native startup after stripping. DEB and Arch payloads matched. Verified all seven staging assets against per-job manifests and the aggregate SHA256SUMS with a cross-compiled dev AArch64 binary. Extracted executables contained the same 97,824 firmware bytes as the standalone ELF export. Verified desktop entries, udev rules and installer scripts. No install or publication. The AArch64 release build is now running separately.
