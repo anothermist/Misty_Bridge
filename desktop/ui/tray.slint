@@ -8,7 +8,9 @@ export component BridgeTray inherits SystemTrayIcon {
 
     in property <[string]> action-labels;
     callback activate-action(int);
-    callback open-settings();
+    in property <[string]> tab-labels;
+    in property <[int]> tab-indices;
+    callback open-settings(int);
     callback quit();
 
     Menu {
@@ -21,8 +23,12 @@ export component BridgeTray inherits SystemTrayIcon {
 
 
         MenuItem {
-            title: "Settings";
-            activated => { root.open-settings(); }
+            title: "Show Misty Bridge";
+            activated => { root.open-settings(0); }
+        }
+        for label[i] in root.tab-labels: MenuItem {
+            title: label;
+            activated => { root.open-settings(root.tab-indices[i]); }
         }
 
         MenuItem {

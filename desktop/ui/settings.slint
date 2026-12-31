@@ -1019,6 +1019,13 @@ export component SettingsWindow inherits Window {
     in-out property <[string]> cam-names;
     in-out property <[string]> cam-profiles;
     in-out property <int> active-page: 0;
+    private property <[string]> tab-names: ["General", "IR Remote", "RF 315/433", "Scripts", "Macros", "Schedule", "Home Assistant", "Neuronets", "Console", "Sensors", "Cameras", "Peripherals", "Information"];
+    in property <[int]> visible-tabs;
+    in property <[bool]> tab-visible;
+    in property <[bool]> tab-shortcut;
+    callback configure-tab(int, bool, bool);
+    public function tab-page(idx: int) -> int { return root.page-for(idx); }
+    pure function page-for(idx: int) -> int { return (idx == 0 ? 0 : idx < 6 ? idx + 1 : idx == 6 ? 1 : idx == 7 ? 10 : idx == 8 ? 8 : idx == 9 ? 11 : idx == 10 ? 12 : idx == 11 ? 7 : 9); }
     in-out property <int> ha-history-period: 6;
     in-out property <int> ha-history-unit: 0;
     pure callback sensor-display-value(string, int, int) -> string;
@@ -1062,13 +1069,13 @@ export component SettingsWindow inherits Window {
         tabs := HorizontalLayout {
             spacing: BridgeStyle.gap;
             height: 40px;
-            for label[index] in ["General", "IR Remote", "RF 315/433", "Scripts", "Macros", "Schedule", "Home Assistant", "Neuronets", "Console", "Sensors", "Cameras", "Peripherals", "Information"]: Button {
-                text: label;
+            for tab in root.visible-tabs: Button {
+                text: root.tab-names[tab];
                 preferred-width: 120px;
                 min-width: 90px;
                 horizontal-stretch: 1;
-                primary: root.active-page == (index == 0 ? 0 : index < 6 ? index + 1 : index == 6 ? 1 : index == 7 ? 10 : index == 8 ? 8 : index == 9 ? 11 : index == 10 ? 12 : index == 11 ? 7 : 9);
-                clicked => { root.play-key-sound(); root.active-page = (index == 0 ? 0 : index < 6 ? index + 1 : index == 6 ? 1 : index == 7 ? 10 : index == 8 ? 8 : index == 9 ? 11 : index == 10 ? 12 : index == 11 ? 7 : 9); }
+                primary: root.active-page == root.page-for(tab);
+                clicked => { root.play-key-sound(); root.active-page = root.page-for(tab); }
             }
         }
         Rectangle {
@@ -1181,28 +1188,30 @@ export component SettingsWindow inherits Window {
 
                     HorizontalLayout {
                         height: BridgeStyle.row-height;
-                        spacing: BridgeStyle.gap;
-                        for label[index] in ["Scientific", "Color Gradient", "Minimal", "Mono Gradient", "Spectrum", "Zones", "Trend"]: Button {
-                            property <int> style-id: index == 0 ? 2
-                                : index == 1 ? 5
-                                : index == 2 ? 0
-                                : index == 3 ? 1
-                                : index == 4 ? 4
-                                : index == 5 ? 6 : 3;
-                            horizontal-stretch: 1;
-                            preferred-width: 0px;
-                            min-width: 0px;
-                            text: label;
-                            primary: root.barograph-style == self.style-id;
-                            clicked => {
+                        spacing: 4px;
+
+                        chart-style := ComboBox {
+                            width: 176px;
+                            height: BridgeStyle.row-height;
+                            model: ["Scientific", "Color Gradient", "Minimal", "Mono Gradient", "Spectrum", "Zones", "Trend"];
+
+                            current-index: root.barograph-style == 2 ? 0
+                                : root.barograph-style == 5 ? 1
+                                : root.barograph-style == 0 ? 2
+                                : root.barograph-style == 1 ? 3
+                                : root.barograph-style == 4 ? 4
+                                : root.barograph-style == 6 ? 5 : 6;
+
+                            selected(value) => {
                                 root.play-key-sound();
-                                root.barograph-style = self.style-id;
+                                root.barograph-style = value == "Scientific" ? 2
+                                    : value == "Color Gradient" ? 5
+                                    : value == "Minimal" ? 0
+                                    : value == "Mono Gradient" ? 1
+                                    : value == "Spectrum" ? 4
+                                    : value == "Zones" ? 6 : 3;
                             }
                         }
-                    }
-                    HorizontalLayout {
-                        height: BridgeStyle.row-height;
-                        spacing: 4px;
 
                         for label[index] in (root.ha-history-entity == ""
                             ? ["3h", "6h", "12h", "24h", "2d", "3d", "7d", "14d", "20d", "30d", "All"]
@@ -1219,7 +1228,7 @@ export component SettingsWindow inherits Window {
                                 : index == 8 ? 8
                                 : index == 9 ? 3 : 4;
 
-                            width: 56px;
+                            width: root.ha-history-entity == "" ? 52px : 41px;
                             text: label;
                             primary: root.ha-history-entity == ""
                                 ? root.barograph-period == self.period-id
@@ -1845,6 +1854,44 @@ export component SettingsWindow inherits Window {
                             text: "Browse";
                             width: 88px;
                             clicked => { root.choose-custom-icon(); }
+                        }
+                    }
+                    VerticalLayout {
+                        padding-top: 12px;
+                        spacing: 4px;
+                        BridgeHeader {
+                            height: 24px;
+                            HorizontalLayout {
+                                padding-left: 8px; padding-right: 6px;
+                                Text { text: "Tabs"; font-size: 16px; font-weight: 600; vertical-alignment: center; }
+                                Text { text: "Visible"; font-size: 16px; font-weight: 600; width: 116px; horizontal-alignment: center; vertical-alignment: center; }
+                                Text { text: "Tray"; font-size: 16px; font-weight: 600; width: 40px; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                        for i in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]: HorizontalLayout {
+                            height: root.general-app-icon == 15 ? 26px : 30px;
+                            padding-left: 6px; padding-right: 6px;
+                            Text { text: root.tab-names[i]; font-size: 16px; vertical-alignment: center; }
+                            Rectangle {
+                                width: 116px;
+                                Switch {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    
+                                    checked: root.tab-visible[i];
+                                    toggled => { root.play-key-sound(); root.configure-tab(i, false, self.checked); }
+                                }
+                            }
+                            Rectangle {
+                                width: 40px;
+                                Switch {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    
+                                    checked: root.tab-shortcut[i];
+                                    toggled => { root.play-key-sound(); root.configure-tab(i, true, self.checked); }
+                                }
+                            }
                         }
                     }
                     Text { text: root.general-status; visible: root.general-status != ""; wrap: word-wrap; }

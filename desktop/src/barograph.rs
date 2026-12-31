@@ -188,10 +188,10 @@ fn chart(points: &[Point], style: i32, period: i32, unit: i32, now: i64) -> Opti
         .into_iter().find(|v| *v >= desired).unwrap_or(100.0);
     let low = ((min - step) / step).floor() * step;
     let high = (((max + step) / step).ceil() * step).max(low + 4.0 * step);
-    let (left, right, top, bottom) = (80.0, 1575.0, 35.0, 605.0);
+    let (left, right, top, bottom) = (80.0, 1575.0, 35.0, 1033.0);
     let x = |h: i64| left + (h - start) as f64 / (now - start).max(1) as f64 * (right-left);
     let y = |p: u16| bottom - (f64::from(p)-low)/(high-low)*(bottom-top);
-    let mut svg = String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="660" viewBox="0 0 1600 660"><defs><linearGradient id="area" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e59aef" stop-opacity=".40"/><stop offset="100%" stop-color="#e59aef" stop-opacity=".02"/></linearGradient></defs><g font-family="sans-serif" font-size="16" fill="#aaaaaa">"##);
+    let mut svg = String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1088" viewBox="0 0 1600 1088"><defs><linearGradient id="area" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e59aef" stop-opacity=".40"/><stop offset="100%" stop-color="#e59aef" stop-opacity=".02"/></linearGradient></defs><g font-family="sans-serif" font-size="18" fill="#aaaaaa">"##);
     chart_palette(&mut svg, style,
         (left, right, top, bottom), low, high, Some(1.0), false);
     let ink = chart_ink(style);
@@ -218,7 +218,7 @@ fn chart(points: &[Point], style: i32, period: i32, unit: i32, now: i64) -> Opti
         let hour = start+(now-start)*i/6;
         let xx = x(hour);
         let anchor = if i==0 { "start" } else if i==6 { "end" } else { "middle" };
-        let _ = write!(svg, r##"<path d="M{xx} {top} V{bottom}" stroke="#343434" stroke-width="1"/><text x="{xx}" y="635" text-anchor="{anchor}">{}</text>"##, label(hour,time_format));
+        let _ = write!(svg, r##"<path d="M{xx} {top} V{bottom}" stroke="#343434" stroke-width="1"/><text x="{xx}" y="1063" text-anchor="{anchor}">{}</text>"##, label(hour,time_format));
     }
     // Never bridge missing hourly samples.
     for run in points.chunk_by(|a,b| b.0 == a.0 + 1) {
@@ -444,20 +444,61 @@ pub(crate) fn setup(window: &SettingsWindow) {
         .and_then(|v| v.trim().parse::<i32>().ok()).filter(|v| (0..=6).contains(v)) {
         window.set_barograph_style(style);
     }
-    let saved_style = std::cell::Cell::new(window.get_barograph_style());
+    let default_style = window.get_barograph_style();
+    let styles_path = crate::general::config_dir().join("sensor-chart-styles");
+    let mut styles = std::collections::BTreeMap::<String, i32>::new();
+
+    if let Ok(data) = std::fs::read_to_string(&styles_path) {
+        for line in data.lines() {
+            if let Some((key, value)) = line.rsplit_once('\t') {
+                if let Ok(style) = value.parse::<i32>() {
+                    if (0..=6).contains(&style) {
+                        styles.insert(key.to_owned(), style);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut active_sensor = String::new();
+    let mut saved_style = default_style;
     let weak = window.as_weak();
     let timer = Timer::default();
     let state_tick = state.clone();
     let mut local_history = crate::local_bme_history::Recorder::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(350), move || {
         if let Some(w) = weak.upgrade() {
+            let entity = w.get_ha_history_entity();
+            let sensor = if entity.is_empty() {
+                format!("bme280:{}", w.get_local_bme_sensor())
+            } else {
+                format!("ha:{:?}:{}", w.get_ha_history_server(), entity)
+            };
+
             let style = w.get_barograph_style();
-            if style != saved_style.get() {
-                saved_style.set(style);
-                if let Err(error) = crate::general::atomic_write(&style_path,style.to_string().as_bytes(),0o600) {
-                    eprintln!("Barograph style: {error}");
+
+            if !active_sensor.is_empty() && style != saved_style {
+                styles.insert(active_sensor.clone(), style);
+
+                let data = styles.iter()
+                    .map(|(key, value)| format!("{key}\t{value}\n"))
+                    .collect::<String>();
+
+                match crate::general::atomic_write(
+                    &styles_path, data.as_bytes(), 0o600
+                ) {
+                    Ok(()) => saved_style = style,
+                    Err(error) => eprintln!("Sensor chart styles: {error}"),
                 }
             }
+
+            if sensor != active_sensor {
+                active_sensor = sensor;
+                saved_style = styles.get(&active_sensor)
+                    .copied().unwrap_or(default_style);
+                w.set_barograph_style(saved_style);
+            }
+
             let units = (
                 w.get_ha_history_unit(),
                 w.get_barograph_unit(),

@@ -129,10 +129,10 @@ fn chart(h: &History, style: i32) -> Option<(String, crate::SensorChartStats)> {
         (low, high, ((high-low)/step).round().clamp(2.0, 16.0) as usize)
     };
     let digits = (-step.log10().floor()).clamp(0.0, 8.0) as usize;
-    let (left,right,top,bottom) = (100.0,1575.0,35.0,605.0);
+    let (left,right,top,bottom) = (100.0,1575.0,35.0,1033.0);
     let x = |t:i64| left+(t-h.start) as f64/(h.end-h.start).max(1) as f64*(right-left);
     let y = |v:f64| bottom-(v-low)/(high-low)*(bottom-top);
-    let mut svg = String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="660" viewBox="0 0 1600 660"><defs><linearGradient id="area" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e59aef" stop-opacity=".40"/><stop offset="100%" stop-color="#e59aef" stop-opacity=".02"/></linearGradient></defs><g font-family="sans-serif" font-size="16" fill="#aaaaaa">"##);
+    let mut svg = String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1088" viewBox="0 0 1600 1088"><defs><linearGradient id="area" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e59aef" stop-opacity=".40"/><stop offset="100%" stop-color="#e59aef" stop-opacity=".02"/></linearGradient></defs><g font-family="sans-serif" font-size="18" fill="#aaaaaa">"##);
     let pressure_scale = match h.unit.as_str() {
         "hPa" | "mbar" => Some(1.0),
         "mmHg" => Some(0.750061683),
@@ -167,7 +167,7 @@ fn chart(h: &History, style: i32) -> Option<(String, crate::SensorChartStats)> {
         let format = if h.end-h.start <= 3*86400 { "%d %b %H:%M" } else { "%d %b" };
         let label = DateTime::<Utc>::from_timestamp(t,0)?.with_timezone(&Local).format(format).to_string();
         let anchor = if i==0 { "start" } else if i==6 { "end" } else { "middle" };
-        let _ = write!(svg, r##"<path d="M{xx} {top} V{bottom}" stroke="#343434"/><text x="{xx}" y="635" text-anchor="{anchor}">{}</text>"##, escape(&label));
+        let _ = write!(svg, r##"<path d="M{xx} {top} V{bottom}" stroke="#343434"/><text x="{xx}" y="1063" text-anchor="{anchor}">{}</text>"##, escape(&label));
     }
     // Unknown/unavailable events are explicit gaps, not zeros.
     for run in h.points.split(|p| p.1.is_none()).filter(|r| !r.is_empty()) {

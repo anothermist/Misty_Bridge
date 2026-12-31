@@ -81,6 +81,8 @@ struct Preferences {
     custom_icon: String,
     theme: i32,
     last_tab: i32,
+    hidden_tabs: Vec<i32>,
+    tray_tabs: Vec<i32>,
     last_ir_view: i32,
 }
 
@@ -103,6 +105,8 @@ impl Default for Preferences {
             custom_icon: String::new(),
             theme: 1,
             last_tab: 0,
+            hidden_tabs: Vec::new(),
+            tray_tabs: Vec::new(),
             last_ir_view: -1,
         }
     }
@@ -493,6 +497,34 @@ impl General {
         self.save(p)
     }
 
+    fn render_tabs(&self, w: &SettingsWindow, tray: &BridgeTray) {
+        let p = self.get();
+        let names = ["General", "IR Remote", "RF 315/433", "Scripts", "Macros", "Schedule", "Home Assistant", "Neuronets", "Console", "Sensors", "Cameras", "Peripherals", "Information"];
+        let mut shown = Vec::new();
+        let mut visible = Vec::new();
+        let mut shortcuts = Vec::new();
+        let mut indices = Vec::new();
+        let mut titles = Vec::<slint::SharedString>::new();
+        for (i, name) in names.iter().enumerate() {
+            let index = i as i32;
+            let page = w.invoke_tab_page(index);
+            let show = i == 0 || !p.hidden_tabs.contains(&page);
+            let shortcut = i == 0 || p.tray_tabs.contains(&page);
+            visible.push(show);
+            shortcuts.push(shortcut);
+            if show { shown.push(index); }
+            if shortcut && i != 0 {
+                indices.push(index);
+                titles.push((*name).into());
+            }
+        }
+        w.set_tab_visible(slint::ModelRc::new(slint::VecModel::from(visible)));
+        w.set_tab_shortcut(slint::ModelRc::new(slint::VecModel::from(shortcuts)));
+        w.set_visible_tabs(slint::ModelRc::new(slint::VecModel::from(shown)));
+        tray.set_tab_indices(slint::ModelRc::new(slint::VecModel::from(indices)));
+        tray.set_tab_labels(slint::ModelRc::new(slint::VecModel::from(titles)));
+    }
+
     fn get(&self) -> Preferences {
         self.config.lock().unwrap().clone()
     }
@@ -566,6 +598,8 @@ impl General {
             custom_icon: self.get().custom_icon,
             theme: 1,
             last_tab: window.get_active_page(),
+            hidden_tabs: self.get().hidden_tabs,
+            tray_tabs: self.get().tray_tabs,
             last_ir_view: window.get_ir_view(),
             app_icon: ICON_STYLES
                 .get(window.get_general_app_icon() as usize)
@@ -661,7 +695,24 @@ impl General {
         window.on_play_key_sound(move || sound_general.play_key());
         self.populate(window);
         let saved_view = self.get();
-        window.set_active_page(if matches!(saved_view.last_tab, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10) { saved_view.last_tab } else { 0 });
+        self.render_tabs(window, tray);
+        let last = saved_view.last_tab;
+        window.set_active_page(if (0..13).any(|i| window.invoke_tab_page(i) == last)
+            && !saved_view.hidden_tabs.contains(&last) { last } else { 0 });
+        let owner = self.clone();
+        let ui = window.as_weak();
+        let menu = tray.as_weak();
+        window.on_configure_tab(move |index, shortcut, enabled| {
+            let (Some(w), Some(t)) = (ui.upgrade(), menu.upgrade()) else { return };
+            if !(1..13).contains(&index) { return; }
+            let page = w.invoke_tab_page(index);
+            let mut p = owner.get();
+            let list = if shortcut { &mut p.tray_tabs } else { &mut p.hidden_tabs };
+            list.retain(|id| *id != page);
+            if enabled == shortcut { list.push(page); }
+            if let Err(e) = owner.save(p) { w.set_general_status(e.to_string().into()); }
+            owner.render_tabs(&w, &t);
+        });
         window.set_ir_view(saved_view.last_ir_view.clamp(-1, 3));
         apply_tray_icon(tray, &self.get());
         window.set_general_status("".into());

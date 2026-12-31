@@ -1595,7 +1595,7 @@ fn attach_catalog_ui(
         };
 
         w.set_ha_action_busy(true);
-        w.set_ha_action_message("Running...".into());
+        w.set_ha_action_message("".into());
 
         let m = m.clone();
         let weak = weak.clone();
@@ -1606,7 +1606,7 @@ fn attach_catalog_ui(
             let _ = weak.upgrade_in_event_loop(move |w| {
                 w.set_ha_action_busy(false);
                 w.set_ha_action_message(match result {
-                    Ok(()) => "Action accepted".into(),
+                    Ok(()) => "".into(),
                     Err(e) => e.into(),
                 });
             });

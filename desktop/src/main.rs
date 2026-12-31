@@ -101,8 +101,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let weak = settings.as_weak();
 
     let restore_general = general.clone();
-    tray.on_open_settings(move || {
+    tray.on_open_settings(move |index| {
         if let Some(window) = weak.upgrade() {
+            window.set_active_page(window.invoke_tab_page(index));
             restore_general.restore(&window);
         }
     });
