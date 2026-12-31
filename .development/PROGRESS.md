@@ -8,3 +8,6 @@ The new weekday test reproduced the two-byte versus three-byte panic on the old 
 
 ## Offline firmware image validation
 Bash syntax, release ELF, factory HEX round trip, both checked-in bootloader hashes and 8 rejection cases passed with an OpenOCD trap and optimized Python. Diff reviewed. Original bootloader artifacts preserved.
+
+## Manual DFU and per-controller recovery
+Ten isolated identity and updater tests passed with the real embedded application. Inspected both job constructors, controller identity checks, gate ordering and diff. Full desktop and Slint build still running. Pending firmware RF, IR and display changes are outside this commit.

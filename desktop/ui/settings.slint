@@ -105,6 +105,7 @@ export struct FirmwareRow {
     connect-enabled: bool,
     bootloader: int,
     updating: bool,
+    update-key: string,
     uid: string,
     installed: string,
     latest: string,
@@ -630,7 +631,13 @@ export component SettingsWindow inherits Window {
     in property <bool> firmware-update-running: false;
     in property <float> firmware-update-progress: 0.0;
     in property <string> firmware-update-status: "";
-    callback firmware-update(string);
+    private property <string> confirm-update;
+    confirm-timer := Timer {
+        interval: 8s;
+        running: root.confirm-update != "";
+        triggered => { root.confirm-update = ""; }
+    }
+    callback firmware-update(string, string);
     callback set-controller-enabled(string, bool);
 
     in property <[string]> active-devices;
@@ -5715,7 +5722,9 @@ export component SettingsWindow inherits Window {
                         x: 8px;
                         width: parent.width - 16px;
                         height: parent.height;
-                        text: "Controller";
+                        text: root.firmware-update-status == "" ? "Controller" :
+                            "Controller   •   " + root.firmware-update-status;
+                        overflow: elide;
                         vertical-alignment: center;
                         font-size: 16px;
                         font-weight: 600;
@@ -5859,6 +5868,22 @@ export component SettingsWindow inherits Window {
                                 toggled => {
                                     root.play-key-sound();
                                     root.set-controller-enabled(item.uid, self.checked);
+                                }
+                            }
+
+                            Button {
+                                text: item.update-key != "" && root.confirm-update == item.update-key
+                                    ? "Confirm" : item.connected ? "Update" : "Recover";
+                                width: 104px;
+                                enabled: item.update-key != "" && !root.firmware-update-running && !root.eeprom-busy;
+                                clicked => {
+                                    root.play-key-sound();
+                                    if root.confirm-update == item.update-key {
+                                        root.confirm-update = "";
+                                        root.firmware-update(item.uid, item.update-key);
+                                    } else {
+                                        root.confirm-update = item.update-key;
+                                    }
                                 }
                             }
 

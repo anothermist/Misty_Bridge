@@ -31,6 +31,19 @@ pub(crate) fn closed(uid: &str, id: u64) {
     if r.links.get(uid).is_some_and(|l| l.id == id) { r.links.remove(uid); }
     r.waiting.retain(|_, w| w.uid != uid || w.id != id);
 }
+// Freeze the application link before handing it to DFU. Never block on the
+// per-link mutex while holding the registry mutex.
+pub(crate) fn request_bootloader(uid: &str, id: u64) -> Result<(), String> {
+    let mut r = registry().lock().unwrap();
+    let link = r.links.get(uid).filter(|l| l.id == id).ok_or("Controller changed")?;
+    let gate = link.gate.clone();
+    let _guard = gate.try_lock().map_err(|_| "EEPROM busy. Retry after the transfer.")?;
+    link.sender.try_send("BOOTLOADER".into()).map_err(|e| e.to_string())?;
+    r.links.remove(uid);
+    r.waiting.retain(|_, w| w.uid != uid || w.id != id);
+    Ok(())
+}
+
 pub(crate) fn response(uid: &str, id: u64, line: &str) -> bool {
     let Some(rest) = line.strip_prefix("AR ") else { return false; };
     let Some((token, text)) = rest.split_once(' ') else { return false; };

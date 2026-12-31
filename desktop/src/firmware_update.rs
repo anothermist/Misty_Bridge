@@ -13,7 +13,19 @@ pub fn compatible(uid: &str, version: u8) -> bool {
         _ => return false,
     };
 
-    (8..=capacity).contains(&IMAGE.len())
+    valid_image(IMAGE, capacity)
+}
+
+fn valid_image(image: &[u8], capacity: usize) -> bool {
+    if !(8..=capacity).contains(&image.len()) || !image.len().is_multiple_of(2) {
+        return false;
+    }
+    let stack = u32::from_le_bytes(image[..4].try_into().unwrap());
+    let reset = u32::from_le_bytes(image[4..8].try_into().unwrap());
+    (0x2000_0001..=0x2000_5000).contains(&stack)
+        && stack.is_multiple_of(8)
+        && reset & 1 == 1
+        && (0x0800_2008..0x0800_2000 + image.len() as u32).contains(&reset)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +34,49 @@ pub struct Device {
     pub port: String,
     pub serial: String,
     pub uid: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Application(u64),
+    Recovery(Device),
+}
+
+impl Target {
+    pub fn key(&self, uid: &str) -> String {
+        match self {
+            Self::Application(id) => format!("{uid}/app/{id}"),
+            Self::Recovery(d) => format!("{uid}/dfu/{}/{}", d.port, d.version),
+        }
+    }
+}
+
+fn unique<'a>(devices: &'a [Device], uid: &str) -> Option<&'a Device> {
+    let mut it = devices.iter().filter(|d| d.uid == uid);
+    let first = it.next()?;
+    it.next().is_none().then_some(first)
+}
+
+pub fn target(
+    uid: &str,
+    enabled: bool,
+    present: bool,
+    eligible: Option<u64>,
+    devices: &[Device],
+) -> Option<Target> {
+    if !enabled {
+        return None;
+    }
+    if present {
+        if devices.iter().any(|d| d.uid == uid) {
+            return None;
+        }
+        return eligible.map(Target::Application);
+    }
+    unique(devices, uid)
+        .filter(|d| compatible(uid, d.version))
+        .cloned()
+        .map(Target::Recovery)
 }
 
 fn read(path: &Path, name: &str) -> Option<String> {
@@ -102,7 +157,7 @@ pub fn transfer(device: &Device) -> Result<(), String> {
 
     let devices = scan();
 
-    if !devices.contains(device) || devices.iter().filter(|d| d.uid == device.uid).count() != 1 {
+    if unique(&devices, &device.uid) != Some(device) {
         return Err("DFU identity verification failed".into());
     }
 
@@ -126,12 +181,19 @@ pub fn transfer(device: &Device) -> Result<(), String> {
 
         fs::write(&image, IMAGE).map_err(|e| e.to_string())?;
 
-        if !scan().contains(device) {
+        if unique(&scan(), &device.uid) != Some(device) {
             return Err("DFU device changed or disconnected".into());
         }
 
         let output = Command::new("timeout")
-            .args(["120s", "dfu-util", "-d", "1209:db42", "-p"])
+            .args([
+                "--kill-after=5s",
+                "120s",
+                "dfu-util",
+                "-d",
+                "1209:db42",
+                "-p",
+            ])
             .arg(&device.port)
             .arg("-S")
             .arg(&device.serial)
@@ -265,6 +327,57 @@ impl Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_checks_before_transfer() {
+        assert!(valid_image(IMAGE, 122880));
+        assert!(!valid_image(IMAGE, IMAGE.len() - 1));
+        assert!(!valid_image(&IMAGE[..9], 122880));
+        for (offset, value) in [(0, 0u32), (0, 0x20005004), (4, 0x08002008), (4, 0x08000001)] {
+            let mut image = IMAGE.to_vec();
+            image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            assert!(!valid_image(&image, 122880));
+        }
+    }
+
+    #[test]
+    fn target_must_be_unambiguous_and_current() {
+        let uid = "51FF74064970515631122487";
+        let dev = Device {
+            version: 2,
+            uid: uid.into(),
+            port: "1-2".into(),
+            serial: uid.into(),
+        };
+        let one = [dev.clone()];
+        assert!(target(uid, false, false, None, &one).is_none());
+        assert!(target(uid, true, true, Some(1), &one).is_none());
+        assert!(target(uid, true, false, None, &[dev.clone(), dev.clone()]).is_none());
+        assert_eq!(
+            target(uid, true, false, None, &one),
+            Some(Target::Recovery(dev))
+        );
+        assert_ne!(
+            Target::Application(1).key(uid),
+            Target::Application(2).key(uid)
+        );
+    }
+
+    #[tokio::test]
+    async fn refuse_moved_device_and_expire() {
+        let uid = "51FF74064970515631122487";
+        let mut job = Job::waiting(uid.into(), "1-1".into());
+        let dev = Device {
+            version: 2,
+            uid: uid.into(),
+            port: "1-2".into(),
+            serial: uid.into(),
+        };
+        assert!(job.advance(&[dev], false).await.unwrap().is_err());
+        job.phase =
+            Phase::WaitingDfu(std::time::Instant::now() - std::time::Duration::from_secs(20));
+        assert!(job.advance(&[], false).await.unwrap().is_err());
+    }
 
     #[test]
     fn manifestation_disconnect() {

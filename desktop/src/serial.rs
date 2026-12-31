@@ -39,7 +39,7 @@ enum Mode {
 enum Command {
     IrCapture(bool),
     SetControllerEnabled(String, bool),
-    FirmwareUpdate(String),
+    FirmwareUpdate(String, String),
     SetUartLogMirror(bool),
     SetConsoleVerbose(bool),
     MonitorConnect(String, u32),
@@ -93,6 +93,17 @@ struct Session {
     connected: bool,
     sender: mpsc::Sender<String>,
     task: JoinHandle<()>,
+}
+
+fn update_target(
+    uid: &str, enabled: bool, detected: bool, session: Option<&Session>,
+    devices: &[crate::firmware_update::Device], required: &semver::Version,
+) -> Option<crate::firmware_update::Target> {
+    let eligible = session.filter(|s| {
+        s.connected && s.firmware.supports_image(uid)
+            && s.firmware.installed.as_ref().is_some_and(|v| !v.cmp_precedence(required).is_gt())
+    });
+    crate::firmware_update::target(uid, enabled, detected || session.is_some(), eligible.map(|s| s.id), devices)
 }
 
 impl Drop for Session {
@@ -284,10 +295,27 @@ fn script_model(rows: Vec<crate::scripts::Row>) -> ModelRc<crate::ScriptBindingR
     ))
 }
 
-fn discover() -> Result<(Vec<String>, BTreeMap<String, String>), String> {
+#[derive(Default)]
+struct Controllers {
+    ports: BTreeMap<String, String>,
+    ambiguous: std::collections::BTreeSet<String>,
+}
+impl Controllers {
+    fn add(&mut self, uid: String, path: String) {
+        if self.ambiguous.contains(&uid) { return; }
+        if self.ports.get(&uid).is_some_and(|p| *p != path) {
+            self.ports.remove(&uid);
+            self.ambiguous.insert(uid);
+        } else {
+            self.ports.insert(uid, path);
+        }
+    }
+}
+
+fn discover() -> Result<(Vec<String>, Controllers), String> {
     let ports = tokio_serial::available_ports().map_err(|e| e.to_string())?;
     let mut names = BTreeMap::new();
-    let mut devices = BTreeMap::new();
+    let mut devices = Controllers::default();
 
     for directory in ["/dev/serial/by-id", "/dev/serial/by-path"] {
         if let Ok(entries) = std::fs::read_dir(directory) {
@@ -313,7 +341,7 @@ fn discover() -> Result<(Vec<String>, BTreeMap<String, String>), String> {
             && info.vid == VID && info.pid == PID
                 && let Some(uid) = info.serial_number
                     && !uid.is_empty() {
-                        devices.entry(uid).or_insert(port.port_name);
+                        devices.add(uid,port.port_name);
                     }
     }
 
@@ -841,8 +869,8 @@ pub fn setup(
     });
 
     let sender = tx.clone();
-    window.on_firmware_update(move |uid| {
-        let _ = sender.send(Command::FirmwareUpdate(uid.to_string()));
+    window.on_firmware_update(move |uid, key| {
+        let _ = sender.send(Command::FirmwareUpdate(uid.to_string(), key.to_string()));
     });
 
     let sender = tx.clone();
@@ -1032,14 +1060,13 @@ pub fn setup(
                 .and_then(|data| serde_json::from_slice(&data).ok())
                 .unwrap_or_default();
 
-        let mut detected = BTreeMap::<String, String>::new();
+        let mut detected = Controllers::default();
+        let mut scan_valid = false;
 
         let mut firmware_cache =
             BTreeMap::<String, (String, String, String, i32, i32)>::new();
         let mut previous_dfu = Vec::new();
         let mut update = None::<crate::firmware_update::Job>;
-        let mut attempted = std::collections::BTreeSet::<String>::new();
-        let mut manual_update = None::<String>;
         let mut update_status = String::new();
 
         let required = semver::Version::parse(
@@ -1272,11 +1299,13 @@ pub fn setup(
                     let discovered = match discover() {
                         Ok((names, devices)) => {
                             ports = names;
-                            detected = devices.clone();
-                            scan_error = None;
-                            Some(devices)
+                            detected = devices;
+                            scan_valid = true;
+                            scan_error = detected.ambiguous.first().map(|id| format!("Duplicate controller UID {id}"));
+                            Some(detected.ports.clone())
                         }
                         Err(e) => {
+                            scan_valid = false;
                             scan_error = Some(e);
                             None
                         }
@@ -1558,7 +1587,7 @@ pub fn setup(
 
                                 if enabled {
                                     if mode != Mode::Auto {
-                                        next.extend(detected.keys().cloned());
+                                        next.extend(detected.ports.keys().cloned());
                                     }
                                     next.remove(&uid);
                                 } else {
@@ -2035,9 +2064,34 @@ pub fn setup(
                             None
                         }
 
-                        Command::FirmwareUpdate(uid) => {
+                        Command::FirmwareUpdate(uid, key) => {
+                            use crate::firmware_update::{Job, Target, controller_port};
+                            if update.is_some() { continue; }
+                            let target = update_target(
+                                &uid, scan_valid && mode == Mode::Auto && !disabled.contains(&uid)
+                                    && !detected.ambiguous.contains(&uid),
+                                detected.ports.contains_key(&uid), sessions.get(&uid),
+                                &previous_dfu, &required,
+                            ).filter(|t| t.key(&uid) == key);
+                            update_status.clear();
+                            update = match target {
+                                Some(Target::Application(_)) => sessions.get_mut(&uid).and_then(|s| {
+                                    let port = controller_port(&s.path, &uid)?;
+                                    if let Err(e) = alarm_link::request_bootloader(&uid, s.id) {
+                                        update_status = e;
+                                        return None;
+                                    }
+                                    s.connected = false;
+                                    Some(Job::waiting(uid.clone(), port))
+                                }),
+                                Some(Target::Recovery(device)) => Some(Job::from_dfu(device)),
+                                None => None,
+                            };
                             if update.is_none() {
-                                manual_update = Some(uid);
+                                if update_status.is_empty() {
+                                    update_status = "Controller changed or unavailable. Select it again.".into();
+                                }
+                                append(&mut log, format!("[{uid}] {update_status}"));
                             }
                             None
                         }
@@ -2583,81 +2637,12 @@ pub fn setup(
                         "[{}] {}", job.uid, update_status
                     ));
 
+                    if sessions.get(&job.uid).is_some_and(|s| !s.connected) {
+                        sessions.remove(&job.uid);
+                        ticker.reset_immediately();
+                    }
                     update = None;
                 }
-            }
-
-            if update.is_none() {
-                let requested = manual_update.take();
-
-                let candidate = requested.clone().or_else(|| {
-                    if mode != Mode::Auto {
-                        return None;
-                    }
-
-                    sessions.iter().find(|(uid, session)| {
-                        session.connected
-                            && session.firmware.supports_image(uid)
-                            && !attempted.contains(*uid)
-                            && session.firmware.installed.as_ref()
-                                .is_some_and(|v| v < &required)
-                    }).map(|(uid, _)| uid.clone())
-                });
-
-                if let Some(uid) = candidate {
-                    attempted.insert(uid.clone());
-
-                    let port = sessions.get(&uid)
-                        .filter(|session| {
-                            session.connected
-                                && session.firmware.supports_image(&uid)
-                                && session.firmware.installed.as_ref()
-                                    .is_some_and(|v| v <= &required)
-                        })
-                        .and_then(|session| {
-                            crate::firmware_update::controller_port(
-                                &session.path, &uid
-                            )
-                        });
-
-                    if let Some(port) = port
-                        && let Some(session) = sessions.get_mut(&uid)
-                            && session.sender.try_send("BOOTLOADER".into()).is_ok() {
-                                session.connected = false;
-
-                                update = Some(
-                                    crate::firmware_update::Job::waiting(
-                                        uid.clone(), port
-                                    )
-                                );
-
-                                update_status.clear();
-                            }
-
-                    if update.is_none() {
-                        update_status = "Unable to start firmware update".into();
-
-                        append(&mut log, format!(
-                            "[{}] {}", uid, update_status
-                        ));
-                    }
-                } else if mode == Mode::Auto
-                    && let Some(device) = previous_dfu.iter().find(|d| {
-                        !attempted.contains(&d.uid)
-                            && !disabled.contains(&d.uid)
-                            && crate::firmware_update::compatible(&d.uid, d.version)
-                            && !sessions.contains_key(&d.uid)
-                            && previous_dfu.iter()
-                                .filter(|other| other.uid == d.uid)
-                                .count() == 1
-                    }).cloned() {
-                        attempted.insert(device.uid.clone());
-                        update_status.clear();
-
-                        update = Some(
-                            crate::firmware_update::Job::from_dfu(device)
-                        );
-                    }
             }
 
             for (uid, session) in &sessions {
@@ -2673,7 +2658,7 @@ pub fn setup(
             }
 
             let mut row_uids: std::collections::BTreeSet<String> =
-                detected.keys().cloned().collect();
+                detected.ports.keys().cloned().collect();
 
             row_uids.extend(previous_dfu.iter().map(|d| d.uid.clone()));
 
@@ -2816,8 +2801,11 @@ pub fn setup(
                     level = 3;
                 }
 
+                let update_key = update_target(&uid, enabled && scan_valid && !detected.ambiguous.contains(&uid),
+                    detected.ports.contains_key(&uid), sessions.get(&uid), &previous_dfu, &required)
+                    .map(|t| t.key(&uid)).unwrap_or_default();
                 (uid, installed, latest, status, level,
-                    connected, enabled, bootloader, updating, memory, (calibration_status, platform, display_profile, rtc_status), bme)
+                    connected, enabled, bootloader, updating, memory, (calibration_status, platform, display_profile, rtc_status, update_key), bme)
             }).collect::<Vec<_>>();
 
             let eeprom_rows = firmware_rows.iter().filter_map(|row| {
@@ -3159,8 +3147,9 @@ pub fn setup(
                     if firmware_changed {
                         window.set_firmware_rows(ModelRc::new(VecModel::from(
                             firmware_rows.into_iter().map(
-                                |(uid, installed, latest, status, level, connected, enabled, bootloader, updating, memory, (calibration_status, platform, display_profile, rtc_status), bme)| {
+                                |(uid, installed, latest, status, level, connected, enabled, bootloader, updating, memory, (calibration_status, platform, display_profile, rtc_status, update_key), bme)| {
                                     crate::FirmwareRow {
+        update_key: update_key.into(),
         platform: platform.into(),
         calibration_status: calibration_status.into(),
         rtc_status: rtc_status.into(),
