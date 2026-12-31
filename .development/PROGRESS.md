@@ -26,3 +26,6 @@ Ten isolated identity and updater tests passed with the real embedded applicatio
 
 ## Offline EEPROM migration
 Reproduced seven failures on the previous utility. All five test methods now pass under python3 and python3 -O across seven sizes. Reviewed diff, no EEPROM hardware accessed.
+
+## Installer checks
+Bash syntax and 28 simulated installer scenarios passed across DEB and Arch for x86_64 and aarch64. Stubs intercepted downloads, package queries and sudo. No installation. Reviewed diff. Desktop storage edits still await full tests.

@@ -17,3 +17,5 @@ High H5 fixed. A truncated PRESS event must never fire on EOF. Discard partial, 
 High H6 fixed. Replug while the file chooser is open previously allowed a restore to a new session. Revalidate session, address and size after acquiring the gate. High H7 fixed. A retry after page zero was invalidated could replace the last complete backup with a partial image. Keep the rolling backup and skip identical writes. Medium M4 fixed. Invalid EEND could release the lease and a read error on EINFO looked like an unformatted device. Reject reset and DFU commands during leases.
 
 High H8 fixed. A 4 KiB MB image with a damaged signature could enter the legacy converter and discard alarm data in the output. Refuse unknown MB versions and recognizable modern headers with corrupt magic. Medium M5 fixed. CSV export no longer includes samples after 2099 in the final partial block.
+
+High H9 fixed. A valid digest could previously accompany a package with unexpected identity, architecture or a mismatched release path. Check unique names, exact URLs, HTTPS redirects and package headers. The manifest still depends on trust in the release publisher.
