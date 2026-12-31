@@ -83,3 +83,6 @@ Reproduced a false positive by shifting a valid factory image 8192 bytes and con
 
 ## USB identity and Flash capacity consistency
 Three source-level hardware tests passed. Reconstructed the application UID from little-endian SWD guard words and checked the DFU capacity, slot, VID, PID and udev rules. Both distributed and both locally rebuilt bootloaders passed USB descriptor checks. The complete offline suite passed 49 desktop and 14 MCU host tests, eight EEPROM tests, 24 invalid firmware cases, installer and release simulations. Reviewed diff. No electrical or USB behavior is inferred from these checks.
+
+## Severity and qualification review
+Checked all 44 issue IDs and severity totals against the individual entries. 36 fixed or addressed, 4 mitigated and 4 open. H10 is the outstanding High issue. The locked software checks passed on Rust 1.101.0, including the 1880 × 980 Slint software-renderer test. Git integrity, the full diff and two imports preserving staged, unstaged and untracked test changes passed. The native release is still building.
