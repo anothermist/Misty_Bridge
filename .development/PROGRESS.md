@@ -56,3 +56,6 @@ Reproduced acceptance of a missing .text, non-code .text, out-of-bounds .bss and
 
 ## Slint DFU interaction and rendering
 48 desktop tests passed, including the actual SettingsWindow rendered with the software renderer at 1880 × 980. Replayed the linked test binary after restoring the workspace. Simulated pointer events and a controlled clock verified both rows, page changes, timeout, busy state and a double-click. The callback only records arguments. Reviewed the Peripherals screenshot and diff. No USB or DFU operations.
+
+## EEPROM page validation and simulated controller
+Added six peer scenarios using the real request registry. A signed hex reply failed the new regression test before the fix. All 21 isolated tests passed afterwards. The simulation checks a complete blank initialization, occupied memory, a changed address, a verification mismatch, a rejected final reload, malformed hex and stale session responses. Checked diff. No physical access. Rerun the full Cargo suite.

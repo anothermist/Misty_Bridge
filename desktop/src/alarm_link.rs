@@ -247,12 +247,25 @@ pub(crate) fn probe_eeprom(uid: &str) {
 fn eeprom_ok(uid: &str, id: u64, command: &str) -> Result<(),String> {
     if request(uid,id,command)? == "OK" { Ok(()) } else { Err("Invalid EEPROM confirmation".into()) }
 }
+fn read_page(uid: &str, id: u64, address: usize) -> Result<[u8; 32], String> {
+    let reply = request(uid, id, &format!("EREAD {address:04X}"))?;
+    // from_str_radix accepts a leading plus sign, but a page must be
+    // exactly 64 hex digits. Invalid data must never look like blank memory.
+    if reply.len() != 64 || !reply.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid EEPROM page".into());
+    }
+    let mut page = [0; 32];
+    for (i, byte) in page.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&reply[i * 2..i * 2 + 2], 16)
+            .map_err(|_| "Invalid EEPROM hex")?;
+    }
+    Ok(page)
+}
+
 fn eeprom_read(uid: &str, id: u64, size: usize, report: &impl Fn(String)) -> Result<Vec<u8>,String> {
     let mut image = Vec::with_capacity(size);
     for address in (0..size).step_by(32) {
-        let reply = request(uid,id,&format!("EREAD {address:04X}"))?;
-        if reply.len() != 64 || !reply.is_ascii() { return Err("Invalid EEPROM page".into()); }
-        for i in (0..64).step_by(2) { image.push(u8::from_str_radix(&reply[i..i+2],16).map_err(|_| "Invalid EEPROM hex")?); }
+        image.extend_from_slice(&read_page(uid, id, address)?);
         if image.len() % 256 == 0 { report(format!("Reading: {} / {size} bytes",image.len())); }
     }
     Ok(image)
@@ -393,7 +406,7 @@ fn eeprom_transfer_inner(uid: &str, operation: EepromOperation<'_>, selected: Se
                         eeprom_ok(uid,id,&format!("EWRITE {:04X} {hex}",i*32))?;
                     } else {
                         // Renew the lease on unchanged pages as well.
-                        if i % 16 == 0 { let _ = request(uid,id,&format!("EREAD {:04X}",i*32))?; }
+                        if i % 16 == 0 { read_page(uid, id, i * 32)?; }
                     }
                     if i % 8 == 7 { report(format!("Writing: {} / {size} bytes",(i+1)*32)); }
                 }
@@ -401,8 +414,8 @@ fn eeprom_transfer_inner(uid: &str, operation: EepromOperation<'_>, selected: Se
                 if verified[32..] != data[32..] { return Err("EEPROM verification failed before commit".into()); }
                 let hex: String = data[..32].iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join("");
                 eeprom_ok(uid,id,&format!("EWRITE 0000 {hex}"))?;
-                let final_header = request(uid,id,"EREAD 0000")?;
-                if final_header != hex { return Err("EEPROM header verification failed".into()); }
+                let final_header = read_page(uid, id, 0)?;
+                if final_header != header { return Err("EEPROM header verification failed".into()); }
                 Ok::<(),String>(())
             })();
             write_result.map_err(|e| if matches!(operation, EepromOperation::Initialize) {
@@ -519,22 +532,12 @@ pub(crate) fn pressure_image(uid: &str) -> Result<Vec<u8>, String> {
     let _guard = gate.try_lock().map_err(|_| "EEPROM busy")?;
     eeprom_ok(uid, id, "ELOCK")?;
     let result = (|| {
-        let read_page = |address: usize| -> Result<Vec<u8>, String> {
-            let reply = request(uid, id, &format!("EREAD {address:04X}"))?;
-            if reply.len() != 64 || !reply.is_ascii() {
-                return Err("Invalid EEPROM page".into());
-            }
-            (0..64).step_by(2).map(|i| {
-                u8::from_str_radix(&reply[i..i+2],16)
-                    .map_err(|_| "Invalid EEPROM hex".into())
-            }).collect()
-        };
-        if read_page(0)?.as_slice() != expected_eeprom_header(4096)?.as_slice() {
+        if read_page(uid, id, 0)? != expected_eeprom_header(4096)? {
             return Err("EEPROM layout changed".into());
         }
         let mut data = Vec::with_capacity(1024);
         for address in (0x0C00..0x1000).step_by(32) {
-            data.extend(read_page(address)?);
+            data.extend_from_slice(&read_page(uid, id, address)?);
         }
         Ok(data)
     })();
@@ -545,3 +548,7 @@ pub(crate) fn pressure_image(uid: &str) -> Result<Vec<u8>, String> {
         (_, Err(error)) => Err(error),
     }
 }
+
+#[cfg(test)]
+#[path = "eeprom_sim.rs"]
+mod eeprom_sim;

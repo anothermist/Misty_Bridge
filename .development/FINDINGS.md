@@ -37,3 +37,5 @@ High H16 fixed. A correct vector value and image size did not guarantee executab
 High H17 mitigated. An enumerated port with no further replies could stay connected indefinitely. For an automatic STM32 session at 0.0.4 or newer, send PING after 20 seconds of silence and recycle the connection after a further 10 seconds with no nonempty line. A delayed PONG or intervening valid reply resets the timer. Check the physical timeout behavior with a stalled controller.
 
 High H18 fixed. Two rapid clicks could satisfy confirmation unintentionally. Require the same row and key between 500 ms and 8 seconds. Clear the pending choice on page change, EEPROM use or an update. Disable reset during EEPROM operations.
+
+High H19 fixed. u8::from_str_radix accepts a plus sign. Repeating +0 could make malformed data look like blank memory, triggering automatic initialization. Require exactly 64 ASCII hex digits and reuse a fixed page buffer for backup, verification, lease renewal and pressure history.
