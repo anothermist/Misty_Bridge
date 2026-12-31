@@ -59,3 +59,6 @@ Reproduced acceptance of a missing .text, non-code .text, out-of-bounds .bss and
 
 ## EEPROM page validation and simulated controller
 Added six peer scenarios using the real request registry. A signed hex reply failed the new regression test before the fix. All 21 isolated tests passed afterwards. The simulation checks a complete blank initialization, occupied memory, a changed address, a verification mismatch, a rejected final reload, malformed hex and stale session responses. Checked diff. No physical access. Rerun the full Cargo suite.
+
+## DFU variant validation and offline rebuilds
+Both reference images passed digest, size, vector and interface checks. Rebuilt both variants twice in separate directories with GCC 14.2.1. Each was repeatable at 6824 bytes, different from the 6384-byte project binaries built with GCC 16.2. Kept the original images. Shell syntax, diff, 18 negative cases, exported firmware, factory HEX round trip and all three firmware checksums passed. Full desktop suite before the latest EEPROM scenario passed 48 tests. Rerun with that case in progress.

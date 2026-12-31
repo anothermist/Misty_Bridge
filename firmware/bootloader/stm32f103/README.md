@@ -34,3 +34,24 @@ binaries on 2026-12-15.
 ## Licensing
 
 See LICENSE and the original license files in the source archive.
+
+## Offline verification
+
+From the repository root, run the following with Python 3.12 or newer, GNU Make,
+patch and the ARM bare-metal toolchain. The first command only checks the two
+distributed images. The second extracts a fresh source tree per variant,
+checks the configured Flash size and builds into a new, separate directory.
+
+```bash
+# Run on (DESKTOP)
+set -eu
+python3 -B tools/bootloader.py
+build_root=$(mktemp -d)
+python3 -B tools/bootloader.py --rebuild "$build_root/images" --require-match
+(cd "$build_root/images" && sha256sum -c SHA256SUMS)
+```
+
+With `--require-match`, a binary difference returns a failure even if the
+vector and interface checks pass. A different compiler or C library can
+change the binaries. The factory builder always consumes the verified
+distributed v2 image. Neither command connects to a device.

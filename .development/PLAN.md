@@ -49,3 +49,5 @@ Retain desktop 0.0.5, firmware 0.0.4, existing launch modes, x86_64 and aarch64,
 - [x] Slint DFU interaction and rendering
 
 - [x] EEPROM page validation and simulated controller
+
+- [x] DFU variant validation and offline rebuilds

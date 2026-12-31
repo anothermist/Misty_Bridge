@@ -79,7 +79,7 @@ jobs:
           cp target/thumbv7m-none-eabi/release/misty-bridge-stm32f103 ../../dist/misty-bridge-stm32f103.elf
       - name: Build factory image
         run: |
-          python3 tools/test_firmware.py dist/misty-bridge-stm32f103.elf
+          python3 -B tools/test_firmware.py dist/misty-bridge-stm32f103.elf
           bash packaging/build-factory.sh dist/misty-bridge-stm32f103.elf dist
           cd dist
           sha256sum -- *.bin *.elf *.hex > SHA256SUMS-firmware

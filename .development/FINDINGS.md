@@ -39,3 +39,5 @@ High H17 mitigated. An enumerated port with no further replies could stay connec
 High H18 fixed. Two rapid clicks could satisfy confirmation unintentionally. Require the same row and key between 500 ms and 8 seconds. Clear the pending choice on page change, EEPROM use or an update. Disable reset during EEPROM operations.
 
 High H19 fixed. u8::from_str_radix accepts a plus sign. Repeating +0 could make malformed data look like blank memory, triggering automatic initialization. Require exactly 64 ASCII hex digits and reuse a fixed page buffer for backup, verification, lease renewal and pressure history.
+
+Medium M10 fixed. A valid but wrong DFU variant could be packaged if the manifest was regenerated, and the BIN was reopened after validating the HEX input. Check both markers and vectors and copy the same checked bytes into both outputs. Run tools/bootloader.py with --rebuild and --require-match under the documented toolchain to check provenance.
