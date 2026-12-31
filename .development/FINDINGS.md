@@ -33,3 +33,5 @@ High H14 fixed. Testing RF actions or scripts previously wrote drafts to disk be
 High H15 fixed. Mutable JSON indexing on non-object X-Detection headers could terminate the reader task. Deserialize a typed header and restart a stopped reader when visible. Medium M9 mitigated. A trickle of bytes could bypass the read timeout. Apply a 15-second assembly deadline and decode only the latest complete MJPEG frame per network read.
 
 High H16 fixed. A correct vector value and image size did not guarantee executable reset code. Check allocated sections, virtual and load ranges, entry point, static RAM high-water mark and actual exported length using a single input snapshot. Refuse same-file and symbolic-link export targets.
+
+High H17 mitigated. An enumerated port with no further replies could stay connected indefinitely. For an automatic STM32 session at 0.0.4 or newer, send PING after 20 seconds of silence and recycle the connection after a further 10 seconds with no nonempty line. A delayed PONG or intervening valid reply resets the timer. Check the physical timeout behavior with a stalled controller.

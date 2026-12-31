@@ -50,3 +50,6 @@ All 47 tests passed in the combined desktop run. Five binding and script tests p
 
 ## ELF integrity and source preservation
 Reproduced acceptance of a missing .text, non-code .text, out-of-bounds .bss and a stack pointer in static RAM. The revised offline export test passed 14 negative cases, factory round trip and original manifest comparison. Firmware build, 14 host tests, all three archived release hashes, Bash syntax and diff passed. Earlier release ELFs are linked at 0x08000000 and remain unsuitable for the offset DFU slot.
+
+## Recovery when a port stays open but stops responding
+20 isolated tests passed, plus the 48-test desktop run and a subsequent replay of the linked test binary after restoring e87f88c. AArch64 cargo check passed. Diff reviewed. Manual ports and unrecognized devices never receive heartbeat traffic.

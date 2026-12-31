@@ -1,4 +1,8 @@
-use std::{collections::VecDeque, io};
+use std::{
+    collections::VecDeque,
+    io,
+    time::{Duration, Instant},
+};
 use tokio_util::{bytes::BytesMut, codec::Decoder};
 
 const LIMIT: usize = 1024;
@@ -68,9 +72,89 @@ impl Replies {
     }
 }
 
+// Arm only after a known STM32 has answered INFO. Unidentified devices keep
+// their normal discovery backoff and raw serial monitors remain passive.
+#[derive(Default)]
+pub(super) struct Heartbeat {
+    last_rx: Option<Instant>,
+    sent: Option<Instant>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Probe {
+    Idle,
+    Ping,
+    Reopen,
+}
+
+impl Heartbeat {
+    pub fn received(&mut self, now: Instant, line: &str) -> bool {
+        if line.is_empty() {
+            return false;
+        }
+        if self.last_rx.is_none() {
+            if !line.starts_with("Misty Bridge STM32F103 v") {
+                return false;
+            }
+            let Some(info) = crate::firmware_check::parse_info(&format!("RX > {line}")) else {
+                return false;
+            };
+            if info.version < semver::Version::new(0, 0, 4) {
+                return false;
+            }
+        }
+        self.last_rx = Some(now);
+        self.sent.take().is_some() && line == "PONG"
+    }
+
+    pub fn tick(&mut self, now: Instant) -> Probe {
+        if let Some(sent) = self.sent {
+            if now.duration_since(sent) >= Duration::from_secs(10) {
+                return Probe::Reopen;
+            }
+        } else if self
+            .last_rx
+            .is_some_and(|last| now.duration_since(last) >= Duration::from_secs(20))
+        {
+            self.sent = Some(now);
+            return Probe::Ping;
+        }
+        Probe::Idle
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_an_identified_silent_controller_is_reopened() {
+        let mut h = Heartbeat::default();
+        let t = Instant::now();
+        let at = |seconds| t + Duration::from_secs(seconds);
+        for line in [
+            "PONG",
+            "Misty Bridge ESP32 v1.1.0",
+            "Misty Bridge STM32F103 v0.0.3",
+            "Misty Bridge STM32F103 vbad",
+        ] {
+            assert!(!h.received(t, line));
+            assert_eq!(h.tick(at(99)), Probe::Idle);
+        }
+        assert!(!h.received(t, "Misty Bridge STM32F103 v0.0.4"));
+        assert_eq!(h.tick(at(19)), Probe::Idle);
+        assert_eq!(h.tick(at(20)), Probe::Ping);
+        assert_eq!(h.tick(at(21)), Probe::Idle);
+        assert!(h.received(at(22), "PONG"));
+        assert!(!h.received(at(23), "PONG"));
+        assert_eq!(h.tick(at(43)), Probe::Ping);
+        assert!(!h.received(at(45), "RF2 D1 PRESS"));
+        assert_eq!(h.tick(at(53)), Probe::Idle);
+        assert_eq!(h.tick(at(65)), Probe::Ping);
+        assert!(!h.received(at(70), ""));
+        assert_eq!(h.tick(at(74)), Probe::Idle);
+        assert_eq!(h.tick(at(75)), Probe::Reopen);
+    }
+
     #[test]
     fn malformed_input_recovers_without_reopening() {
         let mut lines = Lines::default();

@@ -420,6 +420,10 @@ async fn run_port(
     }
 
     let mut uart_responses = transport::Replies::default();
+    let mut heartbeat = transport::Heartbeat::default();
+    let automatic = controller && actions::valid_uid(key);
+    let mut health = interval(Duration::from_secs(5));
+    health.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let (reader, mut writer) = io::split(port);
     let mut reader = FramedRead::new(reader, transport::Lines::default());
 
@@ -432,6 +436,7 @@ async fn run_port(
             incoming = reader.next() => {
                 match incoming {
                     Some(Ok(line)) => {
+                        if automatic && heartbeat.received(Instant::now(), &line) { continue; }
                         if controller && alarm_link::response(key, id, &line) { continue; }
                         if controller
                             && matches!(line.as_str(), "OK UART TX" | "ERR UART TX")
@@ -448,6 +453,20 @@ async fn run_port(
                     }
                     Some(Err(e)) => return format!("Read error: {e}"),
                     None => return "Disconnected".into(),
+                }
+            }
+
+            _ = health.tick(), if automatic => {
+                match heartbeat.tick(Instant::now()) {
+                    transport::Probe::Idle => continue,
+                    transport::Probe::Reopen => return "No response to controller heartbeat".into(),
+                    transport::Probe::Ping => {
+                        match timeout(Duration::from_secs(5), writer.write_all(b"PING\n")).await {
+                            Ok(Ok(())) => continue,
+                            Ok(Err(e)) => return format!("Write error: {e}"),
+                            Err(_) => return "Write timeout".into(),
+                        }
+                    }
                 }
             }
 
