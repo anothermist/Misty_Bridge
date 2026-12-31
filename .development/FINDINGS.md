@@ -7,3 +7,5 @@ Critical C2 fixed. Run the weekday test on all seven days. Three-letter wire nam
 High H1 fixed. An empty --export argument could enter the hardware path. Invalid vectors, load addresses, overlapping sections, invalid reset entry and alignment are now rejected. Factory validation stays active under python -O. Use python3 tools/test_firmware.py with the release ELF.
 
 Critical C1 fixed. Enumeration cannot start a job. Slint Update or Recover requires Confirm within eight seconds. The key binds the choice to the application session or DFU port and version. High H2 fixed. Duplicate identities and enumeration failures prevent starting a transfer. Capacity, vector table, identity and port are checked again before invoking the bounded updater. An EEPROM lock prevents a simultaneous handoff.
+
+High H3 mitigated. A 52-row burst of 464 bytes per row at 4.5 MHz consumes at least 42.9 ms of wire time against a 5 ms RF sampling gap. Yield every 120 bytes while retaining chip select. Medium M2 fixed. NEC needs only 67 intervals and every accepted duration fits in eight bits. Saturate outliers to avoid wraparound.

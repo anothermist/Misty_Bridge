@@ -110,4 +110,21 @@ mod tests {
         samples(&mut f, 151, 160, true);
         assert_eq!(samples(&mut f, 300, 400, true), vec![(340, true)]);
     }
+
+    #[test]
+    fn channels_remain_independent_across_clock_wrap() {
+        let base = u32::MAX - 185;
+        let mut filters = [Filter::new(base); 2];
+        let mut seen = Vec::new();
+        for elapsed in 0..400u32 {
+            for (channel, filter) in filters.iter_mut().enumerate() {
+                let high = if channel == 0 { (160..265).contains(&elapsed) }
+                    else { (170..240).contains(&elapsed) };
+                if let Some(pressed) = filter.update(base.wrapping_add(elapsed), high) {
+                    seen.push((elapsed, channel, pressed));
+                }
+            }
+        }
+        assert_eq!(seen, [(200,0,true),(210,1,true),(300,1,false),(325,0,false)]);
+    }
 }

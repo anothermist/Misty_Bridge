@@ -150,7 +150,11 @@ async fn flush(spi: &mut Bus<'_>, cs: &mut Output<'_>, dc: &mut Output<'_>, y: u
         }
 
 
-        let _ = spi.blocking_write(&line);
+        // Keep CS asserted. Bound each blocking write at the slowest LCD rate.
+        for chunk in line.chunks(120) {
+            let _ = spi.blocking_write(chunk);
+            embassy_futures::yield_now().await;
+        }
 
     }
 
@@ -507,7 +511,11 @@ async fn public_ip_footer(
         }
 
 
-        let _ = spi.blocking_write(&line);
+        // Keep CS asserted. Bound each blocking write at the slowest LCD rate.
+        for chunk in line.chunks(120) {
+            let _ = spi.blocking_write(chunk);
+            embassy_futures::yield_now().await;
+        }
     }
 
     cs.set_high();
@@ -553,7 +561,11 @@ async fn ai_footer(
         }
 
 
-        let _ = spi.blocking_write(&line);
+        // Keep CS asserted. Bound each blocking write at the slowest LCD rate.
+        for chunk in line.chunks(120) {
+            let _ = spi.blocking_write(chunk);
+            embassy_futures::yield_now().await;
+        }
     }
 
     cs.set_high();
@@ -596,7 +608,11 @@ async fn home_assistant_footer(
         }
 
 
-        let _ = spi.blocking_write(&line);
+        // Keep CS asserted. Bound each blocking write at the slowest LCD rate.
+        for chunk in line.chunks(120) {
+            let _ = spi.blocking_write(chunk);
+            embassy_futures::yield_now().await;
+        }
     }
 
     cs.set_high();

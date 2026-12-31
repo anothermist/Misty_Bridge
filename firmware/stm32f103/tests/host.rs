@@ -4,3 +4,5 @@
 mod radio_filter;
 #[path = "../src/rtc.rs"]
 mod rtc;
+#[path = "../src/nec.rs"]
+mod nec;

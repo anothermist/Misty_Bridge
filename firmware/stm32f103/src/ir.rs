@@ -7,40 +7,9 @@ use embassy_usb::class::cdc_acm::ControlChanged;
 
 pub type Events = Channel<NoopRawMutex, u32, 16>;
 
-fn decode_nec(raw: &[u32]) -> Option<u32> {
-    // Pulse durations are measured in 50 us units.
-    if raw.len() != 67
-        || !(145..=215).contains(&raw[0])
-        || !(70..=110).contains(&raw[1])
-        || !(5..=19).contains(&raw[66])
-    {
-        return None;
-    }
-
-    let mut bytes = [0u8; 4];
-
-    for bit in 0..32 {
-        let mark = raw[2 + bit * 2];
-        let space = raw[3 + bit * 2];
-
-        if !(5..=19).contains(&mark) {
-            return None;
-        }
-
-        match space {
-            5..=19 => {},
-            24..=44 => bytes[bit / 8] |= 1 << (bit % 8),
-            _ => return None,
-        }
-    }
-
-    // Validate command and its inverse.
-    if bytes[2] ^ bytes[3] != 0xff {
-        return None;
-    }
-
-    Some(u32::from_be_bytes(bytes))
-}
+#[path = "nec.rs"]
+mod nec;
+use nec::{decode_nec, ticks, INTERVALS};
 
 pub async fn monitor(
     mut input: ExtiInput<'_, Async>,
@@ -51,7 +20,7 @@ pub async fn monitor(
     transmitting: &Cell<bool>,
     control: &ControlChanged<'_>,
 ) {
-    let mut raw = [0u32; 256];
+    let mut raw = [0u8; INTERVALS];
 
     'frames: loop {
         // Wait for a clean idle gap.
@@ -81,7 +50,7 @@ pub async fn monitor(
             }
 
             let end = Instant::now();
-            raw[count] = ((end - start).as_micros() / 50) as u32;
+            raw[count] = ticks((end - start).as_micros());
             count += 1;
 
             if select(input.wait_for_low(), Timer::after_millis(5))
@@ -97,7 +66,7 @@ pub async fn monitor(
                 continue 'frames;
             }
 
-            raw[count] = ((next - end).as_micros() / 50) as u32;
+            raw[count] = ticks((next - end).as_micros());
             count += 1;
             start = next;
         }

@@ -11,3 +11,6 @@ Bash syntax, release ELF, factory HEX round trip, both checked-in bootloader has
 
 ## Manual DFU and per-controller recovery
 Ten isolated identity and updater tests passed with the real embedded application. Inspected both job constructors, controller identity checks, gate ordering and diff. Full desktop and Slint build still running. Pending firmware RF, IR and display changes are outside this commit.
+
+## NEC capture and cooperative SPI writes
+10 host tests, release build, factory round trip and 8 rejection cases passed. Application 95,824 B and static RAM 15,144 B. Verified both RF channels across counter wrap and standard and extended NEC frames. Checked diff. Actual scheduling latency and peak stack use require hardware.
