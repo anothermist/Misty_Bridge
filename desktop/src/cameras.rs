@@ -447,12 +447,9 @@ pub fn attach(w: &SettingsWindow, rt: tokio::runtime::Handle) -> std::rc::Rc<sli
                             next.push(item)
                         }
                     }
-                    let tmp = path.with_extension("json.tmp");
                     if std::fs::create_dir_all(path.parent().unwrap())
-                        .and_then(|_| {
-                            std::fs::write(&tmp, serde_json::to_vec_pretty(&next).unwrap())
-                        })
-                        .and_then(|_| std::fs::rename(tmp, &path))
+                        .and_then(|_| serde_json::to_vec_pretty(&next).map_err(std::io::Error::other))
+                        .and_then(|bytes| crate::general::atomic_write(&path, &bytes, 0o600))
                         .is_err()
                     {
                         w.set_cam_status("Cannot save cameras.json".into());
@@ -465,11 +462,8 @@ pub fn attach(w: &SettingsWindow, rt: tokio::runtime::Handle) -> std::rc::Rc<sli
                 }
                 if matches!(op, 1 | 2 | 3 | 4) {
                     let selection = (w.get_cam_name().to_string(), w.get_cam_label().to_string());
-                    let tmp = last_path.with_extension("json.tmp");
                     if let Ok(bytes) = serde_json::to_vec(&selection) {
-                        if let Err(err) = std::fs::write(&tmp, bytes)
-                            .and_then(|_| std::fs::rename(&tmp, &last_path))
-                        {
+                        if let Err(err) = crate::general::atomic_write(&last_path, &bytes, 0o600) {
                             eprintln!("Cannot save camera selection: {err}");
                         }
                     }

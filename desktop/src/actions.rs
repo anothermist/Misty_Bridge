@@ -181,11 +181,8 @@ impl Bindings {
     }
 
     fn save(&self, assignments: &Assignments) -> Result<(), Box<dyn std::error::Error>> {
-        let temporary = self.path.with_extension("tmp");
-
-        fs::write(&temporary, serde_json::to_vec_pretty(assignments)?)?;
-
-        fs::rename(temporary, &self.path)?;
+        let data = serde_json::to_vec_pretty(assignments)?;
+        crate::general::atomic_write(&self.path, &data, 0o600)?;
         Ok(())
     }
 

@@ -32,3 +32,6 @@ Bash syntax and 28 simulated installer scenarios passed across DEB and Arch for 
 
 ## Hardware map and DAPBoot source review
 Verified all 16 RF inputs, press and release labels and desktop names with python3 tools/test_hardware.py. Both bootloader variants built from the bundled tarball and patches with GCC 14.2.1, Binutils 2.44 and Newlib 4.5. Each BIN is 6,824 bytes. Their hashes differ from the supplied reference set built with GCC 16.2.0. Kept the original verified release files. Diff checked. No board tests.
+
+## Atomic storage and controller exclusions
+19 isolated tests passed. The desktop and Slint test objects compiled. Initial Cargo link lacked libudev.so in the extracted SDK. Restored SDK links to system libraries and relinked these objects with cc. All 41 tests passed, including two pseudo-terminal sessions, malformed frames, concurrent writers and exclusion settings. Full Cargo rerun planned. Diff checked.

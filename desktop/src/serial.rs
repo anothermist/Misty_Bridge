@@ -316,6 +316,37 @@ impl Controllers {
     }
 }
 
+fn read_disabled(path: &std::path::Path) -> std::io::Result<std::collections::BTreeSet<String>> {
+    use std::io::{Error, ErrorKind};
+    let data = match std::fs::read(path) {
+        Ok(data) => data,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => return Err(e),
+    };
+    let ids: Vec<String> = serde_json::from_slice(&data)
+        .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+    if ids.iter().any(|uid| !actions::valid_uid(uid)) {
+        return Err(Error::new(ErrorKind::InvalidData, "Invalid controller UID"));
+    }
+    Ok(ids.into_iter().map(|id| id.to_ascii_uppercase()).collect())
+}
+
+#[test]
+fn missing_exclusions_are_distinct_from_invalid_settings() {
+    let root = std::env::temp_dir().join(format!("misty-exclude-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("disabled-controllers.json");
+    assert!(read_disabled(&file).unwrap().is_empty());
+    for bad in ["[", "null", r#"["bad"]"#] {
+        std::fs::write(&file, bad).unwrap();
+        assert!(read_disabled(&file).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
+    }
+    std::fs::write(&file, r#"["abcdef0123456789abcdef01"]"#).unwrap();
+    assert!(read_disabled(&file).unwrap().contains("ABCDEF0123456789ABCDEF01"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn discover() -> Result<(Vec<String>, Controllers), String> {
     let ports = tokio_serial::available_ports().map_err(|e| e.to_string())?;
     let mut names = BTreeMap::new();
@@ -344,7 +375,7 @@ fn discover() -> Result<(Vec<String>, Controllers), String> {
         if let SerialPortType::UsbPort(info) = port.port_type
             && info.vid == VID && info.pid == PID
                 && let Some(uid) = info.serial_number
-                    && !uid.is_empty() {
+                    && actions::valid_uid(&uid) {
                         devices.add(uid,port.port_name);
                     }
     }
@@ -1061,10 +1092,10 @@ pub fn setup(
 
         let disabled_file = port_file.with_file_name("disabled-controllers.json");
 
-        let mut disabled: std::collections::BTreeSet<String> =
-            std::fs::read(&disabled_file).ok()
-                .and_then(|data| serde_json::from_slice(&data).ok())
-                .unwrap_or_default();
+        let (mut disabled, mut disabled_error) = match read_disabled(&disabled_file) {
+            Ok(ids) => (ids, None),
+            Err(e) => (Default::default(), Some(e)),
+        };
 
         let mut detected = Controllers::default();
         let mut scan_valid = false;
@@ -1317,9 +1348,18 @@ pub fn setup(
                         }
                     };
 
+                    if disabled_error.is_some() {
+                        match read_disabled(&disabled_file) {
+                            Ok(ids) => {
+                                disabled = ids;
+                                disabled_error = None;
+                            }
+                            Err(e) => disabled_error = Some(e),
+                        }
+                    }
                     let desired = match &mode {
                         Mode::Auto => discovered.map(|mut devices| {
-                            devices.retain(|uid, _| !disabled.contains(uid));
+                            devices.retain(|uid, _| disabled_error.is_none() && !disabled.contains(&uid.to_ascii_uppercase()));
                             devices
                         }),
                         Mode::Manual(path) => Some(BTreeMap::from([
@@ -1569,8 +1609,8 @@ pub fn setup(
                             mirror_enabled = enabled;
                             log.pending.clear();
 
-                            if let Err(e) = std::fs::write(
-                                &mirror_file, enabled.to_string()
+                            if let Err(e) = crate::general::atomic_write(
+                                &mirror_file, enabled.to_string().as_bytes(), 0o600
                             ) {
                                 append(&mut log, format!(
                                     "UART MIRROR ERROR > Settings: {e}"
@@ -1586,28 +1626,24 @@ pub fn setup(
                         }
 
                         Command::SetControllerEnabled(uid, enabled) => {
-                            if actions::valid_uid(&uid)
+                            if disabled_error.is_none() && actions::valid_uid(&uid)
                                 && update.as_ref().is_none_or(|job| job.uid != uid)
                             {
                                 let mut next = disabled.clone();
 
                                 if enabled {
                                     if mode != Mode::Auto {
-                                        next.extend(detected.ports.keys().cloned());
+                                        next.extend(detected.ports.keys().map(|uid| uid.to_ascii_uppercase()));
                                     }
-                                    next.remove(&uid);
+                                    next.remove(&uid.to_ascii_uppercase());
                                 } else {
-                                    next.insert(uid.clone());
+                                    next.insert(uid.to_ascii_uppercase());
                                 }
 
                                 let saved = serde_json::to_vec_pretty(&next)
                                     .map_err(|e| e.to_string())
                                     .and_then(|data| {
-                                        let temp = disabled_file.with_extension("tmp");
-                                        std::fs::write(&temp, data)
-                                            .and_then(|_| std::fs::rename(
-                                                &temp, &disabled_file
-                                            ))
+                                        crate::general::atomic_write(&disabled_file, &data, 0o600)
                                             .map_err(|e| e.to_string())
                                     });
 
@@ -1642,7 +1678,9 @@ pub fn setup(
                             if path.is_empty() {
                                 None
                             } else {
-                                let _ = std::fs::write(&port_file, &path);
+                                if let Err(e) = crate::general::atomic_write(&port_file, path.as_bytes(), 0o600) {
+                                    append(&mut log, format!("Port settings error: {e}"));
+                                }
                                 Some(Mode::Manual(path))
                             }
                         }
@@ -2074,7 +2112,7 @@ pub fn setup(
                             use crate::firmware_update::{Job, Target, controller_port};
                             if update.is_some() { continue; }
                             let target = update_target(
-                                &uid, scan_valid && mode == Mode::Auto && !disabled.contains(&uid)
+                                &uid, scan_valid && mode == Mode::Auto && disabled_error.is_none() && !disabled.contains(&uid.to_ascii_uppercase())
                                     && !detected.ambiguous.contains(&uid),
                                 detected.ports.contains_key(&uid), sessions.get(&uid),
                                 &previous_dfu, &required,
@@ -2783,7 +2821,7 @@ pub fn setup(
                 let connected = sessions.get(&uid)
                     .is_some_and(|session| session.connected);
 
-                let enabled = mode == Mode::Auto && !disabled.contains(&uid);
+                let enabled = mode == Mode::Auto && disabled_error.is_none() && !disabled.contains(&uid.to_ascii_uppercase());
 
                 let updating = update.as_ref()
                     .is_some_and(|job| job.uid == uid);
@@ -2855,7 +2893,9 @@ pub fn setup(
                 Mode::Paused => "Disconnected | Automatic mode paused".into(),
             };
 
-            let status = if let Some(error) = errors.values().next() {
+            let status = if let Some(error) = &disabled_error {
+                format!("{status} | Automatic connection blocked: disabled-controllers.json: {error}")
+            } else if let Some(error) = errors.values().next() {
                 format!("{status} | {error}")
             } else if let Some(error) = &scan_error {
                 format!("{status} | Enumeration: {error}")

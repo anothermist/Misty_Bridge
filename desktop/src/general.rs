@@ -4,7 +4,7 @@ use slint::{CloseRequestResponse, ComponentHandle, Timer, TimerMode};
 use std::{
     env, fs,
     fs::{File, OpenOptions, TryLockError},
-    io::{self, Write},
+    io,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -128,23 +128,9 @@ pub fn config_dir() -> PathBuf {
         .join("Misty/Bridge")
 }
 
-pub(crate) fn atomic_write(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
-    let tmp = path.with_extension("misty-tmp");
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(&tmp)?;
-    let result = (|| {
-        f.write_all(data)?;
-        f.sync_all()?;
-        fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
-}
+#[path = "storage.rs"]
+mod storage;
+pub(crate) use storage::atomic_write;
 
 fn migrate(path: &Path) -> Result<()> {
     let marker = path.join(".migration-v1");

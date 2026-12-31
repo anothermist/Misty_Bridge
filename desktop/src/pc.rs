@@ -643,16 +643,8 @@ impl Modes {
         let mut next = self.values.clone();
         next.insert(uid.to_owned(), value);
 
-        let temporary = self.path.with_extension("tmp");
-
-        fs::write(
-            &temporary,
-            serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-
-        fs::rename(&temporary, &self.path).map_err(|e| e.to_string())?;
-
+        let data = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
+        crate::general::atomic_write(&self.path, &data, 0o600).map_err(|e| e.to_string())?;
         self.values = next;
         Ok(value)
     }

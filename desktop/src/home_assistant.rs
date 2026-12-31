@@ -8,9 +8,8 @@ use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
     collections::BTreeMap,
-    fs::{self, OpenOptions},
-    io::Write,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    fs,
+    os::unix::fs::PermissionsExt,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -155,25 +154,9 @@ impl Manager {
 
     fn save(&self, next: Profile) -> Result<()> {
         let mut current = self.state.lock().unwrap();
-        let temp = self
-            .path
-            .with_extension(format!("tmp-{}", std::process::id()));
         let data = serde_json::to_vec_pretty(&next).map_err(|_| "Cannot serialize settings")?;
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)
+        crate::general::atomic_write(&self.path, &data, 0o600)
             .map_err(|e| format!("Cannot save Home Assistant settings: {e}"))?;
-        let result = (|| -> std::io::Result<()> {
-            f.write_all(&data)?;
-            f.sync_all()?;
-            fs::rename(&temp, &self.path)
-        })();
-        if let Err(e) = result {
-            let _ = fs::remove_file(&temp);
-            return Err(format!("Cannot save Home Assistant settings: {e}"));
-        }
         current.0 = current.0.wrapping_add(1);
         current.1 = next;
         Ok(())

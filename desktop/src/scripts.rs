@@ -1,9 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs::{self, OpenOptions},
-    io::Write,
-    os::unix::fs::OpenOptionsExt,
+    fs,
     path::PathBuf,
     process::{Command, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
@@ -69,25 +67,9 @@ impl Scripts {
         if next == self.entries {
             return Ok(());
         }
-        let temp = self
-            .path
-            .with_extension(format!("tmp-{}", std::process::id()));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)
+        let data = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
+        crate::general::atomic_write(&self.path, &data, 0o600)
             .map_err(|e| format!("Save failed: {e}"))?;
-        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            file.write_all(&serde_json::to_vec_pretty(&next)?)?;
-            file.sync_all()?;
-            fs::rename(&temp, &self.path)?;
-            Ok(())
-        })();
-        if let Err(e) = result {
-            let _ = fs::remove_file(&temp);
-            return Err(format!("Save failed: {e}"));
-        }
         self.entries = next;
         Ok(())
     }
