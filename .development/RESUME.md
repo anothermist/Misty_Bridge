@@ -2,13 +2,13 @@
 
 Read PLAN.md, PROGRESS.md and FINDINGS.md. Compare with git status -sb, git log -5 --oneline, git diff, and git diff --cached. Preserve unrelated work. Use git log -1 --format=%H -- .development/RESUME.md for the exact commit containing this checkpoint.
 
-Last verified stage **Independent archive recovery**, previous commit deb9aad. Changed checkpoint documentation and all four state files.
+Last verified stage **Verified release profiles for x86_64 and AArch64**, previous commit 74c799f. Changed checkpoint documentation and all four state files.
 
-Recovered deb9aad from the private ZIP and Git bundle into an empty temporary directory. Verified the full commit list, Git object integrity and diff. Rebuilt the locked firmware offline from an empty Cargo target directory whose name contained a space. All portable tests and 24 negative cases passed. The exported bytes exactly matched the existing 97,824-byte image with SHA-256 c11b12c447161582cba73d0b14764eb8363000c5ad5ddcec00624b196ec4e10f. The recovered Git worktree stayed clean. Cross-release build still running.
+Both default fat-LTO release builds and four Linux packages passed. AArch64 was cross-compiled and its extracted executable tested under QEMU. All seven artifact checksums passed, including the reference v2 BIN, release ELF and factory HEX. Both extracted desktop binaries contain the exact exported application. The verification ran again after restoring 74c799f and restaging x86_64 from the saved executable. See PROGRESS.md for SHA-256 and test counts. No uncommitted source changes. The last implementation commit is deb9aad. The remaining work requires access to DESK, native hardware or the reference toolchain.
 
 No pending code in this stage. Reconcile any newer edits before continuing. Reproduction steps and remaining risks are in FINDINGS.md. Never run cargo run for firmware or flash.sh without --check or --export. Physical tests were not performed.
 
-Next action: Complete AArch64 release verification. Use the same native release x86_64 outputs, run both package extractors and compare the seven files using packaging/check-distribution.sh. Keep the physical checklist pending.
+Next action: On DESK, inspect the real working tree first and preserve existing user edits separately. Import the review branch using the instructions below. Review H10 in FINDINGS.md and identify a spare board with a verified recovery path before any manual DFU test. The other open items are M14, M15 and L4. See hardware/STM32F103.md for the bench sequence.
 
 ## Recover from the private review archive
 

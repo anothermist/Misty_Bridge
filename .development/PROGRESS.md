@@ -1,5 +1,35 @@
 # Engineering progress
 
+## Current verification summary
+
+The entries below this summary are chronological. Later checks supersede earlier pending results. The final verification set uses optimized release profiles on both architectures.
+
+| Component | Result |
+| --- | --- |
+| Desktop | 49 passing Rust tests including pseudo-terminals, EEPROM peer simulation and Slint software rendering at 1880 × 980 |
+| MCU | 14 portable Rust tests passed. Optimized thumbv7m-none-eabi application 97,824 of 122,880 Flash bytes. Static RAM 15,536 of 20,480 bytes |
+| Change from 841b361 | +2,656 bytes of Flash and −1,464 bytes of static RAM. Remaining 4,944 bytes do not establish the peak stack margin |
+| Offline validation | Eight EEPROM tests, three hardware mapping tests, 24 rejected firmware inputs, 48 installer scenarios and nine release scenarios passed |
+| Packages | DEB and Arch payload comparisons passed for x86_64 and AArch64. Launcher and single-instance checks passed natively on x86_64 and under QEMU on AArch64 |
+| Toolchains | Local Rust 1.101.0 with locked dependencies. CI pins 1.100.1. Bootloader checks retained the repository BIN files |
+| Limits | No device programming, electrical measurements, native ARM execution, GUI session, live installation, GitHub Actions run or publication |
+
+### Verified local assets
+
+The binaries use desktop 0.0.5 and firmware 0.0.4. The x86_64 packages were restaged from the same optimized executable after a workspace restart. These hashes refer to the final local verification set. The archives are private test outputs.
+
+```text
+0f9e3fce7f16628c5c7fa924d90775d18662e76da0ca24cb9c7dced813922274  misty-bridge-bootloader-128.bin
+811f7a76b7b3377aa2b413d295a05538c8aa50368274197ae98cae1605cb7d50  misty-bridge-factory-128.hex
+18f0bab3222140f8243870e6a75b1e6d9080f5acdc448925f398da3f2e4745f0  misty-bridge-stm32f103.elf
+0c81da1f2dcf3738a176da1a77e3006c396b0259d4422694130bf7a2dbdb505d  misty-bridge-0.0.5-2-x86_64.pkg.tar.zst
+0af3bdce500652a5483d6fbc90e93eeec634e81b6180001b023d617530e932cb  misty-bridge_0.0.5-2_amd64.deb
+260586101c74335e3bb7207808ced6646839933b8f5aa499292d66e691edf9b4  misty-bridge-0.0.5-2-aarch64.pkg.tar.zst
+47150d607072c0c42613640927fcb9c53b07827a6d2bf8d35185f3a7fb5fb966  misty-bridge_0.0.5-2_arm64.deb
+```
+
+## Stage history
+
 ## Recovered baseline
 Isolated checkout of anothermist/Misty_Bridge main 841b36107c6797f0834675c33ff1032cc1edbb5f. Git fsck, status, staged, unstaged and untracked checks passed. No existing edits to include. Clean baseline checkpoint 7639349. DESK was inaccessible. A previous ephemeral environment expired before delivery. The hashes and results in this branch refer to the reconstructed work only.
 
@@ -95,3 +125,6 @@ The new packaging/check-distribution.sh passed with and without the aggregate ma
 
 ## Independent archive recovery
 Recovered deb9aad from the private ZIP and Git bundle into an empty temporary directory. Verified the full commit list, Git object integrity and diff. Rebuilt the locked firmware offline from an empty Cargo target directory whose name contained a space. All portable tests and 24 negative cases passed. The exported bytes exactly matched the existing 97,824-byte image with SHA-256 c11b12c447161582cba73d0b14764eb8363000c5ad5ddcec00624b196ec4e10f. The recovered Git worktree stayed clean. Cross-release build still running.
+
+## Verified release profiles for x86_64 and AArch64
+Both default fat-LTO release builds and four Linux packages passed. AArch64 was cross-compiled and its extracted executable tested under QEMU. All seven artifact checksums passed, including the reference v2 BIN, release ELF and factory HEX. Both extracted desktop binaries contain the exact exported application. The verification ran again after restoring 74c799f and restaging x86_64 from the saved executable. See PROGRESS.md for SHA-256 and test counts. No uncommitted source changes. The last implementation commit is deb9aad. The remaining work requires access to DESK, native hardware or the reference toolchain.
