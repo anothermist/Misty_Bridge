@@ -62,3 +62,6 @@ Added six peer scenarios using the real request registry. A signed hex reply fai
 
 ## DFU variant validation and offline rebuilds
 Both reference images passed digest, size, vector and interface checks. Rebuilt both variants twice in separate directories with GCC 14.2.1. Each was repeatable at 6824 bytes, different from the 6384-byte project binaries built with GCC 16.2. Kept the original images. Shell syntax, diff, 18 negative cases, exported firmware, factory HEX round trip and all three firmware checksums passed. Full desktop suite before the latest EEPROM scenario passed 48 tests. Rerun with that case in progress.
+
+## Strict release manifest
+Tested stable and prerelease layouts and seven rejection cases. Parsed YAML and syntax-checked the ten shell blocks. Ran the publish step for both layouts with an offline gh stub, checking its arguments. No publishing. All packaging Bash syntax checks, 14 firmware host tests, 18 invalid inputs, five EEPROM tests, RF mapping, 28 installer cases, diff and Git object checks passed. The locked Thumb release export matched the firmware inputs of both desktop builds and the test build byte for byte. Native and cross linking still pending.

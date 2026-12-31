@@ -41,3 +41,5 @@ High H18 fixed. Two rapid clicks could satisfy confirmation unintentionally. Req
 High H19 fixed. u8::from_str_radix accepts a plus sign. Repeating +0 could make malformed data look like blank memory, triggering automatic initialization. Require exactly 64 ASCII hex digits and reuse a fixed page buffer for backup, verification, lease renewal and pressure history.
 
 Medium M10 fixed. A valid but wrong DFU variant could be packaged if the manifest was regenerated, and the BIN was reopened after validating the HEX input. Check both markers and vectors and copy the same checked bytes into both outputs. Run tools/bootloader.py with --rebuild and --require-match under the documented toolchain to check provenance.
+
+High H20 fixed. Add a stale BIN to a valid staging directory. The previous publish step verified only the listed entries and then added all matching files. Require exactly the two package pairs and three firmware files for the tag, no extra entries, and exact per-job hashes. Publish only names from the resulting verified manifest.
