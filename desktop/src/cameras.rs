@@ -56,7 +56,9 @@ fn select(w: &SettingsWindow, rows: &[Profile], c: &str, p: &str) {
 }
 
 use crate::{CameraBox, CameraScreen};
-type Detection = (f32, f32, f32, f32, String, f32);
+#[path = "camera_stream.rs"]
+mod stream;
+use stream::Detection;
 type Frame = (Vec<u8>, u32, u32, String, Option<Vec<Detection>>);
 
 #[derive(Default)]
@@ -156,13 +158,14 @@ async fn display(
     Ok(())
 }
 async fn receive(client: &reqwest::Client, r: &Profile, slot: &Slot) -> Result<(), ()> {
-    const MAX: usize = 16 * 1024 * 1024;
+    use tokio::time::{Instant, timeout_at};
+    const FRAME_TIMEOUT: Duration = Duration::from_secs(15);
     loop {
-        let start = tokio::time::Instant::now();
-        let mut res = client
-            .get(&r.url)
-            .send()
+        let start = Instant::now();
+        let mut deadline = start + FRAME_TIMEOUT;
+        let mut res = timeout_at(deadline, client.get(&r.url).send())
             .await
+            .map_err(|_| ())?
             .map_err(|_| ())?
             .error_for_status()
             .map_err(|_| ())?;
@@ -179,35 +182,25 @@ async fn receive(client: &reqwest::Client, r: &Profile, slot: &Slot) -> Result<(
         let items = res
             .headers()
             .get("x-detection")
-            .and_then(|h| serde_json::from_slice::<serde_json::Value>(h.as_bytes()).ok())
-            .and_then(|mut v| serde_json::from_value::<Vec<Detection>>(v["objects"].take()).ok());
-        let mut buf = Vec::new();
-        let mut scan: usize = 0;
-        while let Some(chunk) = res.chunk().await.map_err(|_| ())? {
-            if buf.len() + chunk.len() > MAX {
+            .and_then(|h| stream::detections(h.as_bytes()));
+        let mut stream = stream::Stream::default();
+        while let Some(chunk) = timeout_at(deadline, res.chunk())
+            .await
+            .map_err(|_| ())?
+            .map_err(|_| ())?
+        {
+            if Instant::now() >= deadline {
                 return Err(());
             }
-            buf.extend_from_slice(&chunk);
-            if !live {
-                continue;
-            }
-            while let Some(n) = buf[scan..].windows(2).position(|x| x == [255, 217]) {
-                let end = scan + n + 2;
-                let begin = buf[..end]
-                    .windows(2)
-                    .position(|x| x == [255, 216])
-                    .ok_or(())?;
-                let data = buf[begin..end].to_vec();
-                buf.drain(..end);
-                scan = 0;
+            if let Some(data) = stream.push(&chunk, live)? {
                 display(None, data, "MJPEG", slot).await?;
+                deadline = Instant::now() + FRAME_TIMEOUT;
             }
-            scan = buf.len().saturating_sub(1);
         }
         if live {
             return Err(());
         }
-        display(items, buf, "JPEG", slot).await?;
+        display(items, stream.buf, "JPEG", slot).await?;
         tokio::time::sleep_until(start + Duration::from_secs_f64(1. / r.fps.clamp(1, 30) as f64))
             .await;
     }
@@ -339,7 +332,8 @@ pub fn attach(w: &SettingsWindow, rt: tokio::runtime::Handle) -> std::rc::Rc<sli
             let mut op = w.get_cam_action();
             let away = w.get_active_page() != 12;
             let hidden = away || !w.window().is_visible();
-            if !hidden && !was_open && op == 0 && !w.get_cam_edit() && !rows.is_empty() {
+            let stopped = job.as_ref().is_some_and(|j| j.is_finished());
+            if !hidden && (!was_open || stopped) && op == 0 && !w.get_cam_edit() && !rows.is_empty() {
                 op = 5;
             }
             was_open = !hidden;
@@ -447,12 +441,9 @@ pub fn attach(w: &SettingsWindow, rt: tokio::runtime::Handle) -> std::rc::Rc<sli
                             next.push(item)
                         }
                     }
-                    let tmp = path.with_extension("json.tmp");
                     if std::fs::create_dir_all(path.parent().unwrap())
-                        .and_then(|_| {
-                            std::fs::write(&tmp, serde_json::to_vec_pretty(&next).unwrap())
-                        })
-                        .and_then(|_| std::fs::rename(tmp, &path))
+                        .and_then(|_| serde_json::to_vec_pretty(&next).map_err(std::io::Error::other))
+                        .and_then(|bytes| crate::general::atomic_write(&path, &bytes, 0o600))
                         .is_err()
                     {
                         w.set_cam_status("Cannot save cameras.json".into());
@@ -465,11 +456,8 @@ pub fn attach(w: &SettingsWindow, rt: tokio::runtime::Handle) -> std::rc::Rc<sli
                 }
                 if matches!(op, 1 | 2 | 3 | 4) {
                     let selection = (w.get_cam_name().to_string(), w.get_cam_label().to_string());
-                    let tmp = last_path.with_extension("json.tmp");
                     if let Ok(bytes) = serde_json::to_vec(&selection) {
-                        if let Err(err) = std::fs::write(&tmp, bytes)
-                            .and_then(|_| std::fs::rename(&tmp, &last_path))
-                        {
+                        if let Err(err) = crate::general::atomic_write(&last_path, &bytes, 0o600) {
                             eprintln!("Cannot save camera selection: {err}");
                         }
                     }

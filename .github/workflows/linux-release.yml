@@ -36,6 +36,15 @@ jobs:
           sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain 1.100.1
           "$HOME/.cargo/bin/rustup" target add thumbv7m-none-eabi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Test desktop and installer offline scenarios
+        env:
+          CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_PROFILE_TEST_LTO: "false"
+          CARGO_PROFILE_TEST_CODEGEN_UNITS: "32"
+        run: |
+          python3 tools/test_installer.py
+          cargo test --manifest-path desktop/Cargo.toml --locked -j 2
       - name: Build packages
         run: bash packaging/build-linux.sh
       - uses: actions/upload-artifact@v7.0.2
@@ -56,6 +65,13 @@ jobs:
         run: |
           rustup toolchain install 1.100.1 --profile minimal
           rustup target add thumbv7m-none-eabi --toolchain 1.100.1
+      - name: Test portable firmware logic and storage
+        run: |
+          rustc +1.100.1 --edition 2024 --test firmware/stm32f103/tests/host.rs -o "$RUNNER_TEMP/firmware-tests"
+          "$RUNNER_TEMP/firmware-tests"
+          python3 -BO tools/test_eeprom.py
+          python3 tools/test_hardware.py
+          python3 -B tools/test_release.py
       - name: Build firmware
         working-directory: firmware/stm32f103
         run: |
@@ -63,7 +79,12 @@ jobs:
           mkdir -p ../../dist
           cp target/thumbv7m-none-eabi/release/misty-bridge-stm32f103 ../../dist/misty-bridge-stm32f103.elf
       - name: Build factory image
-        run: bash packaging/build-factory.sh dist/misty-bridge-stm32f103.elf dist
+        run: |
+          python3 -B tools/test_firmware.py dist/misty-bridge-stm32f103.elf
+          bash packaging/build-factory.sh dist/misty-bridge-stm32f103.elf dist
+          cd dist
+          sha256sum -- *.bin *.elf *.hex > SHA256SUMS-firmware
+          sha256sum -c SHA256SUMS-firmware
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: firmware-stm32f103
@@ -71,15 +92,19 @@ jobs:
             dist/*.elf
             dist/*.bin
             dist/*.hex
+            dist/SHA256SUMS-firmware
           if-no-files-found: error
 
   publish:
-    if: github.ref_type == 'tag' && !contains(github.ref_name, '-dev') && !contains(github.ref_name, '-pre-alpha')
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-dev') && !contains(github.ref_name, '-pre-alpha')
     needs: [build, firmware]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8.0.2
         with:
           merge-multiple: true
@@ -89,8 +114,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          python3 -B packaging/verify_release.py dist "$TAG"
           cd dist
-          sha256sum -- *.deb *.pkg.tar.zst *.elf *.bin *.hex > SHA256SUMS
+          sha256sum --strict -c SHA256SUMS
+          mapfile -t assets < <(awk '{print $2}' SHA256SUMS)
           flags=()
           if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
           title=${TAG#v}
@@ -98,4 +125,4 @@ jobs:
           title=${title/-alpha/ Alpha}
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Misty Bridge ${title}" --generate-notes "${flags[@]}" \
-            *.deb *.pkg.tar.zst *.elf *.bin *.hex SHA256SUMS
+            "${assets[@]}" SHA256SUMS

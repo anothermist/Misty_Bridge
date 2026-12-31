@@ -25,7 +25,8 @@ def geometry(size, version=None):
     alarm = SYSTEM + p * 64
     remote = alarm + a * 64
     pressure = remote + r * 8
-    assert pressure % PAGE == 0 and pressure < size
+    if pressure % PAGE or pressure >= size:
+        raise ValueError('Invalid pressure region')
     return p, a, r, alarm, remote, pressure, (size-pressure)//PAGE
 
 
@@ -68,14 +69,21 @@ def block_header(block):
     return stamp + struct.pack('<H',zlib.crc32(b'BP02'+stamp)&0xffff)
 
 
+def pressure_block(page, index, count):
+    block = int.from_bytes(page[:2], 'little')
+    if block * BLOCK_HOURS < 876600 and block % count == index and page[:4] == block_header(block):
+        return block
+    return None
+
+
 def pages(image):
     size = check(image)
     *_, base, count = geometry(size, bytes(image[:4]))
     out = []
     for i in range(count):
         page = image[base+i*PAGE:base+(i+1)*PAGE]
-        block = int.from_bytes(page[:2],'little')
-        if block*BLOCK_HOURS < 876600 and block % count == i and page[:4] == block_header(block):
+        block = pressure_block(page, i, count)
+        if block is not None:
             out.append((block,page))
     if out:
         newest = max(b for b,_ in out)
@@ -93,6 +101,9 @@ def migrate(data, size):
         return bytearray(data)
     if data.startswith(b'MB02'):
         previous = check(data)
+        if previous == size and size != 4096:
+            # No format change. Keep even stale and damaged pressure pages intact.
+            return bytearray(data)
         if previous == size == 4096:
             # Preserve system, calibration, all 16 alarm slots and all barograph bytes.
             # Reserved old display profiles remain at their original offsets.
@@ -117,6 +128,20 @@ def migrate(data, size):
         return new
     if len(data) != 4096:
         raise ValueError('Legacy format must be a complete 4096-byte AT24C32 image')
+    if data.startswith(b'MB') or any(
+        data[4:PAGE] == header(4096, v)[4:] for v in (b'MB02', b'MB03')
+    ):
+        raise ValueError('Unsupported or damaged MB header. Preserve the original dump.')
+    # A desktop restore invalidates page zero first. Never reinterpret the
+    # remaining modern records as a legacy image, even if a legacy copy exists.
+    if any(data[i:i+4] in (b'DC01', b'DP01', b'TC01', b'AL01')
+           for i in range(PAGE, 0x0800, PAGE)):
+        raise ValueError('Modern records without a valid header. Use the complete backup.')
+    *_, base, slots = geometry(len(data))
+    for i in range(slots):
+        start = base + i * PAGE
+        if pressure_block(data[start:start+PAGE], i, slots) is not None:
+            raise ValueError('Pressure history without a valid header. Use the complete backup.')
     # The original dump must remain untouched. Unknown legacy bytes cannot be
     # interpreted; they are retained only in that original backup.
     if data[4000:4004] == b'DC01':
@@ -141,6 +166,8 @@ def migrate(data, size):
                 new[alarm+i*64+j*PAGE:alarm+i*64+(j+1)*PAGE] = raw
             elif not blank(raw):
                 print(f'Warning: unrecognized legacy alarm {i+1} copy {j+1} retained only in original backup')
+    if not blank(data) and not any(new[PAGE:]):
+        raise ValueError('Nonblank image without valid legacy records. Preserve the original dump.')
     if any(b not in (0,255) for b in data[:3488]):
         print('Warning: unrecognized data in the old free area remains in the original backup only')
     return new
@@ -150,8 +177,9 @@ def export(data, out):
     entries = {}
     for block, page in pages(data):
         for i, v in enumerate(page[4:]):
-            if 1 <= v <= 254:
-                entries[block*BLOCK_HOURS+i] = v+849
+            hour = block*BLOCK_HOURS+i
+            if 1 <= v <= 254 and hour < 876600:
+                entries[hour] = v+849
     with out.open('x', newline='', encoding='utf-8') as f:
         writer = csv.writer(f)
         writer.writerow(['timestamp_local','pressure_hPa'])

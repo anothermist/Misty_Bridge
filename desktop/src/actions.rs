@@ -181,11 +181,8 @@ impl Bindings {
     }
 
     fn save(&self, assignments: &Assignments) -> Result<(), Box<dyn std::error::Error>> {
-        let temporary = self.path.with_extension("tmp");
-
-        fs::write(&temporary, serde_json::to_vec_pretty(assignments)?)?;
-
-        fs::rename(temporary, &self.path)?;
+        let data = serde_json::to_vec_pretty(assignments)?;
+        crate::general::atomic_write(&self.path, &data, 0o600)?;
         Ok(())
     }
 
@@ -247,6 +244,28 @@ impl Bindings {
             // Legacy RF2 bindings retain their second group. Legacy IR uses RF1.
             _ => input.starts_with("RF2 "),
         }
+    }
+
+    pub fn edit_home(
+        &mut self,
+        uid: &str,
+        input: &str,
+        note: &str,
+        request: HomeRequest,
+        test: bool,
+    ) -> Result<Option<HomeRequest>, String> {
+        if test {
+            if matches!(request, HomeRequest::Group(Action::Disabled, _)) {
+                return Err("No action assigned".into());
+            }
+            return Ok(Some(request));
+        }
+        match request {
+            HomeRequest::Group(action, rf2) => self.set_group(uid, input, action, note, rf2),
+            HomeRequest::Direct(binding) => self.set_direct(uid, input, binding, note),
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(None)
     }
 
     pub fn set_group(
@@ -449,6 +468,47 @@ impl Bindings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rf_previews_do_not_change_either_group() {
+        let dir = std::env::temp_dir().join(format!("misty-rf-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut b = Bindings {
+            path: dir.join("actions.json"),
+            assignments: BTreeMap::new(),
+        };
+        let uid = "000000000000000000000001";
+        let channels = [("RF1 D0", false), ("RF2 D0", true)];
+        for (input, rf2) in channels {
+            let save = HomeRequest::Group(Action::AllOn, rf2);
+            assert!(
+                b.edit_home(uid, input, "saved", save, false)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let disk = fs::read(&b.path).unwrap();
+        for (input, rf2) in channels {
+            let draft = HomeRequest::Group(Action::AllOff, !rf2);
+            assert!(matches!(b.edit_home(uid,input,"draft",draft,true).unwrap(),
+                Some(HomeRequest::Group(Action::AllOff,group)) if group != rf2));
+            let direct = DirectBinding {
+                server: "http://ha.local:8123".into(),
+                entity: "switch.kitchen".into(),
+                service: "toggle".into(),
+            };
+            let draft = HomeRequest::Direct(direct.clone());
+            assert!(matches!(b.edit_home(uid,input,"",draft,true).unwrap(),
+                Some(HomeRequest::Direct(value)) if value == direct));
+            let off = HomeRequest::Group(Action::Disabled, rf2);
+            assert!(b.edit_home(uid, input, "", off, true).is_err());
+            assert_eq!(b.group_rf2(uid, input), rf2);
+            assert_eq!(b.get(uid, input), Action::AllOn);
+            assert_eq!(b.note(uid, input), "saved");
+            assert_eq!(fs::read(&b.path).unwrap(), disk);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn home_and_computer_bindings_are_independent() {

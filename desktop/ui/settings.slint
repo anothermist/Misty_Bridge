@@ -105,6 +105,7 @@ export struct FirmwareRow {
     connect-enabled: bool,
     bootloader: int,
     updating: bool,
+    update-key: string,
     uid: string,
     installed: string,
     latest: string,
@@ -630,7 +631,16 @@ export component SettingsWindow inherits Window {
     in property <bool> firmware-update-running: false;
     in property <float> firmware-update-progress: 0.0;
     in property <string> firmware-update-status: "";
-    callback firmware-update(string);
+    private property <string> confirm-update;
+    private property <duration> confirm-start;
+    confirm-timer := Timer {
+        interval: 250ms;
+        running: root.confirm-update != "";
+        triggered => {
+            if animation-tick() - root.confirm-start >= 8s { root.confirm-update = ""; }
+        }
+    }
+    callback firmware-update(string, string);
     callback set-controller-enabled(string, bool);
 
     in property <[string]> active-devices;
@@ -1015,7 +1025,12 @@ export component SettingsWindow inherits Window {
     in property <int> cam-level;
     callback cam-open(bool);
     callback cam-wake();
-    changed active-page => { if root.active-page == 12 { root.cam-wake(); } }
+    changed active-page => {
+        if root.active-page == 12 { root.cam-wake(); }
+        if root.active-page != 7 { root.confirm-update = ""; }
+    }
+    changed eeprom-busy => { if root.eeprom-busy { root.confirm-update = ""; } }
+    changed firmware-update-running => { if root.firmware-update-running { root.confirm-update = ""; } }
     in-out property <[string]> cam-names;
     in-out property <[string]> cam-profiles;
     in-out property <int> active-page: 0;
@@ -1877,7 +1892,7 @@ export component SettingsWindow inherits Window {
                                 Switch {
                                     x: (parent.width - self.width) / 2;
                                     y: (parent.height - self.height) / 2;
-                                    
+
                                     checked: root.tab-visible[i];
                                     toggled => { root.play-key-sound(); root.configure-tab(i, false, self.checked); }
                                 }
@@ -1887,7 +1902,7 @@ export component SettingsWindow inherits Window {
                                 Switch {
                                     x: (parent.width - self.width) / 2;
                                     y: (parent.height - self.height) / 2;
-                                    
+
                                     checked: root.tab-shortcut[i];
                                     toggled => { root.play-key-sound(); root.configure-tab(i, true, self.checked); }
                                 }
@@ -5762,7 +5777,9 @@ export component SettingsWindow inherits Window {
                         x: 8px;
                         width: parent.width - 16px;
                         height: parent.height;
-                        text: "Controller";
+                        text: root.firmware-update-status == "" ? "Controller" :
+                            "Controller   •   " + root.firmware-update-status;
+                        overflow: elide;
                         vertical-alignment: center;
                         font-size: 16px;
                         font-weight: 600;
@@ -5910,9 +5927,29 @@ export component SettingsWindow inherits Window {
                             }
 
                             Button {
+                                text: item.update-key != "" && root.confirm-update == item.update-key
+                                    ? "Confirm" : item.connected ? "Update" : "Recover";
+                                width: 104px;
+                                enabled: item.update-key != "" && !root.firmware-update-running && !root.eeprom-busy;
+                                clicked => {
+                                    root.play-key-sound();
+                                    if root.confirm-update == item.update-key && animation-tick() - root.confirm-start < 8s {
+                                        // A double-click must not confirm a firmware write.
+                                        if animation-tick() - root.confirm-start >= 500ms {
+                                            root.confirm-update = "";
+                                            root.firmware-update(item.uid, item.update-key);
+                                        }
+                                    } else {
+                                        root.confirm-start = animation-tick();
+                                        root.confirm-update = item.update-key;
+                                    }
+                                }
+                            }
+
+                            Button {
                                 text: "Reset";
                                 width: 96px;
-                                enabled: item.connected && !item.updating;
+                                enabled: item.connected && !item.updating && !root.eeprom-busy;
                                 clicked => {
                                     root.play-key-sound();
                                     root.send-command(item.uid, "RESET");

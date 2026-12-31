@@ -53,32 +53,31 @@ impl Check {
         }
     }
 
+    fn due(last: Option<Instant>, attempts: u8) -> bool {
+        let delay = Duration::from_secs(if attempts < 3 { 2 } else { 30 });
+        last.is_none_or(|t| t.elapsed() >= delay)
+    }
+
     pub fn should_probe(&self) -> bool {
         self.identity.is_none()
         && self.installed.is_none()
-            && self.attempts < 3
-            && self
-                .last_probe
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+            && Self::due(self.last_probe, self.attempts)
     }
 
     pub fn probed(&mut self) {
         self.last_probe = Some(Instant::now());
-        self.attempts += 1;
+        self.attempts = self.attempts.saturating_add(1);
     }
 
     pub fn should_probe_bootloader(&self) -> bool {
         self.installed.is_some()
             && self.marked.is_none()
-            && self.bootloader_attempts < 3
-            && self
-                .bootloader_probe
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+            && Self::due(self.bootloader_probe, self.bootloader_attempts)
     }
 
     pub fn bootloader_probed(&mut self) {
         self.bootloader_probe = Some(Instant::now());
-        self.bootloader_attempts += 1;
+        self.bootloader_attempts = self.bootloader_attempts.saturating_add(1);
     }
 
     pub fn bootloader_state(&self) -> i32 {
@@ -209,5 +208,18 @@ mod tests {
 
         check.installed = Some(Version::new(0, 0, 0));
         assert_eq!(check.display().2, "Update required");
+    }
+}
+
+#[cfg(test)]
+mod recovery {
+    use super::*;
+    #[test]
+    fn missing_info_retries_with_backoff() {
+        let mut check = Check::new();
+        for _ in 0..300 { check.probed(); }
+        assert!(!check.should_probe());
+        check.last_probe = Some(Instant::now() - Duration::from_secs(31));
+        assert!(check.should_probe());
     }
 }

@@ -429,7 +429,7 @@ pub fn attach(
     w.on_chat_options(move || {
         if let Some(w) = weak.upgrade() {
             let opts = json!({"notifications": w.get_chat_notifications()});
-            if let Err(e) = std::fs::write(&path, opts.to_string()) {
+            if let Err(e) = crate::general::atomic_write(&path, opts.to_string().as_bytes(), 0o600) {
                 w.set_chat_status(format!("Options save failed: {e}").into());
             }
         }

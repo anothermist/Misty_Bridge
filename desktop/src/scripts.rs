@@ -1,9 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs::{self, OpenOptions},
-    io::Write,
-    os::unix::fs::OpenOptionsExt,
+    fs,
     path::PathBuf,
     process::{Command, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
@@ -40,7 +38,14 @@ impl Scripts {
     pub fn get(&self, uid: &str, input: &str) -> Option<&Entry> {
         self.entries.get(uid)?.get(input)
     }
-    pub fn set(&mut self, uid: &str, input: &str, note: &str, command: &str) -> Result<(), String> {
+    pub fn edit(
+        &mut self,
+        uid: &str,
+        input: &str,
+        note: &str,
+        command: &str,
+        test: bool,
+    ) -> Result<Option<Entry>, String> {
         let valid_ir = input
             .strip_prefix("IR1 NEC ")
             .and_then(crate::actions::ir_key)
@@ -53,43 +58,29 @@ impl Scripts {
         if command.len() > 16384 || command.contains('\0') {
             return Err("Invalid command".into());
         }
+        let draft = (!command.trim().is_empty()).then(|| Entry {
+            note: note.trim().into(),
+            command: command.into(),
+        });
+        if test {
+            return draft.map(Some).ok_or_else(|| "No command assigned".into());
+        }
         let mut next = self.entries.clone();
-        let items = next.entry(uid.into()).or_default();
-        if command.trim().is_empty() {
+        if let Some(entry) = draft {
+            next.entry(uid.into())
+                .or_default()
+                .insert(input.into(), entry);
+        } else if let Some(items) = next.get_mut(uid) {
             items.remove(input);
-        } else {
-            items.insert(
-                input.into(),
-                Entry {
-                    note: note.trim().into(),
-                    command: command.into(),
-                },
-            );
         }
         if next == self.entries {
-            return Ok(());
+            return Ok(None);
         }
-        let temp = self
-            .path
-            .with_extension(format!("tmp-{}", std::process::id()));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)
+        let data = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
+        crate::general::atomic_write(&self.path, &data, 0o600)
             .map_err(|e| format!("Save failed: {e}"))?;
-        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            file.write_all(&serde_json::to_vec_pretty(&next)?)?;
-            file.sync_all()?;
-            fs::rename(&temp, &self.path)?;
-            Ok(())
-        })();
-        if let Err(e) = result {
-            let _ = fs::remove_file(&temp);
-            return Err(format!("Save failed: {e}"));
-        }
         self.entries = next;
-        Ok(())
+        Ok(None)
     }
     pub fn rows(&self, uid: &str) -> (Vec<Row>, Vec<Row>) {
         let row = |input: &str, code: &str| {
@@ -262,4 +253,37 @@ impl NamedScripts {
         next.entries.remove(id).ok_or("Script not found")?;
         self.save(next)
     }
+}
+
+#[test]
+fn script_preview_preserves_saved_command_even_on_error() {
+    let root = std::env::temp_dir().join(format!("misty-scripts-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let mut scripts = Scripts {
+        path: root.join("scripts.json"),
+        entries: Entries::new(),
+    };
+    let uid = "000000000000000000000001";
+    for input in ["RF1 D2", "RF2 D2", "IR1 NEC 12345678"] {
+        assert!(
+            scripts
+                .edit(uid, input, "saved", "echo saved", false)
+                .unwrap()
+                .is_none()
+        );
+        let disk = fs::read(&scripts.path).unwrap();
+        let draft = scripts
+            .edit(uid, input, " test ", "echo draft", true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(draft.note, "test");
+        assert_eq!(draft.command, "echo draft");
+        assert!(scripts.edit(uid, input, "", "", true).is_err());
+        assert!(scripts.edit(uid, input, "", "bad\0", true).is_err());
+        assert_eq!(scripts.get(uid, input).unwrap().command, "echo saved");
+        assert_eq!(fs::read(&scripts.path).unwrap(), disk);
+        scripts.edit(uid, input, "", "", false).unwrap();
+        assert!(scripts.get(uid, input).is_none());
+    }
+    fs::remove_dir_all(root).unwrap();
 }

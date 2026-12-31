@@ -22,7 +22,10 @@ use tokio::{
     time::{interval, timeout},
 };
 use tokio_serial::{SerialPort, SerialPortBuilderExt, SerialPortType};
-use tokio_util::codec::{FramedRead, LinesCodec};
+use tokio_util::codec::FramedRead;
+
+#[path = "transport.rs"]
+mod transport;
 
 const VID: u16 = 0xc0de;
 const PID: u16 = 0xcafe;
@@ -39,7 +42,7 @@ enum Mode {
 enum Command {
     IrCapture(bool),
     SetControllerEnabled(String, bool),
-    FirmwareUpdate(String),
+    FirmwareUpdate(String, String),
     SetUartLogMirror(bool),
     SetConsoleVerbose(bool),
     MonitorConnect(String, u32),
@@ -81,7 +84,7 @@ struct Session {
     rtc_poll: Option<Instant>,
     display_poll: Option<Instant>,
     memory_report: Option<[u32; 4]>,
-    memory_requested: bool,
+    memory_requested: Option<Instant>,
     rtc_sync_sent: bool,
     bme_poll: Option<Instant>,
     bme_data: Option<(String, i32, u32, u32)>,
@@ -93,6 +96,17 @@ struct Session {
     connected: bool,
     sender: mpsc::Sender<String>,
     task: JoinHandle<()>,
+}
+
+fn update_target(
+    uid: &str, enabled: bool, detected: bool, session: Option<&Session>,
+    devices: &[crate::firmware_update::Device], required: &semver::Version,
+) -> Option<crate::firmware_update::Target> {
+    let eligible = session.filter(|s| {
+        s.connected && s.firmware.supports_image(uid)
+            && s.firmware.installed.as_ref().is_some_and(|v| !v.cmp_precedence(required).is_gt())
+    });
+    crate::firmware_update::target(uid, enabled, detected || session.is_some(), eligible.map(|s| s.id), devices)
 }
 
 impl Drop for Session {
@@ -160,6 +174,7 @@ fn append(log: &mut ConsoleLog, line: String) {
     }
 
     if !reflected && !service_noise
+        && !matches!(message, "RX > OK UART TX" | "RX > ERR UART TX")
         && !message.starts_with("UART MIRROR ERROR >") {
         log.pending.push_back(line.clone());
 
@@ -284,10 +299,58 @@ fn script_model(rows: Vec<crate::scripts::Row>) -> ModelRc<crate::ScriptBindingR
     ))
 }
 
-fn discover() -> Result<(Vec<String>, BTreeMap<String, String>), String> {
+#[derive(Default)]
+struct Controllers {
+    ports: BTreeMap<String, String>,
+    ambiguous: std::collections::BTreeSet<String>,
+}
+impl Controllers {
+    fn add(&mut self, uid: String, path: String) {
+        if self.ambiguous.contains(&uid) { return; }
+        if self.ports.get(&uid).is_some_and(|p| *p != path) {
+            self.ports.remove(&uid);
+            self.ambiguous.insert(uid);
+        } else {
+            self.ports.insert(uid, path);
+        }
+    }
+}
+
+fn read_disabled(path: &std::path::Path) -> std::io::Result<std::collections::BTreeSet<String>> {
+    use std::io::{Error, ErrorKind};
+    let data = match std::fs::read(path) {
+        Ok(data) => data,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => return Err(e),
+    };
+    let ids: Vec<String> = serde_json::from_slice(&data)
+        .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+    if ids.iter().any(|uid| !actions::valid_uid(uid)) {
+        return Err(Error::new(ErrorKind::InvalidData, "Invalid controller UID"));
+    }
+    Ok(ids.into_iter().map(|id| id.to_ascii_uppercase()).collect())
+}
+
+#[test]
+fn missing_exclusions_are_distinct_from_invalid_settings() {
+    let root = std::env::temp_dir().join(format!("misty-exclude-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("disabled-controllers.json");
+    assert!(read_disabled(&file).unwrap().is_empty());
+    for bad in ["[", "null", r#"["bad"]"#] {
+        std::fs::write(&file, bad).unwrap();
+        assert!(read_disabled(&file).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
+    }
+    std::fs::write(&file, r#"["abcdef0123456789abcdef01"]"#).unwrap();
+    assert!(read_disabled(&file).unwrap().contains("ABCDEF0123456789ABCDEF01"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+fn discover() -> Result<(Vec<String>, Controllers), String> {
     let ports = tokio_serial::available_ports().map_err(|e| e.to_string())?;
     let mut names = BTreeMap::new();
-    let mut devices = BTreeMap::new();
+    let mut devices = Controllers::default();
 
     for directory in ["/dev/serial/by-id", "/dev/serial/by-path"] {
         if let Ok(entries) = std::fs::read_dir(directory) {
@@ -312,8 +375,8 @@ fn discover() -> Result<(Vec<String>, BTreeMap<String, String>), String> {
         if let SerialPortType::UsbPort(info) = port.port_type
             && info.vid == VID && info.pid == PID
                 && let Some(uid) = info.serial_number
-                    && !uid.is_empty() {
-                        devices.entry(uid).or_insert(port.port_name);
+                    && actions::valid_uid(&uid) {
+                        devices.add(uid,port.port_name);
                     }
     }
 
@@ -356,9 +419,13 @@ async fn run_port(
         let _ = port.write_data_terminal_ready(true);
     }
 
-    let mut uart_responses = VecDeque::<bool>::new();
+    let mut uart_responses = transport::Replies::default();
+    let mut heartbeat = transport::Heartbeat::default();
+    let automatic = controller && actions::valid_uid(key);
+    let mut health = interval(Duration::from_secs(5));
+    health.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let (reader, mut writer) = io::split(port);
-    let mut reader = FramedRead::new(reader, LinesCodec::new_with_max_length(1024));
+    let mut reader = FramedRead::new(reader, transport::Lines::default());
 
     if events.send((key.into(), id, Event::Opened)).await.is_err() {
         return "Manager stopped".into();
@@ -369,10 +436,11 @@ async fn run_port(
             incoming = reader.next() => {
                 match incoming {
                     Some(Ok(line)) => {
+                        if automatic && heartbeat.received(Instant::now(), &line) { continue; }
                         if controller && alarm_link::response(key, id, &line) { continue; }
                         if controller
                             && matches!(line.as_str(), "OK UART TX" | "ERR UART TX")
-                            && uart_responses.pop_front() == Some(true)
+                            && uart_responses.mirrored()
                         {
                             if line == "OK UART TX" {
                                 continue;
@@ -385,6 +453,20 @@ async fn run_port(
                     }
                     Some(Err(e)) => return format!("Read error: {e}"),
                     None => return "Disconnected".into(),
+                }
+            }
+
+            _ = health.tick(), if automatic => {
+                match heartbeat.tick(Instant::now()) {
+                    transport::Probe::Idle => continue,
+                    transport::Probe::Reopen => return "No response to controller heartbeat".into(),
+                    transport::Probe::Ping => {
+                        match timeout(Duration::from_secs(5), writer.write_all(b"PING\n")).await {
+                            Ok(Ok(())) => continue,
+                            Ok(Err(e)) => return format!("Write error: {e}"),
+                            Err(_) => return "Write timeout".into(),
+                        }
+                    }
                 }
             }
 
@@ -406,7 +488,7 @@ async fn run_port(
                         if controller && command.starts_with("UART TX ")
                             && command.len() <= 128
                         {
-                            uart_responses.push_back(mirrored);
+                            uart_responses.record(mirrored);
                         }
 
                         if mirrored || (controller && command.starts_with("ALARM RPC ")) {
@@ -841,8 +923,8 @@ pub fn setup(
     });
 
     let sender = tx.clone();
-    window.on_firmware_update(move |uid| {
-        let _ = sender.send(Command::FirmwareUpdate(uid.to_string()));
+    window.on_firmware_update(move |uid, key| {
+        let _ = sender.send(Command::FirmwareUpdate(uid.to_string(), key.to_string()));
     });
 
     let sender = tx.clone();
@@ -870,10 +952,11 @@ pub fn setup(
         let Some(w) = eeprom_weak.upgrade() else { return; };
         if w.get_eeprom_busy() { return; }
         let uid = uid.to_string();
-        let Some((_,_,size,_,_)) = alarm_link::eeprom_info(&uid) else {
+        let Some(selected) = alarm_link::selection(&uid) else {
             w.set_eeprom_status("EEPROM not detected".into());
             return;
         };
+        let size = selected.size;
         let dialog = rfd::FileDialog::new().add_filter("EEPROM binary", &["bin"]);
         let path = if upload { dialog.pick_file() } else {
             dialog.set_file_name(format!("Misty-Bridge-{uid}-EEPROM.bin")).save_file()
@@ -887,7 +970,7 @@ pub fn setup(
         w.set_eeprom_status("Preparing EEPROM transfer...".into());
         let weak = w.as_weak();
         std::thread::spawn(move || {
-            let result = alarm_link::eeprom_transfer(&uid,&path,upload,|message| {
+            let result = alarm_link::eeprom_transfer(&uid,selected,&path,upload,|message| {
                 let _ = weak.upgrade_in_event_loop(move |w| w.set_eeprom_status(message.into()));
             });
             let _ = weak.upgrade_in_event_loop(move |w| {
@@ -920,10 +1003,11 @@ pub fn setup(
         let Some(w) = eeprom_weak.upgrade() else { return; };
         if w.get_eeprom_busy() { return; }
         let uid = uid.to_string();
-        let Some((_,_,size,_,_)) = alarm_link::eeprom_info(&uid) else {
+        let Some(selected) = alarm_link::selection(&uid) else {
             w.set_eeprom_status("EEPROM not detected".into());
             return;
         };
+        let size = selected.size;
         if rfd::MessageDialog::new()
             .set_title("Format EEPROM")
             .set_level(rfd::MessageLevel::Warning)
@@ -934,7 +1018,7 @@ pub fn setup(
         w.set_eeprom_status("Preparing EEPROM format...".into());
         let weak = w.as_weak();
         std::thread::spawn(move || {
-            let result = alarm_link::eeprom_format(&uid, |message| {
+            let result = alarm_link::eeprom_format(&uid, selected, |message| {
                 let _ = weak.upgrade_in_event_loop(move |w| w.set_eeprom_status(message.into()));
             });
             let _ = weak.upgrade_in_event_loop(move |w| {
@@ -1027,19 +1111,18 @@ pub fn setup(
 
         let disabled_file = port_file.with_file_name("disabled-controllers.json");
 
-        let mut disabled: std::collections::BTreeSet<String> =
-            std::fs::read(&disabled_file).ok()
-                .and_then(|data| serde_json::from_slice(&data).ok())
-                .unwrap_or_default();
+        let (mut disabled, mut disabled_error) = match read_disabled(&disabled_file) {
+            Ok(ids) => (ids, None),
+            Err(e) => (Default::default(), Some(e)),
+        };
 
-        let mut detected = BTreeMap::<String, String>::new();
+        let mut detected = Controllers::default();
+        let mut scan_valid = false;
 
         let mut firmware_cache =
             BTreeMap::<String, (String, String, String, i32, i32)>::new();
         let mut previous_dfu = Vec::new();
         let mut update = None::<crate::firmware_update::Job>;
-        let mut attempted = std::collections::BTreeSet::<String>::new();
-        let mut manual_update = None::<String>;
         let mut update_status = String::new();
 
         let required = semver::Version::parse(
@@ -1272,19 +1355,30 @@ pub fn setup(
                     let discovered = match discover() {
                         Ok((names, devices)) => {
                             ports = names;
-                            detected = devices.clone();
-                            scan_error = None;
-                            Some(devices)
+                            detected = devices;
+                            scan_valid = true;
+                            scan_error = detected.ambiguous.first().map(|id| format!("Duplicate controller UID {id}"));
+                            Some(detected.ports.clone())
                         }
                         Err(e) => {
+                            scan_valid = false;
                             scan_error = Some(e);
                             None
                         }
                     };
 
+                    if disabled_error.is_some() {
+                        match read_disabled(&disabled_file) {
+                            Ok(ids) => {
+                                disabled = ids;
+                                disabled_error = None;
+                            }
+                            Err(e) => disabled_error = Some(e),
+                        }
+                    }
                     let desired = match &mode {
                         Mode::Auto => discovered.map(|mut devices| {
-                            devices.retain(|uid, _| !disabled.contains(uid));
+                            devices.retain(|uid, _| disabled_error.is_none() && !disabled.contains(&uid.to_ascii_uppercase()));
                             devices
                         }),
                         Mode::Manual(path) => Some(BTreeMap::from([
@@ -1340,7 +1434,7 @@ pub fn setup(
         rtc_poll: None,
         display_poll: None,
     memory_report: None,
-    memory_requested: false,
+    memory_requested: None,
     rtc_sync_sent: false,
                                 bme_poll: None,
                                 bme_data: None,
@@ -1534,8 +1628,8 @@ pub fn setup(
                             mirror_enabled = enabled;
                             log.pending.clear();
 
-                            if let Err(e) = std::fs::write(
-                                &mirror_file, enabled.to_string()
+                            if let Err(e) = crate::general::atomic_write(
+                                &mirror_file, enabled.to_string().as_bytes(), 0o600
                             ) {
                                 append(&mut log, format!(
                                     "UART MIRROR ERROR > Settings: {e}"
@@ -1551,28 +1645,24 @@ pub fn setup(
                         }
 
                         Command::SetControllerEnabled(uid, enabled) => {
-                            if actions::valid_uid(&uid)
+                            if disabled_error.is_none() && actions::valid_uid(&uid)
                                 && update.as_ref().is_none_or(|job| job.uid != uid)
                             {
                                 let mut next = disabled.clone();
 
                                 if enabled {
                                     if mode != Mode::Auto {
-                                        next.extend(detected.keys().cloned());
+                                        next.extend(detected.ports.keys().map(|uid| uid.to_ascii_uppercase()));
                                     }
-                                    next.remove(&uid);
+                                    next.remove(&uid.to_ascii_uppercase());
                                 } else {
-                                    next.insert(uid.clone());
+                                    next.insert(uid.to_ascii_uppercase());
                                 }
 
                                 let saved = serde_json::to_vec_pretty(&next)
                                     .map_err(|e| e.to_string())
                                     .and_then(|data| {
-                                        let temp = disabled_file.with_extension("tmp");
-                                        std::fs::write(&temp, data)
-                                            .and_then(|_| std::fs::rename(
-                                                &temp, &disabled_file
-                                            ))
+                                        crate::general::atomic_write(&disabled_file, &data, 0o600)
                                             .map_err(|e| e.to_string())
                                     });
 
@@ -1607,7 +1697,9 @@ pub fn setup(
                             if path.is_empty() {
                                 None
                             } else {
-                                let _ = std::fs::write(&port_file, &path);
+                                if let Err(e) = crate::general::atomic_write(&port_file, path.as_bytes(), 0o600) {
+                                    append(&mut log, format!("Port settings error: {e}"));
+                                }
                                 Some(Mode::Manual(path))
                             }
                         }
@@ -1678,47 +1770,23 @@ pub fn setup(
                                     });
                                     if !confirmed { return Err("Confirm this IR code three times".into()); }
                                 }
-                                if test && is_ir {
-                                    let request = if let Some(group) = GROUP_LABELS.iter()
-                                        .position(|value| *value == target.as_str())
-                                    {
-                                        let action = Action::from_label(&label)
-                                            .filter(|a| !matches!(
-                                                a, Action::Pc(_) | Action::Direct | Action::Disabled
-                                            ))
-                                            .ok_or("Invalid group action")?;
-
-                                        HomeRequest::Group(action, group == 1)
-                                    } else {
-                                        HomeRequest::Direct(
-                                            ha.resolve_direct(&target, &label)?
-                                        )
-                                    };
-
-                                    return action_tx.try_send(request)
-                                        .map_err(|e| e.to_string());
-                                }
-
-                                if target == "Unassigned" && label == "Disabled" {
-                                    let rf2 = bindings.group_rf2(&uid, &input);
-                                    bindings.set_group(
-                                        &uid, &input, Action::Disabled, &note, rf2
-                                    ).map_err(|e| e.to_string())
-                                } else if let Some(group) = GROUP_LABELS.iter().position(|label| *label == target.as_str()) {
+                                let request = if target == "Unassigned" && label == "Disabled" {
+                                    HomeRequest::Group(Action::Disabled, bindings.group_rf2(&uid, &input))
+                                } else if let Some(group) = GROUP_LABELS.iter().position(|value| *value == target.as_str()) {
                                     let action = Action::from_label(&label)
                                         .filter(|a| !matches!(a, Action::Pc(_) | Action::Direct))
-                                        .ok_or_else(|| "Invalid group action".to_owned())?;
-                                    bindings.set_group(&uid, &input, action, &note, group == 1)
-                                        .map_err(|e| e.to_string())
+                                        .ok_or("Invalid group action")?;
+                                    HomeRequest::Group(action, group == 1)
                                 } else {
-                                    let binding = ha.resolve_direct(&target, &label)?;
-                                    bindings.set_direct(&uid, &input, binding, &note).map_err(|e| e.to_string())
+                                    HomeRequest::Direct(ha.resolve_direct(&target, &label)?)
+                                };
+                                if let Some(draft) = bindings.edit_home(&uid, &input, &note, request, test)? {
+                                    let description = format!("[{uid}] ACTION TEST > {input} / {label}");
+                                    action_tx.try_send(draft).map_err(|e| e.to_string())?;
+                                    append(&mut log, description);
                                 }
+                                Ok(())
                             })();
-                            if test && result.is_ok() && !input.starts_with("IR1 NEC ") {
-                                let action = bindings.get(&uid, &input);
-                                if action != Action::Disabled { dispatch(action, bindings.direct(&uid, &input), bindings.group_rf2(&uid, &input), &uid, sessions.get(&uid), DispatchContext { action_tx: &action_tx, modes: &mut key_modes, general: &general, log: &mut log }); }
-                            }
                             action_status = result.err().unwrap_or_default();
                             None
                         }
@@ -2024,10 +2092,8 @@ pub fn setup(
                                     && !ir_verify.get(&uid).is_some_and(|(code, count)| *count == 3 && actions::ir_key(code).as_deref() == Some(input.as_str())) {
                                     return Err("Confirm this IR code three times".into());
                                 }
-                                scripts.set(&uid, &input, &note, &command)?;
-                                if test {
-                                    let entry = scripts.get(&uid, &input).ok_or("No command assigned")?;
-                                    run_script(entry, &uid, &mut log, &script_reports)?;
+                                if let Some(entry) = scripts.edit(&uid, &input, &note, &command, test)? {
+                                    run_script(&entry, &uid, &mut log, &script_reports)?;
                                 }
                                 Ok(())
                             })();
@@ -2035,9 +2101,34 @@ pub fn setup(
                             None
                         }
 
-                        Command::FirmwareUpdate(uid) => {
+                        Command::FirmwareUpdate(uid, key) => {
+                            use crate::firmware_update::{Job, Target, controller_port};
+                            if update.is_some() { continue; }
+                            let target = update_target(
+                                &uid, scan_valid && mode == Mode::Auto && disabled_error.is_none() && !disabled.contains(&uid.to_ascii_uppercase())
+                                    && !detected.ambiguous.contains(&uid),
+                                detected.ports.contains_key(&uid), sessions.get(&uid),
+                                &previous_dfu, &required,
+                            ).filter(|t| t.key(&uid) == key);
+                            update_status.clear();
+                            update = match target {
+                                Some(Target::Application(_)) => sessions.get_mut(&uid).and_then(|s| {
+                                    let port = controller_port(&s.path, &uid)?;
+                                    if let Err(e) = alarm_link::request_bootloader(&uid, s.id) {
+                                        update_status = e;
+                                        return None;
+                                    }
+                                    s.connected = false;
+                                    Some(Job::waiting(uid.clone(), port))
+                                }),
+                                Some(Target::Recovery(device)) => Some(Job::from_dfu(device)),
+                                None => None,
+                            };
                             if update.is_none() {
-                                manual_update = Some(uid);
+                                if update_status.is_empty() {
+                                    update_status = "Controller changed or unavailable. Select it again.".into();
+                                }
+                                append(&mut log, format!("[{uid}] {update_status}"));
                             }
                             None
                         }
@@ -2204,7 +2295,7 @@ pub fn setup(
         session.rtc_poll = None;
         session.display_poll = None;
     session.memory_report = None;
-    session.memory_requested = false;
+    session.memory_requested = None;
     session.rtc_sync_sent = false;
                                 session.firmware = crate::firmware_check::Check::new();
                             }
@@ -2583,81 +2674,12 @@ pub fn setup(
                         "[{}] {}", job.uid, update_status
                     ));
 
+                    if sessions.get(&job.uid).is_some_and(|s| !s.connected) {
+                        sessions.remove(&job.uid);
+                        ticker.reset_immediately();
+                    }
                     update = None;
                 }
-            }
-
-            if update.is_none() {
-                let requested = manual_update.take();
-
-                let candidate = requested.clone().or_else(|| {
-                    if mode != Mode::Auto {
-                        return None;
-                    }
-
-                    sessions.iter().find(|(uid, session)| {
-                        session.connected
-                            && session.firmware.supports_image(uid)
-                            && !attempted.contains(*uid)
-                            && session.firmware.installed.as_ref()
-                                .is_some_and(|v| v < &required)
-                    }).map(|(uid, _)| uid.clone())
-                });
-
-                if let Some(uid) = candidate {
-                    attempted.insert(uid.clone());
-
-                    let port = sessions.get(&uid)
-                        .filter(|session| {
-                            session.connected
-                                && session.firmware.supports_image(&uid)
-                                && session.firmware.installed.as_ref()
-                                    .is_some_and(|v| v <= &required)
-                        })
-                        .and_then(|session| {
-                            crate::firmware_update::controller_port(
-                                &session.path, &uid
-                            )
-                        });
-
-                    if let Some(port) = port
-                        && let Some(session) = sessions.get_mut(&uid)
-                            && session.sender.try_send("BOOTLOADER".into()).is_ok() {
-                                session.connected = false;
-
-                                update = Some(
-                                    crate::firmware_update::Job::waiting(
-                                        uid.clone(), port
-                                    )
-                                );
-
-                                update_status.clear();
-                            }
-
-                    if update.is_none() {
-                        update_status = "Unable to start firmware update".into();
-
-                        append(&mut log, format!(
-                            "[{}] {}", uid, update_status
-                        ));
-                    }
-                } else if mode == Mode::Auto
-                    && let Some(device) = previous_dfu.iter().find(|d| {
-                        !attempted.contains(&d.uid)
-                            && !disabled.contains(&d.uid)
-                            && crate::firmware_update::compatible(&d.uid, d.version)
-                            && !sessions.contains_key(&d.uid)
-                            && previous_dfu.iter()
-                                .filter(|other| other.uid == d.uid)
-                                .count() == 1
-                    }).cloned() {
-                        attempted.insert(device.uid.clone());
-                        update_status.clear();
-
-                        update = Some(
-                            crate::firmware_update::Job::from_dfu(device)
-                        );
-                    }
             }
 
             for (uid, session) in &sessions {
@@ -2673,7 +2695,7 @@ pub fn setup(
             }
 
             let mut row_uids: std::collections::BTreeSet<String> =
-                detected.keys().cloned().collect();
+                detected.ports.keys().cloned().collect();
 
             row_uids.extend(previous_dfu.iter().map(|d| d.uid.clone()));
 
@@ -2699,12 +2721,13 @@ pub fn setup(
 
             for session in sessions.values_mut() {
         if session.connected
-            && !session.memory_requested
+            && session.memory_report.is_none()
+            && session.memory_requested.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
             && session.firmware.installed.as_ref()
                 .is_some_and(|v| v >= &semver::Version::new(0, 0, 3))
             && session.sender.try_send("MEM INFO".into()).is_ok()
         {
-            session.memory_requested = true;
+            session.memory_requested = Some(Instant::now());
         }
     }
 
@@ -2712,6 +2735,8 @@ pub fn setup(
         if session.connected
             && session.firmware.installed.is_some()
             && (session.calibration_poll.is_none()
+                || (session.calibration_status == "Not reported"
+                    && session.calibration_poll.is_some_and(|t| t.elapsed() >= Duration::from_secs(30)))
                 || (session.calibration_status == "Running"
                     && session.calibration_poll.is_some_and(
                         |t| t.elapsed() >= Duration::from_secs(2))))
@@ -2789,7 +2814,7 @@ pub fn setup(
                 let connected = sessions.get(&uid)
                     .is_some_and(|session| session.connected);
 
-                let enabled = mode == Mode::Auto && !disabled.contains(&uid);
+                let enabled = mode == Mode::Auto && disabled_error.is_none() && !disabled.contains(&uid.to_ascii_uppercase());
 
                 let updating = update.as_ref()
                     .is_some_and(|job| job.uid == uid);
@@ -2816,8 +2841,11 @@ pub fn setup(
                     level = 3;
                 }
 
+                let update_key = update_target(&uid, enabled && scan_valid && !detected.ambiguous.contains(&uid),
+                    detected.ports.contains_key(&uid), sessions.get(&uid), &previous_dfu, &required)
+                    .map(|t| t.key(&uid)).unwrap_or_default();
                 (uid, installed, latest, status, level,
-                    connected, enabled, bootloader, updating, memory, (calibration_status, platform, display_profile, rtc_status), bme)
+                    connected, enabled, bootloader, updating, memory, (calibration_status, platform, display_profile, rtc_status, update_key), bme)
             }).collect::<Vec<_>>();
 
             let eeprom_rows = firmware_rows.iter().filter_map(|row| {
@@ -2858,7 +2886,9 @@ pub fn setup(
                 Mode::Paused => "Disconnected | Automatic mode paused".into(),
             };
 
-            let status = if let Some(error) = errors.values().next() {
+            let status = if let Some(error) = &disabled_error {
+                format!("{status} | Automatic connection blocked: disabled-controllers.json: {error}")
+            } else if let Some(error) = errors.values().next() {
                 format!("{status} | {error}")
             } else if let Some(error) = &scan_error {
                 format!("{status} | Enumeration: {error}")
@@ -3159,8 +3189,9 @@ pub fn setup(
                     if firmware_changed {
                         window.set_firmware_rows(ModelRc::new(VecModel::from(
                             firmware_rows.into_iter().map(
-                                |(uid, installed, latest, status, level, connected, enabled, bootloader, updating, memory, (calibration_status, platform, display_profile, rtc_status), bme)| {
+                                |(uid, installed, latest, status, level, connected, enabled, bootloader, updating, memory, (calibration_status, platform, display_profile, rtc_status, update_key), bme)| {
                                     crate::FirmwareRow {
+        update_key: update_key.into(),
         platform: platform.into(),
         calibration_status: calibration_status.into(),
         rtc_status: rtc_status.into(),
@@ -3602,4 +3633,56 @@ pub fn setup(
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn ambiguous_uid_does_not_displace_an_independent_controller() {
+        let mut found = Controllers::default();
+        for (uid, path) in [("A","p1"),("B","p2"),("A","p3"),("A","p4")] {
+            found.add(uid.into(), path.into());
+        }
+        assert!(found.ambiguous.contains("A"));
+        assert_eq!(found.ports.len(),1);
+        assert_eq!(found.ports["B"],"p2");
+    }
+
+    #[test]
+    fn no_uart_feedback_after_tracking_is_lost() {
+        let mut log = ConsoleLog::default();
+        for text in ["[uid] RX > OK UART TX","[uid] RX > ERR UART TX","[uid] RX > UART RX [Bridge Log] echo"] {
+            append(&mut log,text.into());
+        }
+        assert!(log.pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn pseudo_terminal_recovers_and_disconnects() {
+        timeout(Duration::from_secs(10), async {
+            for id in [1,2] {
+                let pair = portable_pty::native_pty_system().openpty(Default::default()).unwrap();
+                let path = pair.master.tty_name().unwrap();
+                let mut output = pair.master.take_writer().unwrap();
+                let (commands, rx) = mpsc::channel(4);
+                let (events, mut lines) = mpsc::channel(8);
+                let task = tokio::spawn(async move {
+                    run_port(path.to_str().unwrap(),"test",id,115200,false,rx,&events).await
+                });
+                assert!(matches!(lines.recv().await,Some((_,_,Event::Opened))));
+                output.write_all(&[b'x';1100]).unwrap();
+                output.write_all(b"\n\xff\nclean\r\n").unwrap();
+                assert!(matches!(lines.recv().await,Some((_,n,Event::Line(line))) if n==id && line=="RX > clean"));
+                commands.send("PING".into()).await.unwrap();
+                assert!(matches!(lines.recv().await,Some((_,_,Event::Line(line))) if line=="TX > PING"));
+                drop(output);
+                drop(pair);
+                let result = task.await.unwrap();
+                assert!(result=="Disconnected" || result.starts_with("Read error"));
+            }
+        }).await.unwrap();
+    }
 }
