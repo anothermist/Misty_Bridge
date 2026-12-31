@@ -5,6 +5,8 @@ use embassy_executor::Spawner;
 use embassy_stm32::usart;
 use embedded_io_async::{Read, Write};
 mod bme280;
+mod cdc;
+mod wire;
 mod bootloader;
 mod calibration;
 mod display;
@@ -401,60 +403,59 @@ async fn main(_spawner: Spawner) {
         }
     };
 
+    let session_epoch = Cell::new(0u32);
+    let disconnect = cdc::Disconnect::new();
+    let session_watch = async {
+        loop {
+            control.control_changed().await;
+            if !control.dtr() {
+                session_epoch.set(session_epoch.get().wrapping_add(1));
+                events.clear();
+                data_events.clear();
+                ir_events.clear();
+                disconnect.signal(());
+            }
+        }
+    };
+
     let uart_receiver = async {
         let mut chunk = [0u8; 64];
         let mut line = [0u8; 128];
-        let mut length = 0usize;
-        let mut overflow = false;
+        let mut parser = wire::Line::default();
 
         loop {
             let count = match uart_rx.read(&mut chunk).await {
                 Ok(count) => count,
                 Err(_) => {
-                    length = 0;
-                    overflow = false;
+                    parser = wire::Line::default();
                     Timer::after_millis(1).await;
                     continue;
                 }
             };
 
             for &byte in &chunk[..count] {
-                if byte == b'\r' {
-                    continue;
-                }
-
-                if byte == b'\n' {
-                    if control.dtr() {
-                        if overflow {
-                            let _ = events.try_send(b"ERR UART LINE TOO LONG\n");
-                        } else if core::str::from_utf8(&line[..length]).is_err() {
-                            let _ = events.try_send(b"ERR UART INVALID UTF8\n");
-                        } else if length != 0 {
-                            let mut frame = [0u8; 137];
-
-                            frame[..8].copy_from_slice(b"UART RX ");
-                            frame[8..8 + length].copy_from_slice(&line[..length]);
-                            frame[8 + length] = b'\n';
-
-                            if data_events.try_send((frame, length + 9)).is_err() {
-                                let _ = events.try_send(b"ERR UART RX QUEUE FULL\n");
-                            }
-                        }
+                let Some((bytes, overflow)) = parser.push(&mut line, session_epoch.get(), byte) else { continue };
+                if !control.dtr() { continue; }
+                if overflow {
+                    let _ = events.try_send(b"ERR UART LINE TOO LONG\n");
+                } else if core::str::from_utf8(bytes).is_err() {
+                    let _ = events.try_send(b"ERR UART INVALID UTF8\n");
+                } else if !bytes.is_empty() {
+                    let mut frame = [0u8; 137];
+                    let end = 8 + bytes.len();
+                    frame[..8].copy_from_slice(b"UART RX ");
+                    frame[8..end].copy_from_slice(bytes);
+                    frame[end] = b'\n';
+                    if data_events.try_send((frame,end+1)).is_err() {
+                        let _ = events.try_send(b"ERR UART RX QUEUE FULL\n");
                     }
-
-                    length = 0;
-                    overflow = false;
-                } else if length < line.len() {
-                    line[length] = byte;
-                    length += 1;
-                } else {
-                    overflow = true;
                 }
             }
         }
     };
 
     let writer = async {
+        let mut interrupted = false;
         loop {
             match select(
                 select(events.receive(), ir_events.receive()),
@@ -463,9 +464,7 @@ async fn main(_spawner: Spawner) {
             .await
             {
                 Either::First(Either::First(message)) => {
-                    if control.dtr() {
-                        let _ = tx.write_packet(message).await;
-                    }
+                    cdc::send(&mut tx, &control, &disconnect, &mut interrupted, message).await;
                 }
                 Either::First(Either::Second(code)) => {
                     let mut packet = *b"IR1 NEC 00000000 PRESS\n";
@@ -475,25 +474,10 @@ async fn main(_spawner: Spawner) {
                         packet[8 + i] = hex[((code >> ((7 - i) * 4)) & 15) as usize];
                     }
 
-                    if control.dtr() {
-                        let _ = tx.write_packet(&packet).await;
-                    }
+                    cdc::send(&mut tx, &control, &disconnect, &mut interrupted, &packet).await;
                 }
                 Either::Second((frame, length)) => {
-                    if control.dtr() {
-                        let mut sent = true;
-
-                        for packet in frame[..length].chunks(64) {
-                            if tx.write_packet(packet).await.is_err() {
-                                sent = false;
-                                break;
-                            }
-                        }
-
-                        if sent && length % 64 == 0 {
-                            let _ = tx.write_packet(&[]).await;
-                        }
-                    }
+                    cdc::send(&mut tx, &control, &disconnect, &mut interrupted, &frame[..length]).await;
                 }
             }
         }
@@ -767,18 +751,7 @@ async fn main(_spawner: Spawner) {
                     .get()
                     .and_then(|p| calibration::position(p, [raw[0], raw[1]]))
                 {
-                    let mut frame = [0u8; 137];
-                    let line = b"TOUCH XY 000 000\\n";
-                    frame[..line.len()].copy_from_slice(line);
-
-                    for (offset, mut value) in [9, 13].into_iter().zip(position) {
-                        for digit in (offset..offset + 3).rev() {
-                            frame[digit] = b'0' + (value % 10) as u8;
-                            value /= 10;
-                        }
-                    }
-
-                    let _ = data_events.try_send((frame, line.len()));
+                    let _ = data_events.try_send(wire::coordinates(position));
                 }
             }
         },
@@ -791,25 +764,20 @@ async fn main(_spawner: Spawner) {
         loop {
             rx.wait_connection().await;
 
-            let mut length = 0;
-            let mut overflow = false;
-
+            let mut parser = wire::Line::default();
             loop {
                 let count = match rx.read_packet(&mut packet).await {
                     Ok(count) => count,
                     Err(_) => break,
                 };
-
+                let epoch = session_epoch.get();
+                let reply = |frame| cdc::reply(&data_events, &session_epoch, epoch, frame);
                 for &byte in &packet[..count] {
-                    if byte == b'\r' {
-                        continue;
-                    }
-
-                    if byte == b'\n' {
+                    if !control.dtr() || session_epoch.get() != epoch { break; }
+                    if let Some((command, overflow)) = parser.push(&mut line, epoch, byte) {
                         let response: &[u8] = if overflow {
                             b"ERR COMMAND TOO LONG\n"
                         } else {
-                            let command = &line[..length];
                             // Read-only polling and automatic telemetry must not acknowledge alarms.
                             let service = matches!(command, b"INFO" | b"PING" | b"BOOTLOADER INFO" | b"MEM INFO" | b"BME READ" | b"BME INFO" | b"RTC READ" | b"RTC INFO" | b"NET INFO" | b"I2C INFO" | b"TOUCH CAL INFO" | b"DISPLAY INFO" | b"DISPLAY COLOR INFO" | b"EEPROM INFO" | b"ALARM INFO")
                                 || [b"STATS ".as_slice(), b"NET ", b"PUBLIC ", b"AI STATUS ", b"HA STATUS ", b"RTC SET ", b"IR KNOWN ", b"UART TX [Bridge Log] ", b"EEPROM READ ", b"ALARM GET ", b"BUZZER PLAY "].iter().any(|prefix| command.starts_with(prefix))
@@ -828,9 +796,7 @@ async fn main(_spawner: Spawner) {
                                         result
                                     };
                                     if let Some(frame) = result {
-                                        data_events.send(frame).await;
-                                        length = 0;
-                                        overflow = false;
+                                        reply(frame).await;
                                         continue;
                                     }
                                     b"ERR EEPROM\n"
@@ -888,9 +854,7 @@ async fn main(_spawner: Spawner) {
 
                                     if let Some(dt) = reading {
                                         clock.set(Some(dt));
-                                        data_events.send(rtc::frame(dt)).await;
-                                        length = 0;
-                                        overflow = false;
+                                        reply(rtc::frame(dt)).await;
                                         continue;
                                     }
 
@@ -956,9 +920,7 @@ async fn main(_spawner: Spawner) {
                                 }
 
                                 b"DISPLAY INFO" => {
-                                    data_events.send(peripheral_config.get().frame()).await;
-                                    length = 0;
-                                    overflow = false;
+                                    reply(peripheral_config.get().frame()).await;
                                     continue;
                                 }
                                 command if command.starts_with(b"DISPLAY SET ") || command.starts_with(b"TOUCH SET ") => {
@@ -975,15 +937,12 @@ async fn main(_spawner: Spawner) {
                                             saved = true;
                                         }
                                     }
-                                    data_events.send(peripheral_config.get().frame()).await;
+                                    reply(peripheral_config.get().frame()).await;
                                     if saved { b"OK PERIPHERAL CONFIG\n" } else { b"ERR PERIPHERAL CONFIG\n" }
                                 }
                                 b"DISPLAY COLOR INFO" => {
-                                    data_events
-                                        .send(eeprom::color_frame(display_color.get()))
+                                    reply(eeprom::color_frame(display_color.get()))
                                         .await;
-                                    length = 0;
-                                    overflow = false;
                                     continue;
                                 }
 
@@ -997,10 +956,9 @@ async fn main(_spawner: Spawner) {
                                         let mut bus = i2c.lock().await;
 
                                         if eeprom::save_color(&mut bus, color).await.is_some() {
+                                            drop(bus);
                                             display_color.set(color);
-                                            data_events.send(eeprom::color_frame(color)).await;
-                                            length = 0;
-                                            overflow = false;
+                                            reply(eeprom::color_frame(color)).await;
                                             continue;
                                         }
                                     }
@@ -1009,9 +967,7 @@ async fn main(_spawner: Spawner) {
                                 }
 
                                 b"MEM INFO" => {
-                                    data_events.send(memory::frame()).await;
-                                    length = 0;
-                                    overflow = false;
+                                    reply(memory::frame()).await;
                                     continue;
                                 }
 
@@ -1064,9 +1020,7 @@ async fn main(_spawner: Spawner) {
                                         result
                                     };
                                     if let Some(frame) = result {
-                                        data_events.send(frame).await;
-                                        length = 0;
-                                        overflow = false;
+                                        reply(frame).await;
                                         continue;
                                     }
                                     b"ERR ALARM\n"
@@ -1078,9 +1032,7 @@ async fn main(_spawner: Spawner) {
                                     };
 
                                     if let Some(frame) = result {
-                                        data_events.send(frame).await;
-                                        length = 0;
-                                        overflow = false;
+                                        reply(frame).await;
                                         continue;
                                     }
 
@@ -1093,9 +1045,7 @@ async fn main(_spawner: Spawner) {
                                     if let Some(frame) =
                                         weather.get().and_then(|reading| reading.frame())
                                     {
-                                        data_events.send(frame).await;
-                                        length = 0;
-                                        overflow = false;
+                                        reply(frame).await;
                                         continue;
                                     }
 
@@ -1239,14 +1189,7 @@ async fn main(_spawner: Spawner) {
                             }
                         };
 
-                        length = 0;
-                        overflow = false;
-                        events.send(response).await;
-                    } else if length < line.len() {
-                        line[length] = byte;
-                        length += 1;
-                    } else {
-                        overflow = true;
+                        cdc::reply(&events, &session_epoch, epoch, response).await;
                     }
                 }
             }
@@ -1256,7 +1199,7 @@ async fn main(_spawner: Spawner) {
     join4(
         device.run(),
         commands,
-        writer,
+        join(writer, session_watch),
         join(
             uart_receiver,
             join(

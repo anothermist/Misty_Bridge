@@ -14,3 +14,6 @@ Ten isolated identity and updater tests passed with the real embedded applicatio
 
 ## NEC capture and cooperative SPI writes
 10 host tests, release build, factory round trip and 8 rejection cases passed. Application 95,824 B and static RAM 15,144 B. Verified both RF channels across counter wrap and standard and extended NEC frames. Checked diff. Actual scheduling latency and peak stack use require hardware.
+
+## USB and UART session framing
+13 firmware host tests passed. Locked release build, image checks, factory round trip and diff passed. Baseline 841b361 rebuilt separately at 95,168 B and 17,000 B static RAM. Current 97,672 B and 15,448 B. Verify actual DTR changes, ZLP behavior and stalled host recovery on the bench.

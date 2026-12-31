@@ -6,3 +6,5 @@ mod radio_filter;
 mod rtc;
 #[path = "../src/nec.rs"]
 mod nec;
+#[path = "../src/wire.rs"]
+mod wire;
