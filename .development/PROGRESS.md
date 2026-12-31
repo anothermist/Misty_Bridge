@@ -65,3 +65,6 @@ Both reference images passed digest, size, vector and interface checks. Rebuilt 
 
 ## Strict release manifest
 Tested stable and prerelease layouts and seven rejection cases. Parsed YAML and syntax-checked the ten shell blocks. Ran the publish step for both layouts with an offline gh stub, checking its arguments. No publishing. All packaging Bash syntax checks, 14 firmware host tests, 18 invalid inputs, five EEPROM tests, RF mapping, 28 installer cases, diff and Git object checks passed. The locked Thumb release export matched the firmware inputs of both desktop builds and the test build byte for byte. Native and cross linking still pending.
+
+## Local verification and operator instructions
+Both check modes passed offline. Full mode invoked from outside the repository with an absolute CARGO_TARGET_DIR passed 49 desktop tests, 14 firmware host tests, the locked Thumb build, two bootloader checks, 18 invalid input cases, factory round trip, five EEPROM tests, hardware mapping, installer stubs and release fixtures. Invalid options rejected. Reviewed docs and diff. The combined test command never executes the MCU runner.
