@@ -632,10 +632,13 @@ export component SettingsWindow inherits Window {
     in property <float> firmware-update-progress: 0.0;
     in property <string> firmware-update-status: "";
     private property <string> confirm-update;
+    private property <duration> confirm-start;
     confirm-timer := Timer {
-        interval: 8s;
+        interval: 250ms;
         running: root.confirm-update != "";
-        triggered => { root.confirm-update = ""; }
+        triggered => {
+            if animation-tick() - root.confirm-start >= 8s { root.confirm-update = ""; }
+        }
     }
     callback firmware-update(string, string);
     callback set-controller-enabled(string, bool);
@@ -1022,7 +1025,12 @@ export component SettingsWindow inherits Window {
     in property <int> cam-level;
     callback cam-open(bool);
     callback cam-wake();
-    changed active-page => { if root.active-page == 12 { root.cam-wake(); } }
+    changed active-page => {
+        if root.active-page == 12 { root.cam-wake(); }
+        if root.active-page != 7 { root.confirm-update = ""; }
+    }
+    changed eeprom-busy => { if root.eeprom-busy { root.confirm-update = ""; } }
+    changed firmware-update-running => { if root.firmware-update-running { root.confirm-update = ""; } }
     in-out property <[string]> cam-names;
     in-out property <[string]> cam-profiles;
     in-out property <int> active-page: 0;
@@ -5878,10 +5886,14 @@ export component SettingsWindow inherits Window {
                                 enabled: item.update-key != "" && !root.firmware-update-running && !root.eeprom-busy;
                                 clicked => {
                                     root.play-key-sound();
-                                    if root.confirm-update == item.update-key {
-                                        root.confirm-update = "";
-                                        root.firmware-update(item.uid, item.update-key);
+                                    if root.confirm-update == item.update-key && animation-tick() - root.confirm-start < 8s {
+                                        // A double-click must not confirm a firmware write.
+                                        if animation-tick() - root.confirm-start >= 500ms {
+                                            root.confirm-update = "";
+                                            root.firmware-update(item.uid, item.update-key);
+                                        }
                                     } else {
+                                        root.confirm-start = animation-tick();
                                         root.confirm-update = item.update-key;
                                     }
                                 }
@@ -5890,7 +5902,7 @@ export component SettingsWindow inherits Window {
                             Button {
                                 text: "Reset";
                                 width: 96px;
-                                enabled: item.connected && !item.updating;
+                                enabled: item.connected && !item.updating && !root.eeprom-busy;
                                 clicked => {
                                     root.play-key-sound();
                                     root.send-command(item.uid, "RESET");

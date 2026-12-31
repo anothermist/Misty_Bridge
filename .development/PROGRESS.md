@@ -53,3 +53,6 @@ Reproduced acceptance of a missing .text, non-code .text, out-of-bounds .bss and
 
 ## Recovery when a port stays open but stops responding
 20 isolated tests passed, plus the 48-test desktop run and a subsequent replay of the linked test binary after restoring e87f88c. AArch64 cargo check passed. Diff reviewed. Manual ports and unrecognized devices never receive heartbeat traffic.
+
+## Slint DFU interaction and rendering
+48 desktop tests passed, including the actual SettingsWindow rendered with the software renderer at 1880 × 980. Replayed the linked test binary after restoring the workspace. Simulated pointer events and a controlled clock verified both rows, page changes, timeout, busy state and a double-click. The callback only records arguments. Reviewed the Peripherals screenshot and diff. No USB or DFU operations.

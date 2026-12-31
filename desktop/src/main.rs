@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod ui_tests;
 mod actions;
 mod cameras;
 mod firmware_check;
