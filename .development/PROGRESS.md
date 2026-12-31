@@ -71,3 +71,6 @@ Both check modes passed offline. Full mode invoked from outside the repository w
 
 ## Interrupted EEPROM dump recognition
 Seven regression cases failed on the previous converter. All eight test methods passed with normal and optimized Python across seven capacities. Verified a failed CLI migration left the input intact and created no output. Valid legacy copies still migrate. Reviewed diff. Linux launcher checks are in development separately and excluded here.
+
+## Installer revision and tag consistency
+Eight mismatches were accepted by the previous installer in offline runs. Bash syntax, diff and all 48 revised scenarios passed for both architectures and package formats. Covered historical revision 1, revision 2, stable and prerelease naming, metadata mismatches and an already newer installation. No actual downloads, package installs or elevated commands in the tests. Native launcher tests remain separate work.

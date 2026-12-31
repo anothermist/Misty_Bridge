@@ -47,3 +47,5 @@ High H20 fixed. Add a stale BIN to a valid staging directory. The previous publi
 Low L2 fixed. The default Cargo runner under firmware/stm32f103 programs hardware. Use bash scripts/check.sh for local verification and --firmware-only when desktop dependencies are unavailable. README documents manual updates, recovery boundaries and DTR.
 
 High H21 fixed. Zero the first page of a 4 KiB dump with alarm data at 0x0400. It used to convert to a valid empty MB03 image. Reject headerless modern records, mixed layouts and nonblank unknown data with no valid legacy records. Medium M11 fixed. Repeating an MB02 conversion without a layout change used to discard damaged or stale pressure pages. Preserve the original bytes.
+
+High H22 fixed. A correct digest and release URL were insufficient when a package was renamed or its internal version differed. Derive the expected package version and revision from the tag and filename and compare it with the package header before any installation.

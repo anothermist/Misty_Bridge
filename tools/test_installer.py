@@ -37,16 +37,26 @@ case "$1" in
 esac""")
         self.stub('sudo', 'echo "$*" >> "$MOCK/sudo.log"')
         self.stub('pacman', """
+if [[ $1 == -Q ]]; then
+    [[ -n $CURRENT ]] || exit 1
+    echo "misty-bridge $CURRENT"
+    exit
+fi
 [[ $1 == -Qip ]] || exit 1
-printf 'Name     : %s\\nArchitecture : %s\\nVersion   : 0.0.5-2\\n' "$PKG" "$ARCH" """.rstrip())
+printf 'Name     : %s\\nArchitecture : %s\\nVersion   : %s\\n' "$PKG" "$ARCH" "$VERSION" """.rstrip())
         self.stub('dpkg-deb', """
 case "$3" in
-    Version) echo 0.0.5-2 ;;
+    Version) echo "$VERSION" ;;
     Architecture) echo "$ARCH" ;;
     Package) echo "$PKG" ;;
     *) exit 1 ;;
 esac""")
-        for name in ['dpkg', 'dpkg-query', 'apt', 'nala', 'udevadm']:
+        self.stub('dpkg-query', """
+[[ -n $CURRENT ]] || exit 1
+if [[ $2 == *Version* ]]; then echo "$CURRENT"; else echo installed; fi""")
+        self.stub('vercmp', '[[ $1 == 0.0.5-2 && $2 == 0.0.6-2 ]] && echo -1')
+        self.stub('dpkg', '[[ $* == "--compare-versions 0.0.6-2 ge 0.0.5-2" ]]')
+        for name in ['apt', 'nala', 'udevadm']:
             self.stub(name, 'exit 1')
 
     def stub(self, name, body):
@@ -56,31 +66,40 @@ esac""")
 
     def check_install(self, family, machine, fault=None):
         arch = machine if family == 'arch' else {'x86_64': 'amd64', 'aarch64': 'arm64'}[machine]
-        name = (f'misty-bridge-0.0.5-2-{arch}.pkg.tar.zst' if family == 'arch'
-                else f'misty-bridge_0.0.5-2_{arch}.deb')
-        prefix = 'https://github.com/anothermist/Misty_Bridge/releases/download/v0.0.5/'
+        tag = 'v0.0.5-alpha-1' if fault == 'prerelease' else 'v0.0.5'
+        release = '0.0.4' if fault == 'filename' else '0.0.5'
+        if fault == 'prerelease':
+            release += 'alpha1' if family == 'arch' else '~alpha.1'
+        version = release + ('-1' if fault == 'revision' else '-2')
+        name = (f'misty-bridge-{version}-{arch}.pkg.tar.zst' if family == 'arch'
+                else f'misty-bridge_{version.replace("~", ".")}_{arch}.deb')
+        prefix = f'https://github.com/anothermist/Misty_Bridge/releases/download/{tag}/'
         assets = [{'name': n, 'browser_download_url': prefix + n} for n in (name, 'SHA256SUMS')]
         if fault == 'tag':
             assets[1]['browser_download_url'] = prefix.replace('v0.0.5', 'v0.0.4') + 'SHA256SUMS'
         if fault == 'duplicate':
             assets.append(assets[0])
-        (self.root / 'releases').write_text(json.dumps([{'tag_name': 'v0.0.5', 'assets': assets}]))
+        (self.root / 'releases').write_text(json.dumps([{'tag_name': tag, 'assets': assets}]))
         digest = hashlib.sha256(b'package').hexdigest() if fault != 'digest' else '0' * 64
         (self.root / 'sums').write_text(f'{digest}  {name}\n' * (2 if fault == 'duplicate-digest' else 1))
         self.marker.unlink(missing_ok=True)
         env = dict(PATH=f'{self.root}:/usr/bin:/bin', MOCK=str(self.root), FAMILY=family,
                    MACHINE=machine, ARCH='wrong' if fault == 'arch' else arch,
+                   VERSION='0.0.6-2' if fault == 'version' else version,
+                   CURRENT='0.0.6-2' if fault == 'newer' else '',
                    PKG='other' if fault == 'name' else 'misty-bridge')
         result = subprocess.run(['/bin/bash', self.source], env=env, capture_output=True, text=True)
-        self.assertEqual(result.returncode == 0, fault is None, result.stderr)
-        self.assertEqual(self.marker.exists(), fault is None)
-        if fault is None:
+        install = fault in (None, 'prerelease', 'revision')
+        self.assertEqual(result.returncode == 0, install or fault == 'newer', result.stderr)
+        self.assertEqual(self.marker.exists(), install)
+        if install:
             self.assertIn(name, self.marker.read_text())
 
     def test_packages_and_rejections(self):
         for family in ['arch', 'deb']:
             for machine in ['x86_64', 'aarch64']:
-                for fault in [None, 'tag', 'duplicate', 'digest', 'duplicate-digest', 'arch', 'name']:
+                for fault in [None, 'tag', 'duplicate', 'digest', 'duplicate-digest', 'arch', 'name',
+                              'filename', 'version', 'prerelease', 'revision', 'newer']:
                     with self.subTest(family=family, machine=machine, fault=fault):
                         self.check_install(family, machine, fault)
 

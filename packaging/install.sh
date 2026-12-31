@@ -48,7 +48,19 @@ for release in sorted(releases, key=lambda r: r.get('published_at') or '', rever
         prefix = f'https://github.com/anothermist/Misty_Bridge/releases/download/{tag}/'
         if urls != [prefix + name, prefix + 'SHA256SUMS']:
             sys.exit('Unexpected asset URL')
-        print(name, *urls, sep='\n')
+        base, _, pre = tag[1:].partition('-')
+        suffix = sys.argv[2]
+        if suffix.endswith('.deb'):
+            package = 'misty-bridge_'
+            version = base + ('~' + pre.replace('-', '.') if pre else '')
+        else:
+            package = 'misty-bridge-'
+            version = base + pre.replace('-', '')
+        stem = package + version.replace('~', '.')
+        revision = re.fullmatch(re.escape(stem) + r'-([0-9]+)' + re.escape(suffix), name)
+        if not revision:
+            sys.exit('Package filename does not match the release tag')
+        print(name, *urls, version + '-' + revision[1], sep='\n')
         break
 else:
     sys.exit('No compatible published release found')
@@ -69,6 +81,13 @@ if checks != [actual]:
 print('SHA256 verified:', name)
 PYCHECK
 
+check_version() {
+    if [[ $1 != "${assets[3]}" ]]; then
+        echo "Package version does not match the release asset" >&2
+        exit 1
+    fi
+}
+
 if [[ "$family" == arch ]]; then
     metadata=$(LC_ALL=C pacman -Qip "$tmp/$name")
     package_field() {
@@ -79,7 +98,7 @@ if [[ "$family" == arch ]]; then
         exit 1
     fi
     candidate=$(package_field Version)
-    [[ -n "$candidate" ]]
+    check_version "$candidate"
     current=$(pacman -Q misty-bridge 2>/dev/null | awk '{print $2}' || true)
     if [[ -n "$current" ]] && [[ $(vercmp "$candidate" "$current") -le 0 ]]; then
         echo "Already installed: $current (release: $candidate)"; exit 0
@@ -91,7 +110,7 @@ else
         exit 1
     fi
     candidate=$(dpkg-deb -f "$tmp/$name" Version)
-    [[ -n "$candidate" ]]
+    check_version "$candidate"
     current=$(dpkg-query -W -f='${Version}' misty-bridge 2>/dev/null || true)
     state=$(dpkg-query -W -f='${db:Status-Status}' misty-bridge 2>/dev/null || true)
     if [[ "$state" == installed ]] && dpkg --compare-versions "$current" ge "$candidate"; then
