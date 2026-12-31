@@ -2,10 +2,35 @@
 
 Read PLAN.md, PROGRESS.md and FINDINGS.md. Compare with git status -sb, git log -5 --oneline, git diff, and git diff --cached. Preserve unrelated work. Use git log -1 --format=%H -- .development/RESUME.md for the exact commit containing this checkpoint.
 
-Last verified stage **Offline distribution consistency check**, previous commit 3368243. Changed README.md, packaging/check-distribution.sh, packaging/check-linux.sh and all four state files.
+Last verified stage **Independent archive recovery**, previous commit deb9aad. Changed checkpoint documentation and all four state files.
 
-The new packaging/check-distribution.sh passed with and without the aggregate manifest using the real x86_64 release and AArch64 dev packages. All staging inputs remained unchanged. Rejected stale SHA256SUMS, a v1 substitution with updated checksums, a displaced or modified factory payload and a wrong embedded image. Bash syntax and diff checks passed. The separate locked AArch64 release build is still running.
+Recovered deb9aad from the private ZIP and Git bundle into an empty temporary directory. Verified the full commit list, Git object integrity and diff. Rebuilt the locked firmware offline from an empty Cargo target directory whose name contained a space. All portable tests and 24 negative cases passed. The exported bytes exactly matched the existing 97,824-byte image with SHA-256 c11b12c447161582cba73d0b14764eb8363000c5ad5ddcec00624b196ec4e10f. The recovered Git worktree stayed clean. Cross-release build still running.
 
 No pending code in this stage. Reconcile any newer edits before continuing. Reproduction steps and remaining risks are in FINDINGS.md. Never run cargo run for firmware or flash.sh without --check or --export. Physical tests were not performed.
 
-Next action: Finish the AArch64 release cross-build. Run the isolated QEMU launcher checks and repeat bash packaging/check-distribution.sh dist v0.0.5 using all seven release-profile assets and three per-job manifests. Keep test artifacts out of Git.
+Next action: Complete AArch64 release verification. Use the same native release x86_64 outputs, run both package extractors and compare the seven files using packaging/check-distribution.sh. Keep the physical checklist pending.
+
+## Recover from the private review archive
+
+The review branch is based on 841b36107c6797f0834675c33ff1032cc1edbb5f. On DESK check the actual worktree first. The archive does not capture local user edits outside the review branch.
+
+```sh
+# Run on (DESKTOP)
+git -C "$HOME/Projects/Misty_Bridge" status -sb
+git -C "$HOME/Projects/Misty_Bridge" diff --stat
+git -C "$HOME/Projects/Misty_Bridge" diff --cached --stat
+```
+
+From the extracted archive, run `bash import.sh` to add the local branch without switching or merging. It refuses to move an existing branch at a different commit. For independent testing, clone the bundled history into an unused directory instead.
+
+```sh
+# Run on (DESKTOP)
+git clone -b review/bridge-reliability Misty_Bridge.bundle Misty_Bridge-review
+cd Misty_Bridge-review
+git log -1 --format='%H %s'
+git status -sb
+git diff --check 841b361..HEAD
+cat .development/RESUME.md .development/PLAN.md
+```
+
+Only rerun checks relevant to changed components. For full verification run `bash scripts/check.sh` from the checkout with the dependencies listed in README.md. Keep the source version numbers unchanged. Do not push, tag, publish, install or program a board automatically.

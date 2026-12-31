@@ -92,3 +92,6 @@ The locked offline x86_64 Linux release build with the unchanged optimized fat L
 
 ## Offline distribution consistency check
 The new packaging/check-distribution.sh passed with and without the aggregate manifest using the real x86_64 release and AArch64 dev packages. All staging inputs remained unchanged. Rejected stale SHA256SUMS, a v1 substitution with updated checksums, a displaced or modified factory payload and a wrong embedded image. Bash syntax and diff checks passed. The separate locked AArch64 release build is still running.
+
+## Independent archive recovery
+Recovered deb9aad from the private ZIP and Git bundle into an empty temporary directory. Verified the full commit list, Git object integrity and diff. Rebuilt the locked firmware offline from an empty Cargo target directory whose name contained a space. All portable tests and 24 negative cases passed. The exported bytes exactly matched the existing 97,824-byte image with SHA-256 c11b12c447161582cba73d0b14764eb8363000c5ad5ddcec00624b196ec4e10f. The recovered Git worktree stayed clean. Cross-release build still running.
