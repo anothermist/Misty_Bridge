@@ -55,3 +55,5 @@ Retain desktop 0.0.5, firmware 0.0.4, existing launch modes, x86_64 and aarch64,
 - [x] Strict release manifest
 
 - [x] Local verification and operator instructions
+
+- [x] Interrupted EEPROM dump recognition

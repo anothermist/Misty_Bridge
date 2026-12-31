@@ -68,3 +68,6 @@ Tested stable and prerelease layouts and seven rejection cases. Parsed YAML and 
 
 ## Local verification and operator instructions
 Both check modes passed offline. Full mode invoked from outside the repository with an absolute CARGO_TARGET_DIR passed 49 desktop tests, 14 firmware host tests, the locked Thumb build, two bootloader checks, 18 invalid input cases, factory round trip, five EEPROM tests, hardware mapping, installer stubs and release fixtures. Invalid options rejected. Reviewed docs and diff. The combined test command never executes the MCU runner.
+
+## Interrupted EEPROM dump recognition
+Seven regression cases failed on the previous converter. All eight test methods passed with normal and optimized Python across seven capacities. Verified a failed CLI migration left the input intact and created no output. Valid legacy copies still migrate. Reviewed diff. Linux launcher checks are in development separately and excluded here.

@@ -2,6 +2,7 @@
 import csv
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 import eeprom as ee
@@ -28,6 +29,30 @@ class Images(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         ee.migrate(image, 4096)
         self.assertEqual(ee.migrate(bytes(4096), 4096), ee.empty(4096))
+
+    def test_noop_migration_is_byte_exact_including_damaged_history(self):
+        for kib in ee.SIZES:
+            data = ee.empty(kib * 1024)
+            data[32:] = (bytes(range(256)) * (4 * kib))[32:]
+            self.assertEqual(ee.migrate(data, len(data)), data)
+
+    def test_invalidated_page_zero_cannot_produce_an_empty_replacement(self):
+        for offset, value in [(32, b'DC01'), (128, b'TC01'), (0x0200, b'RF'),
+                              (0x0400, b'AL01'), (0x0C00, ee.block_header(0))]:
+            with self.subTest(offset=offset):
+                data = bytearray(4096)
+                data[offset:offset+len(value)] = value
+                with self.assertRaises(ValueError):
+                    ee.migrate(data, 4096)
+
+    def test_legacy_records_and_mixed_layout(self):
+        data = bytearray(b'\xff' * 4096)
+        alarm = b'AL01' + bytes(24)
+        data[3488:3520] = alarm + zlib.crc32(alarm).to_bytes(4, 'little')
+        self.assertEqual(ee.migrate(data, 4096)[1024:1056], data[3488:3520])
+        data[1024:1056] = data[3488:3520]
+        with self.assertRaises(ValueError):
+            ee.migrate(data, 4096)
 
     def test_preserve_old_alarms_barograph_and_remote_data(self):
         data = bytearray(4096)

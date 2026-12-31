@@ -45,3 +45,5 @@ Medium M10 fixed. A valid but wrong DFU variant could be packaged if the manifes
 High H20 fixed. Add a stale BIN to a valid staging directory. The previous publish step verified only the listed entries and then added all matching files. Require exactly the two package pairs and three firmware files for the tag, no extra entries, and exact per-job hashes. Publish only names from the resulting verified manifest.
 
 Low L2 fixed. The default Cargo runner under firmware/stm32f103 programs hardware. Use bash scripts/check.sh for local verification and --firmware-only when desktop dependencies are unavailable. README documents manual updates, recovery boundaries and DTR.
+
+High H21 fixed. Zero the first page of a 4 KiB dump with alarm data at 0x0400. It used to convert to a valid empty MB03 image. Reject headerless modern records, mixed layouts and nonblank unknown data with no valid legacy records. Medium M11 fixed. Repeating an MB02 conversion without a layout change used to discard damaged or stale pressure pages. Preserve the original bytes.
