@@ -11,3 +11,5 @@ Retain desktop 0.0.5, firmware 0.0.4, existing launch modes, x86_64 and aarch64,
 ## Verified stages
 
 - [x] Recovered baseline
+
+- [x] RTC response and sensor cadence

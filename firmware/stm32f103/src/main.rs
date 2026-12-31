@@ -711,7 +711,11 @@ async fn main(_spawner: Spawner) {
                         attempts = 0;
                     }
 
-                    next_weather += Duration::from_secs(5);
+                    // Skip missed samples after a long EEPROM lease.
+                    let period = Duration::from_secs(5);
+                    next_weather += period;
+                    let now = Instant::now();
+                    if next_weather <= now { next_weather = now + period; }
                 }
             }
 

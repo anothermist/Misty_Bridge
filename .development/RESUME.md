@@ -2,10 +2,10 @@
 
 Read PLAN.md, PROGRESS.md and FINDINGS.md. Compare with git status -sb, git log -5 --oneline, git diff, and git diff --cached. Preserve unrelated work. Use git log -1 --format=%H -- .development/RESUME.md for the exact commit containing this checkpoint.
 
-Last verified stage **Recovered baseline**, previous commit 7639349. Changed checkpoint documentation and all four state files.
+Last verified stage **RTC response and sensor cadence**, previous commit 31ef315. Changed firmware/stm32f103/src/main.rs, firmware/stm32f103/src/rtc.rs, firmware/stm32f103/tests/host.rs and all four state files.
 
-Isolated checkout of anothermist/Misty_Bridge main 841b36107c6797f0834675c33ff1032cc1edbb5f. Git fsck, status, staged, unstaged and untracked checks passed. No existing edits to include. Clean baseline checkpoint 7639349. DESK was inaccessible. A previous ephemeral environment expired before delivery. The hashes and results in this branch refer to the reconstructed work only.
+The new weekday test reproduced the two-byte versus three-byte panic on the old frame implementation. All seven host tests now pass. Thumb release build and export passed at 95,368 B and 17,000 B static RAM. Reviewed diff. Invalid BCD and 12-hour time are covered.
 
 No pending code in this stage. Reconcile any newer edits before continuing. Reproduction steps and remaining risks are in FINDINGS.md. Never run cargo run for firmware or flash.sh without --check or --export. Physical tests were not performed.
 
-Next action: Fix RTC framing, image validation and manual DFU. Rebuild from locked dependencies.
+Next action: Validate malformed images and the factory round trip with an OpenOCD trap.
