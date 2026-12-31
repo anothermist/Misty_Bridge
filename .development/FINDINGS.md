@@ -51,3 +51,5 @@ High H21 fixed. Zero the first page of a 4 KiB dump with alarm data at 0x0400. I
 High H22 fixed. A correct digest and release URL were insufficient when a package was renamed or its internal version differed. Derive the expected package version and revision from the tag and filename and compare it with the package header before any installation.
 
 Medium M12 fixed. A gzip integrity check on .MTREE accepted a missing executable entry. Compare its complete SHA-256 listing against all packaged files and verify package versions against filenames. Low L3 addressed. Exercise launcher behavior and duplicate instance notifications in a temporary profile as part of the native package build.
+
+High H23 fixed. A BIN round trip alone did not detect displacement of the entire HEX. Validate the Flash base and section addresses independently. Also refuse output paths that alias the input ELF or are symlinks or non-regular files.

@@ -77,3 +77,6 @@ Eight mismatches were accepted by the previous installer in offline runs. Bash s
 
 ## AArch64 application, packages and isolated startup
 Cross-compiled and linked the real AArch64 desktop in the dev profile. Local DEB and Arch payloads, metadata, executable architecture, checksums, launcher and MTREE digests matched. Ran the application under QEMU 10.0.13 before and after stripping and extraction. Disabled autostart, icon and launcher creation and duplicate normal, --show and --autostart launches passed with an isolated profile. Rejected renamed packages and an incomplete MTREE even with valid package checksums. Reviewed diff and Bash syntax. Real windows and tray unavailable because D-Bus and Xvfb could not open local sockets. Native x86_64 release linking remains in progress.
+
+## Absolute factory image addresses
+Reproduced a false positive by shifting a valid factory image 8192 bytes and converting it back to the identical BIN. Verified the generated entry point, every section VMA and LMA, contiguous extent, all 23 rejection cases, the new factory build and the unchanged SHA256SUMS-firmware. Checked Bash syntax and diff. The earlier combined offline run passed 49 desktop tests, 14 firmware host tests, the package fixtures and the archive import on a dirty simulated checkout.

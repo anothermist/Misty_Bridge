@@ -1,6 +1,8 @@
 """Offline DAPBoot validation and optional side-by-side rebuilds."""
 import argparse
 import hashlib
+import os
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -38,6 +40,26 @@ def checked_images():
     if len(expected) != len(images):
         raise ValueError("Unexpected bootloader manifest entries")
     return images
+
+
+def verify_factory_layout(path, size):
+    # A binary round trip loses the absolute address. Check all HEX sections.
+    info = subprocess.check_output(["arm-none-eabi-objdump", "-f", "-h", path],
+                                   env=dict(os.environ, LC_ALL="C"), text=True)
+    start = 0x08000000
+    entry = re.search(r"^start address (0x[0-9a-fA-F]+)$", info, re.M)
+    if "file format ihex" not in info or not entry or int(entry[1], 16) != start:
+        raise ValueError("Invalid factory HEX entry point")
+    cursor = start
+    for line in info.splitlines():
+        fields = line.split()
+        if fields and fields[0].isdigit():
+            length, vma, lma = (int(value, 16) for value in fields[2:5])
+            if not length or vma != cursor or lma != cursor:
+                raise ValueError("Non-contiguous or displaced factory HEX section")
+            cursor += length
+    if cursor != start + size or not 8192 < size <= 131072:
+        raise ValueError("Invalid factory HEX extent")
 
 
 def rebuild(version):

@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-from bootloader import checked_images, validate
+from bootloader import checked_images, validate, verify_factory_layout
 
 ROOT = Path(__file__).resolve().parents[1]
 FLASH = ROOT / "firmware/stm32f103/flash.sh"
@@ -44,6 +44,31 @@ def check(elf, work):
         work / "misty-bridge-factory-128.hex", factory)
     if factory.read_bytes() != BOOT.read_bytes().ljust(8192, b"\xff") + app.read_bytes():
         raise ValueError("Factory image mismatch")
+    # An offset HEX still round-trips to exactly the same bytes.
+    displaced = work / "displaced.hex"
+    run("arm-none-eabi-objcopy", "-I", "binary", "-O", "ihex",
+        "--change-addresses", "0x08002000", factory, displaced)
+    relocated = work / "relocated.bin"
+    run("arm-none-eabi-objcopy", "-I", "ihex", "-O", "binary", displaced, relocated)
+    if relocated.read_bytes() != factory.read_bytes():
+        raise ValueError("Invalid test fixture")
+    wrong_origin = work / "wrong-origin.hex"
+    run("arm-none-eabi-objcopy", "-I", "ihex", "-O", "ihex",
+        "--set-start", "0x08000000", displaced, wrong_origin)
+    length = factory.stat().st_size
+    for path, size in [(displaced, length), (wrong_origin, length),
+                       (work / "misty-bridge-factory-128.hex", length - 1)]:
+        try:
+            verify_factory_layout(path, size)
+        except ValueError:
+            continue
+        raise ValueError("Invalid HEX layout accepted")
+    for name in (BOOT.name, "misty-bridge-factory-128.hex"):
+        same = work / name
+        same.write_bytes(elf.read_bytes())
+        run("bash", FACTORY, same, work, reject=True)
+        if same.read_bytes() != elf.read_bytes():
+            raise ValueError("Factory packaging damaged the source ELF")
     run("bash", FLASH, "--export", "", elf, reject=True)
     bad, vector = work / "bad.elf", work / "vector"
     run("arm-none-eabi-objcopy", "--dump-section", f".vector_table={vector}", elf, bad)
@@ -69,7 +94,7 @@ def check(elf, work):
     run("bash", FLASH, "--export", link, elf, reject=True)
     if bad.read_bytes() != elf.read_bytes():
         raise ValueError("Export damaged its source")
-    print("Validated export, factory round trip and 18 invalid cases without OpenOCD")
+    print("Validated export, factory round trip and 23 invalid cases without OpenOCD")
 
 
 if __name__ == "__main__":
