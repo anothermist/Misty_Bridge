@@ -25,7 +25,8 @@ def geometry(size, version=None):
     alarm = SYSTEM + p * 64
     remote = alarm + a * 64
     pressure = remote + r * 8
-    assert pressure % PAGE == 0 and pressure < size
+    if pressure % PAGE or pressure >= size:
+        raise ValueError('Invalid pressure region')
     return p, a, r, alarm, remote, pressure, (size-pressure)//PAGE
 
 
@@ -117,6 +118,10 @@ def migrate(data, size):
         return new
     if len(data) != 4096:
         raise ValueError('Legacy format must be a complete 4096-byte AT24C32 image')
+    if data.startswith(b'MB') or any(
+        data[4:PAGE] == header(4096, v)[4:] for v in (b'MB02', b'MB03')
+    ):
+        raise ValueError('Unsupported or damaged MB header. Preserve the original dump.')
     # The original dump must remain untouched. Unknown legacy bytes cannot be
     # interpreted; they are retained only in that original backup.
     if data[4000:4004] == b'DC01':
@@ -150,8 +155,9 @@ def export(data, out):
     entries = {}
     for block, page in pages(data):
         for i, v in enumerate(page[4:]):
-            if 1 <= v <= 254:
-                entries[block*BLOCK_HOURS+i] = v+849
+            hour = block*BLOCK_HOURS+i
+            if 1 <= v <= 254 and hour < 876600:
+                entries[hour] = v+849
     with out.open('x', newline='', encoding='utf-8') as f:
         writer = csv.writer(f)
         writer.writerow(['timestamp_local','pressure_hPa'])

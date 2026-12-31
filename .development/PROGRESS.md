@@ -23,3 +23,6 @@ Ten isolated identity and updater tests passed with the real embedded applicatio
 
 ## EEPROM session, lease and recovery
 18 isolated desktop tests passed including replug, DFU exclusion and interrupted backup. Firmware host tests and release passed. 97,808 bytes in Flash and 15,448 static RAM. Export, factory round trip, eight negative cases and diff checks passed. Full desktop tests in progress.
+
+## Offline EEPROM migration
+Reproduced seven failures on the previous utility. All five test methods now pass under python3 and python3 -O across seven sizes. Reviewed diff, no EEPROM hardware accessed.
