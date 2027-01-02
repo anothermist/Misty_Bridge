@@ -105,7 +105,13 @@ It does not establish publisher authenticity or replace board testing.
 
 ## License
 
-Misty Bridge is licensed under GPL-3.0-only.
+Original project materials are distributed under the [Misty Public License 1.0](LICENSE).
+
+**No Anthropic, No Claude.** Use of covered materials with Anthropic products, models and services, including Claude Code and third-party integrations, is prohibited.
+
+Third-party components retain their respective licenses. Previously granted rights remain unaffected.
+
+Slint-derived styles, vendored components and the bootloader retain their original license notices. See also [GPL-3.0](LICENSES/GPL-3.0-only.txt).
 
 Third-party components retain their respective licenses.
 See [license notices](packaging/licenses/) for details.
@@ -119,3 +125,5 @@ See [bootloader documentation](firmware/bootloader/stm32f103/README.md).
 
 Misty Bridge is currently in Alpha development.
 Hardware compatibility and functionality are still being expanded.
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev/)

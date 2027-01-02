@@ -2,7 +2,7 @@
 name = "desktop"
 version = "0.0.6"
 edition = "2024"
-license = "GPL-3.0-only"
+license-file = "../LICENSE"
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["jpeg"] }

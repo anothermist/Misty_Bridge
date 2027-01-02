@@ -2,7 +2,7 @@
 name = "misty-bridge-stm32f103"
 version = "0.0.5"
 edition = "2024"
-license = "GPL-3.0-only"
+license-file = "../../LICENSE"
 
 [dependencies]
 embedded-io-async = "0.7"
